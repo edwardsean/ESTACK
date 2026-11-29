@@ -8,7 +8,7 @@ import { describe, expect, test } from "vitest";
 import { runHook } from "../src/hooks";
 import { createServer } from "../src/mcp";
 import { openEngine } from "../src/engine";
-import { initRepo } from "../src/policy";
+import { initRepo, parsePolicy } from "../src/policy";
 import { keyHolders } from "../src/tasks";
 import { initWorkspace, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeRepo, writeFakeGraph, tempDir } from "./helpers";
@@ -529,6 +529,40 @@ describe("in a workspace", () => {
     // A session started in a gets the same answer from its own repository.
     const inA = await connect(a);
     expect((await inA.call("start_task", { title: "x", type: "feature", goal: "g", done_check: "d", feature_key: "shop-cart", cwd: a, actor: { session_id: "s9" } })).text).toBe(TAKEN);
+  });
+
+  test("a session bound to a feature through resume holds its key; another session still gets KEY_TAKEN", async () => {
+    const { ws, a, b } = workspace();
+    const hq = await connect(ws);
+    const [h1, h2, h3] = ["h1", "h2", "h3"].map((session_id) => ({ session_id }));
+    const f = json(await hq.call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart", actor: h1 })));
+    json(await hq.call("handover", { repo: "a", task_id: f.task.id, goal: "ship the cart", cwd: ws, actor: h1 }));
+    // HQ resume comes with Task 7, so h2 takes the task over through the real resume tool in a session started in a.
+    const inA = await connect(a);
+    expect(json(await inA.call("resume", { task_id: f.task.id, cwd: a, actor: h2 })).views.map((v: View) => v.task.id)).toEqual([f.task.id]);
+    expect(rows(a, "SELECT session_id, role FROM task_bindings WHERE task_id = ? ORDER BY rowid", f.task.id))
+      .toEqual([{ session_id: "h1", role: "cto" }, { session_id: "h2", role: "cto" }]);
+    expect(json(await hq.call("start_task", feature(ws, "b", "Cart API", { feature_key: "shop-cart", actor: h2 }))).feature_key).toBe("shop-cart");
+    for (const repo of ["a", "b"]) {
+      expect((await hq.call("start_task", feature(ws, repo, "Mine", { feature_key: "shop-cart", actor: h3 }))).text, repo)
+        .toBe("KEY_TAKEN: feature key shop-cart belongs to another session's feature; pick another or leave it out");
+    }
+    expect(rows(b, "SELECT session_id FROM task_bindings")).toEqual([{ session_id: "h2" }]);
+  });
+
+  test("the key check from HQ fails closed on a member whose policy is broken, naming that member", async () => {
+    const { ws, a, b } = workspace();
+    const { call } = await connect(ws);
+    const p = join(b, ".estack", "policy.yaml");
+    const broken = readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]");
+    writeFileSync(p, broken);
+    let reason = "";
+    try { parsePolicy(broken); } catch (x) { reason = (x as Error).message; }
+    expect(reason).toMatch(/dance/);
+    expect((await call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart" }))).text).toBe(`POLICY_INVALID: b: ${reason}`);
+    expect(rows(a, "SELECT id FROM tasks")).toEqual([]);
+    // Without a key there is nothing to check in b, so a start in a goes ahead.
+    expect(json(await call("start_task", feature(ws, "a", "Cart"))).repo).toBe("a");
   });
 
   test("a repository session naming another repository gets WRONG_REPO", async () => {

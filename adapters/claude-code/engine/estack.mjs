@@ -47459,12 +47459,17 @@ function createServer(cwd, deps = {}) {
     };
   }
   function refuseTakenKey(e, key, actor, hq) {
-    const roots = hq ? hq.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [e.repo.root];
-    for (const root of roots) {
-      const holders = root === e.repo.root ? keyHolders(e, key) : withEngine(root, deps, (x) => keyHolders(x, key));
-      if (holders.some((s) => s !== actor.session_id)) {
-        throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
+    const holders = new Set(keyHolders(e, key));
+    for (const m of hq ? hq.workspace.members.filter((x) => x.set_up && x.root !== e.repo.root) : []) {
+      try {
+        for (const s of withEngine(m.root, deps, (x) => keyHolders(x, key))) holders.add(s);
+      } catch (x) {
+        const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
+        throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
       }
+    }
+    if (holders.size > 0 && !holders.has(actor.session_id)) {
+      throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
     }
   }
   server.registerTool("start_task", {
