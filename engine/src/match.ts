@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { Policy } from "./policy";
 
 const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
@@ -99,6 +100,92 @@ export function classifyCommand(command: string, policy: Policy): CommandVerdict
     }
   }
   return { kind: "none" };
+}
+
+/** The strictest of several verdicts: a deny, then an ask, then none. The first of a kind wins. */
+export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
+  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
+}
+
+/**
+ * One part of a command between `;`, `&`, `|` or newlines. `words` are its words, with whole-word quotes removed. `dir`
+ * is the folder it runs in: a `cd` moves it for the later parts, and `cd -` returns to the folder before the last cd (the
+ * starting folder when there was none). `git` is the folder its git runs in, after git's `-C` options. A `cd` part is kept,
+ * flagged, with `dir` the folder it moved to.
+ */
+export interface Segment { words: string[]; dir: string; git: string; cd: boolean }
+
+/** git options that take the next word as their value. */
+const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+
+/** Split a command into its parts, each with the folder it runs in. */
+export function shellSegments(cwd: string, command: string): Segment[] {
+  const out: Segment[] = [];
+  let here = cwd;
+  let previous = cwd;
+  for (const part of command.split(/[;&|\n]+/)) {
+    const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+    if (words.length === 0) continue;
+    if (words[0] === "cd" && words[1] !== undefined) {
+      const next = words[1] === "-" ? previous : resolve(here, words[1]);
+      previous = here;
+      here = next;
+      out.push({ words, dir: here, git: here, cd: true });
+      continue;
+    }
+    let git = here;
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
+      if (words[i] === "-C" && words[i + 1] !== undefined) git = resolve(git, words[i + 1]);
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    out.push({ words, dir: here, git, cd: false });
+  }
+  return out;
+}
+
+/** The words that aren't options or redirections. A bare redirection operator takes the next word with it. */
+export function positionals(words: string[]): string[] {
+  const out: string[] = [];
+  let skip = false;
+  for (const w of words) {
+    if (skip) { skip = false; continue; }
+    if (/^\d*[<>]+$/.test(w)) { skip = true; continue; }
+    if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+/**
+ * The folder a command acts in (section 16): that of its first part that isn't a `cd`, after the cd's before it, with
+ * that part's `git -C` winning. A command of cd's alone acts in the folder they end in.
+ */
+export function commandFolder(cwd: string, command: string): string {
+  const parts = shellSegments(cwd, command);
+  return (parts.find((s) => !s.cd) ?? parts.at(-1))?.git ?? cwd;
+}
+
+const ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
+
+export type SetupTarget = { kind: "init" | "workspace_init"; folder: string };
+
+/**
+ * An `estack init` or `estack workspace init [folder]` in the command (the program named `estack` or a path ending in
+ * `estack.mjs`), with the folder it sets up: the folder its part runs in, or for a workspace the folder it names,
+ * resolved against that.
+ */
+export function setupTarget(cwd: string, command: string): SetupTarget | null {
+  for (const { words, dir, cd } of shellSegments(cwd, command)) {
+    const i = words.findIndex((w) => ESTACK_BIN.test(w));
+    if (cd || i < 0) continue;
+    if (words[i + 1] === "init") return { kind: "init", folder: dir };
+    if (words[i + 1] === "workspace" && words[i + 2] === "init") {
+      const named = positionals(words.slice(i + 3))[0];
+      return { kind: "workspace_init", folder: named === undefined ? dir : resolve(dir, named) };
+    }
+  }
+  return null;
 }
 
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */

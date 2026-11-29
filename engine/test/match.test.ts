@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { classifyCommand, isExempt, isProtected, pathMatches } from "../src/match";
+import { classifyCommand, commandFolder, isExempt, isProtected, pathMatches, setupTarget, strictest, type CommandVerdict } from "../src/match";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy";
 
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
@@ -143,5 +143,60 @@ describe("git options with quoted values", () => {
   });
   test("a quoted -C path on a harmless command stays silent", () => {
     expect(classifyCommand(`git -C "d e" status`, policy)).toEqual({ kind: "none" });
+  });
+});
+
+describe("a command's folder", () => {
+  test("commandFolder: cd chains, cd -, git -C, quoted paths, and no cd at all", () => {
+    const cases: [string, string][] = [
+      ["ls -la", "/w"],
+      ["git push", "/w"],
+      ["cd a && ls", "/w/a"],
+      ["cd a && cd b; npm test", "/w/a/b"],
+      ["cd /x && cd ../y && git status", "/y"],
+      ["cd a && cd - && ls", "/w"],
+      ["cd a && cd /x && cd - && ls", "/w/a"],
+      ["cd - && ls", "/w"],
+      ["cd a", "/w/a"],
+      ["git -C a push origin feat", "/w/a"],
+      ["git -C a -C b status", "/w/a/b"],
+      ["git -c user.name=x --no-pager -C a push", "/w/a"],
+      ["cd a && git -C ../b push", "/w/b"],
+      [`cd "my dir" && git push`, "/w/my dir"],
+      [`git -C 'my dir' push`, "/w/my dir"],
+      // Only the first segment that isn't a cd names the folder, and only a git's -C counts.
+      ["ls && cd a && git push", "/w"],
+      ["git status && git -C a push", "/w"],
+      ["ls -C a", "/w"],
+    ];
+    for (const [command, folder] of cases) expect(commandFolder("/w", command), command).toBe(folder);
+  });
+
+  test("setupTarget finds estack init and estack workspace init, in the folder their segment runs in", () => {
+    const cases: [string, ReturnType<typeof setupTarget>][] = [
+      ["estack init", { kind: "init", folder: "/w" }],
+      ["cd a && estack init --code-map off", { kind: "init", folder: "/w/a" }],
+      [`node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, { kind: "init", folder: "/w" }],
+      ["ls && cd a && estack init", { kind: "init", folder: "/w/a" }],
+      ["estack workspace init", { kind: "workspace_init", folder: "/w" }],
+      ["estack workspace init --json", { kind: "workspace_init", folder: "/w" }],
+      ["estack workspace init ../x --json", { kind: "workspace_init", folder: "/x" }],
+      ["cd a && node /p/estack.mjs workspace init b", { kind: "workspace_init", folder: "/w/a/b" }],
+      ["estack workspace init /abs > out.txt", { kind: "workspace_init", folder: "/abs" }],
+    ];
+    for (const [command, target] of cases) expect(setupTarget("/w", command), command).toEqual(target);
+    for (const command of ["estack status", "node /p/estack.mjs map update", "git init", "npm init -y", `grep -rn "estack init" docs`, "estack workspace", "myestack init"]) {
+      expect(setupTarget("/w", command), command).toBeNull();
+    }
+  });
+
+  test("strictest: deny, then ask, then none; the first of a kind wins", () => {
+    const none: CommandVerdict = { kind: "none" };
+    const ask = (action: string): CommandVerdict => ({ kind: "ask", action, pattern: `${action}*` });
+    const deny = (action: string): CommandVerdict => ({ kind: "deny", action, pattern: `${action}*`, hardcoded: false });
+    expect(strictest([])).toEqual(none);
+    expect(strictest([none, none])).toEqual(none);
+    expect(strictest([none, ask("a"), ask("b")])).toEqual(ask("a"));
+    expect(strictest([ask("a"), deny("x"), none, deny("y")])).toEqual(deny("x"));
   });
 });

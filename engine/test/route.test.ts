@@ -51,6 +51,34 @@ const grep = (start: string, path: string | undefined, o: Partial<HookEvent> = {
 const decision = (r: any) => r?.hookSpecificOutput?.permissionDecision;
 const reason = (r: any) => r?.hookSpecificOutput?.permissionDecisionReason as string;
 
+const bash = (start: string, command: string, o: Partial<HookEvent> = {}) =>
+  hook("pre-tool-use", start, { tool_name: "Bash", tool_input: { command }, tool_use_id: "tu1", ...o });
+const postBash = (start: string, command: string, o: Partial<HookEvent> = {}) =>
+  hook("post-tool-use", start, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "tu1", ...o });
+
+function rows(dir: string, sql: string): any[] {
+  const e = openEngine(dir, deps);
+  try { return e.db.prepare(sql).all() as any[]; } finally { e.db.close(); }
+}
+/** A repository's ask events, payload spread in. */
+const asks = (dir: string) =>
+  rows(dir, "SELECT task_id, payload_json FROM events WHERE kind = 'ask' ORDER BY id").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.payload_json) }));
+const approvals = (dir: string) => rows(dir, "SELECT task_id, action, command FROM approvals WHERE decision = 'approved' ORDER BY id");
+
+function markVerifyDone(dir: string, id: number) {
+  const e = openEngine(dir, deps);
+  try { e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(id); } finally { e.db.close(); }
+}
+function editPolicy(dir: string, edit: (yaml: string) => string) {
+  const p = join(dir, ".estack", "policy.yaml");
+  writeFileSync(p, edit(readFileSync(p, "utf8")));
+}
+
+const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
+const ownersCall = (folder: string) =>
+  `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+const noVerify = (id: number) => `task #${id} has no verify evidence; run run_check with step verify first`;
+
 /** Today's no-task denial, which a session gets in its own repository. */
 const noTask = (worktree: string, rel: string) =>
   `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
@@ -223,6 +251,163 @@ describe("reads follow the repository they touch", () => {
   });
 });
 
+describe("Bash follows its named folder", () => {
+  test("a push from a feature worktree in a member needs that member's verify evidence", () => {
+    const { ws, a, b } = workspace();
+    const fa = task(a, { worktree: true });
+    const fb = task(b, { worktree: true });
+    // The same branch name in both members, and only b's has verify evidence: the member the command names decides.
+    expect(fa.branch).toBe(fb.branch);
+    markVerifyDone(b, fb.id);
+    for (const command of [`cd ${fa.cwd} && git push -u origin HEAD`, `git -C ${fa.cwd} push origin HEAD`]) {
+      expect(reason(bash(ws, command)), command).toBe(noVerify(fa.id));
+    }
+    markVerifyDone(a, fa.id);
+    expect(decision(bash(ws, `cd ${fa.cwd} && git push -u origin HEAD`))).toBe("ask");
+    expect(asks(a)).toMatchObject([{ task_id: fa.id, tool_use_id: "tu1", action: "git_push" }]);
+    expect(asks(b)).toEqual([]);
+  });
+
+  test("git commit, git push and gh pr create into a member without estack are denied; git log there passes", () => {
+    const { ws, a, c } = workspace();
+    for (const start of [ws, a]) {
+      for (const command of [`cd ${c} && git commit -m x`, `git -C ${c} -c core.editor=true commit --amend`, `git -C ${c} push origin main`, `cd ${c} && gh pr create --fill`]) {
+        const r = bash(start, command);
+        expect(decision(r), `${start}: ${command}`).toBe("deny");
+        expect(reason(r)).toBe(notSetUpReason(c));
+      }
+      for (const command of [`git -C ${c} log --oneline`, `cd ${c} && ls`, `cd ${c} && git status`]) {
+        expect(bash(start, command), `${start}: ${command}`).toBeNull();
+      }
+    }
+    // A session started in c works there as today, and a repository outside the workspace is not its business.
+    expect(bash(c, "git commit -m x")).toBeNull();
+    const loose = realpathSync(makeRepo());
+    expect(bash(a, `git -C ${loose} push origin main`)).toBeNull();
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("a deploy pattern in one member's policy asks for a command run from the workspace folder, recorded in that member only", () => {
+    const { ws, a, b, c } = workspace();
+    editPolicy(a, (y) => y.replace(/^(\s+deploy:\s+\[)/m, '$1"./ship.sh*", '));
+    const r = bash(ws, "./ship.sh prod");
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toBe("deploy needs the owner's approval (pattern ./ship.sh*)");
+    expect(asks(a)).toEqual([{ task_id: null, tool_use_id: "tu1", action: "deploy", command: "./ship.sh prod" }]);
+    expect(asks(b)).toEqual([]);
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+    expect(bash(ws, "ls -la")).toBeNull();
+    // A worker can't take an ask to the owner from the workspace folder either.
+    expect(reason(bash(ws, "./ship.sh prod", { agent_id: "W" }))).toBe("deploy runs only from the main session, with the owner's approval; report back to the orchestrator instead");
+  });
+
+  test("from the workspace folder, one member's deny wins over another's ask, and no ask is recorded", () => {
+    const { ws, a, b } = workspace();
+    editPolicy(b, (y) => y.replace(/^(\s+deny:\s+\[)/m, "$1prod_wipe, ").replace(/^patterns:.*$/m, 'patterns:\n  prod_wipe: ["terraform destroy*"]'));
+    const r = bash(ws, "terraform destroy -auto-approve");
+    expect(decision(r)).toBe("deny");
+    expect(reason(r)).toBe("prod_wipe: blocked by .estack/policy.yaml (pattern terraform destroy*)");
+    expect(asks(a)).toEqual([]);
+    expect(asks(b)).toEqual([]);
+    // The built-in denies hold there too.
+    expect(reason(bash(ws, "sqlite3 a/.estack/state.db 'delete from tasks'"))).toBe("engine_state: blocked by estack (pattern *.estack/state.db*)");
+  });
+
+  test("a pattern two members ask for records one ask in each, with the same tool_use_id, and PostToolUse approves both", () => {
+    const { ws, a, b, c } = workspace();
+    const r = bash(ws, "npm run deploy", { tool_use_id: "tu-2" });
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toBe("deploy needs the owner's approval (pattern npm run deploy*)");
+    for (const dir of [a, b]) {
+      expect(asks(dir), dir).toEqual([{ task_id: null, tool_use_id: "tu-2", action: "deploy", command: "npm run deploy" }]);
+      expect(approvals(dir)).toEqual([]);
+    }
+    expect(postBash(ws, "npm run deploy", { tool_use_id: "tu-2" })).toBeNull();
+    for (const dir of [a, b]) {
+      expect(approvals(dir), dir).toEqual([{ task_id: null, action: "deploy", command: "npm run deploy" }]);
+      expect(rows(dir, "SELECT payload_json FROM events WHERE kind = 'approved'").map((x) => JSON.parse(x.payload_json)))
+        .toEqual([{ tool_use_id: "tu-2", action: "deploy" }]);
+    }
+    // Another call's PostToolUse finds no ask and records nothing.
+    postBash(ws, "npm run deploy", { tool_use_id: "tu-3" });
+    expect(approvals(a)).toHaveLength(1);
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("a bare git push from the workspace folder is denied, naming how to point it at a checkout", () => {
+    const { ws, a, b } = workspace();
+    for (const command of ["git push", "git push origin feat/x", "gh pr create --fill", "cd /tmp && git push"]) {
+      const r = bash(ws, command);
+      expect(decision(r), command).toBe("deny");
+      expect(reason(r)).toBe(NAME_THE_REPO);
+    }
+    expect(asks(a)).toEqual([]);
+    expect(asks(b)).toEqual([]);
+    // With no set-up member yet, a push from the workspace folder still names no repository.
+    const bare = tempDir("estack-ws-");
+    member(bare, "c", false);
+    initWorkspace(bare);
+    expect(reason(bash(bare, "git push"))).toBe(NAME_THE_REPO);
+    expect(bash(bare, "ls")).toBeNull();
+  });
+
+  test("after a cd into a member, a bare git push is that member's push", () => {
+    const { ws, a, b } = workspace();
+    const id = task(a).id;   // on a's main
+    const push = (cwd: string, command = "git push") => bash(ws, command, { cwd });
+    expect(reason(push(a))).toBe(noVerify(id));
+    markVerifyDone(a, id);
+    expect(decision(push(a))).toBe("ask");
+    expect(asks(a)).toMatchObject([{ task_id: id, tool_use_id: "tu1", action: "git_push", command: "git push" }]);
+    expect(reason(push(b))).toContain("no estack task for branch main");
+    expect(asks(b)).toEqual([]);
+    expect(postBash(ws, "git push", { cwd: a })).toBeNull();
+    expect(approvals(a)).toEqual([{ task_id: id, action: "git_push", command: "git push" }]);
+    // The session is still HQ: a cd back up names no repository, and an edit in b gets HQ's start_task hint.
+    expect(reason(push(a, "cd .. && git push"))).toBe(NAME_THE_REPO);
+    expect(reason(edit(ws, join(b, "src/x.ts"), { cwd: a }))).toBe(`${noTask(b, "src/x.ts")} Pass repo "b" to start_task.`);
+  });
+
+  test("an agent's estack init in another repository is denied; in the session's own repository it passes", () => {
+    const { ws, a, b, c } = workspace();
+    const loose = realpathSync(makeRepo());
+    const node = `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`;
+    expect(bash(a, "estack init")).toBeNull();
+    expect(bash(a, `cd ${a}/src && ${node}`)).toBeNull();
+    for (const [command, folder] of [[`cd ${c} && estack init`, c], [`cd ${b} && ${node}`, b], [`cd ${loose} && estack init`, loose], [`ls && cd ${c} && estack init`, c]]) {
+      const r = bash(a, command);
+      expect(decision(r), command).toBe("deny");
+      expect(reason(r)).toBe(ownersCall(folder));
+    }
+    // The owner's /estack:setup in a session started in c sets c up.
+    expect(bash(c, node)).toBeNull();
+    // HQ has no repository of its own, so it sets none up.
+    expect(reason(bash(ws, `cd ${c} && estack init`))).toBe(ownersCall(c));
+    expect(reason(bash(ws, "estack init"))).toBe(ownersCall(ws));
+    // Without the marker, too.
+    const unmarked = workspace(false);
+    expect(reason(bash(unmarked.a, `cd ${unmarked.c} && estack init`))).toBe(ownersCall(unmarked.c));
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("estack workspace init is allowed for the start folder only", () => {
+    const { ws, a } = workspace();
+    const other = tempDir("estack-other-");
+    for (const command of ["estack workspace init", "estack workspace init .", `estack workspace init ${ws} --json`, `node /p/engine/estack.mjs workspace init --json`, "cd a && estack workspace init .."]) {
+      expect(bash(ws, command), command).toBeNull();
+    }
+    for (const [command, folder] of [[`estack workspace init ${other}`, other], ["estack workspace init a", join(ws, "a")], [`cd ${other} && estack workspace init`, other]]) {
+      const r = bash(ws, command);
+      expect(decision(r), command).toBe("deny");
+      expect(reason(r)).toBe(ownersCall(folder));
+    }
+    // A session started in a member: its start folder is that member, not the workspace.
+    expect(reason(bash(a, `estack workspace init ${ws}`))).toBe(ownersCall(ws));
+    expect(bash(a, "estack workspace init")).toBeNull();
+    expect(existsSync(join(other, ".estack-workspace.yaml"))).toBe(false);
+  });
+});
+
 describe("the session's place", () => {
   test("a session in a folder the owner never marked is dormant: every hook returns null", () => {
     const { ws, a } = workspace(false);
@@ -276,9 +461,10 @@ describe("the session's place", () => {
     expect(s.hookSpecificOutput.updatedInput).toEqual({ actor: { session_id: S } });
   });
 
-  test("an HQ session's Bash and other hooks return nothing until they learn HQ", () => {
+  test("an HQ session's context and stop hooks return nothing until they learn HQ", () => {
     const { ws } = workspace();
-    expect(hook("pre-tool-use", ws, { tool_name: "Bash", tool_input: { command: "git push" }, tool_use_id: "t1" })).toBeNull();
-    for (const n of HOOKS.filter((h) => h !== "pre-tool-use")) expect(hook(n, ws, { tool_name: "Bash", tool_use_id: "t1" }), n).toBeNull();
+    for (const n of HOOKS.filter((h) => h !== "pre-tool-use" && h !== "post-tool-use")) {
+      expect(hook(n, ws, { tool_name: "Bash", tool_use_id: "t1" }), n).toBeNull();
+    }
   });
 });

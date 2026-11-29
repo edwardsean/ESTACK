@@ -10321,7 +10321,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve7.call(this, root, ref);
+      let _sch = resolve8.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -10348,7 +10348,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve7(root, ref) {
+    function resolve8(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -11212,7 +11212,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve7(baseURI, relativeURI, options) {
+    function resolve8(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -11603,7 +11603,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve7,
+      resolve: resolve8,
       resolveComponent,
       equal,
       serialize,
@@ -14594,7 +14594,7 @@ var require_dist2 = __commonJS({
 
 // engine/src/cli.ts
 import { readFileSync as readFileSync5, realpathSync as realpathSync7, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join11, resolve as resolve6 } from "node:path";
+import { join as join11, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
@@ -19801,7 +19801,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve7) {
+function isRecursive(inst, stack, resolve8) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -19811,7 +19811,7 @@ function isRecursive(inst, stack, resolve7) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve7);
+      const answer = isRecursive(child, stack, resolve8);
       if (answer > result)
         result = answer;
     }
@@ -19822,7 +19822,7 @@ function isRecursive(inst, stack, resolve7) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve7) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve8) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -19886,7 +19886,7 @@ function isRecursive(inst, stack, resolve7) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve7 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve8 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -34631,13 +34631,14 @@ function openEngine(cwd, deps = {}) {
 
 // engine/src/hooks.ts
 import { existsSync as existsSync10, realpathSync as realpathSync5 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join9, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute4, join as join9, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
 import { basename as basename2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 
 // engine/src/match.ts
+import { resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
   let out = "";
@@ -34712,6 +34713,68 @@ function classifyCommand(command, policy) {
   }
   return { kind: "none" };
 }
+function strictest(verdicts) {
+  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
+}
+var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+function shellSegments(cwd, command) {
+  const out = [];
+  let here = cwd;
+  let previous = cwd;
+  for (const part of command.split(/[;&|\n]+/)) {
+    const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+    if (words.length === 0) continue;
+    if (words[0] === "cd" && words[1] !== void 0) {
+      const next = words[1] === "-" ? previous : resolve(here, words[1]);
+      previous = here;
+      here = next;
+      out.push({ words, dir: here, git: here, cd: true });
+      continue;
+    }
+    let git2 = here;
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
+      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = resolve(git2, words[i + 1]);
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    out.push({ words, dir: here, git: git2, cd: false });
+  }
+  return out;
+}
+function positionals(words) {
+  const out = [];
+  let skip = false;
+  for (const w of words) {
+    if (skip) {
+      skip = false;
+      continue;
+    }
+    if (/^\d*[<>]+$/.test(w)) {
+      skip = true;
+      continue;
+    }
+    if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
+    out.push(w);
+  }
+  return out;
+}
+function commandFolder(cwd, command) {
+  const parts = shellSegments(cwd, command);
+  return (parts.find((s) => !s.cd) ?? parts.at(-1))?.git ?? cwd;
+}
+var ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
+function setupTarget(cwd, command) {
+  for (const { words, dir, cd } of shellSegments(cwd, command)) {
+    const i = words.findIndex((w) => ESTACK_BIN.test(w));
+    if (cd || i < 0) continue;
+    if (words[i + 1] === "init") return { kind: "init", folder: dir };
+    if (words[i + 1] === "workspace" && words[i + 2] === "init") {
+      const named = positionals(words.slice(i + 3))[0];
+      return { kind: "workspace_init", folder: named === void 0 ? dir : resolve(dir, named) };
+    }
+  }
+  return null;
+}
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
   if (pattern.includes("/")) return re.test(relPath);
@@ -34737,7 +34800,7 @@ import { existsSync as existsSync5 } from "node:fs";
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 
 // engine/src/worktree.ts
 import { existsSync as existsSync3 } from "node:fs";
@@ -34841,11 +34904,11 @@ function subjectOf(e, t) {
 function realish(p) {
   if (existsSync4(p)) return realpathSync2(p);
   const up = dirname2(p);
-  return up === p ? p : resolve(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
+  return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
   const root = realish(checkout);
-  const rel = relative(root, realish(resolve(root, path))).split(sep).join("/");
+  const rel = relative(root, realish(resolve2(root, path))).split(sep).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
     throw new EngineError("POLICY_INVALID", `${path} is outside the checkout ${checkout}; give a path inside it`);
   }
@@ -36688,7 +36751,7 @@ import { realpathSync as realpathSync4 } from "node:fs";
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync9, readdirSync, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve2 } from "node:path";
+import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
 var WORKSPACE_MARKER = ".estack-workspace.yaml";
 var MARKER_LEVELS = 3;
 var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
@@ -36731,7 +36794,7 @@ function commonRoot(dir) {
 }
 var setUp = (root) => existsSync9(join8(root, ".estack", "policy.yaml"));
 function nearestFolder(path) {
-  let p = resolve2(path);
+  let p = resolve3(path);
   while (!isDir(p)) {
     const up = dirname3(p);
     if (up === p) break;
@@ -36895,7 +36958,7 @@ function consumeOverride(e, action, ref) {
   });
 }
 function resolveReal(cwd, p) {
-  const abs = resolve3(cwd, p);
+  const abs = resolve4(cwd, p);
   let d = abs;
   const rest = [];
   while (!existsSync10(d)) {
@@ -36970,22 +37033,15 @@ function recordAsk(e, ev, taskId, action, command) {
 }
 function pushedBranch(e, cwd, command) {
   const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  let here = cwd;
-  let previous = cwd;
-  for (const segment of command.split(/[;&|\n]+/)) {
-    const words = (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
-    if (words[0] === "cd" && words[1] !== void 0) {
-      const next = words[1] === "-" ? previous : resolve3(here, words[1]);
-      previous = here;
-      here = next;
-      continue;
-    }
+  const parts = shellSegments(cwd, command);
+  for (const { words, dir: here, git: gitDir, cd } of parts) {
+    if (cd) continue;
     const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
     const pr = words.indexOf("pr", gh);
     if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args2 = words.slice(pr + 2);
-      for (const [i, w] of args2.entries()) {
-        const head = w === "--head" || w === "-H" ? args2[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+      const args = words.slice(pr + 2);
+      for (const [i, w] of args.entries()) {
+        const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
         if (head) return { branch: head.split(":").at(-1), pr: true };
       }
       return { branch: current(here), pr: true };
@@ -36993,38 +37049,23 @@ function pushedBranch(e, cwd, command) {
     const git2 = words.findIndex((w) => /(^|\/)git$/.test(w));
     const at = words.indexOf("push");
     if (git2 < 0 || at < git2) continue;
-    const c = words.indexOf("-C");
-    const dir = c >= 0 && c < at && words[c + 1] ? resolve3(here, words[c + 1]) : here;
-    const args = [];
-    let skip = false;
-    for (const w of words.slice(at + 1)) {
-      if (skip) {
-        skip = false;
-        continue;
-      }
-      if (/^\d*[<>]+$/.test(w)) {
-        skip = true;
-        continue;
-      }
-      if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
-      args.push(w);
-    }
-    const ref = args[1];
+    const ref = positionals(words.slice(at + 1))[1];
     const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
     const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
     if (from !== void 0 && from !== "" && from !== "HEAD") return { branch: from, pr: false, dest };
-    return { branch: current(dir), pr: false, dest };
+    return { branch: current(gitDir), pr: false, dest };
   }
-  return { branch: current(here), pr: false };
+  return { branch: current(parts.at(-1)?.dir ?? cwd), pr: false };
 }
+var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
+var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
+var mainSessionOnly = (action) => `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
 function preBash(e, ev) {
-  const command = typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
+  const command = bashCommand(ev);
   const v = classifyCommand(command, e.policy);
   if (v.kind === "none") return null;
-  if (v.kind === "deny") {
-    return deny(`${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`);
-  }
-  if (ev.agent_id) return deny(`${v.action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`);
+  if (v.kind === "deny") return deny(blocked(v));
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
   if (v.action !== "git_push") {
     recordAsk(e, ev, null, v.action, command);
     return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
@@ -37085,10 +37126,60 @@ function routeRead(ev, deps) {
   const t = path === null ? null : targetOf(path);
   return t?.kind === "repo" && t.set_up ? withEngine(t.root, deps, (e) => preRead(e, ev)) : null;
 }
+var matchesAny = (command, patterns) => [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
+var REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
+var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
+var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+function setupAllowed(place, s, ev, deps) {
+  if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
+  if (place.kind !== "repo") return false;
+  const t = targetOf(s.folder);
+  return t.kind === "repo" && t.root === place.root;
+}
+function bashTarget(place, ev) {
+  const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
+  if (t.kind === "repo") {
+    if (t.set_up) return { kind: "repo", root: t.root };
+    const own2 = place.kind === "repo" && place.root === t.root;
+    return !own2 && place.workspace && memberOf(place.workspace, t.root) ? { kind: "no_estack", root: t.root } : null;
+  }
+  if (place.kind === "hq") return { kind: "members", workspace: place.workspace };
+  return place.set_up ? { kind: "repo", root: place.root } : null;
+}
+function preBashMembers(ws, ev, deps) {
+  const command = bashCommand(ev);
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => ({ root: m.root, v: withEngine(m.root, deps, (e) => classifyCommand(command, e.policy)) }));
+  const v = strictest(verdicts.map((x) => x.v));
+  if (v.kind === "deny") return deny(blocked(v));
+  if (matchesAny(command, ["git push*"]) || v.kind === "ask" && v.action === "git_push") return deny(NAME_THE_REPO);
+  if (v.kind === "none") return null;
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
+  for (const { root, v: own2 } of verdicts) {
+    if (own2.kind === "ask" && own2.action === v.action) withEngine(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
+  }
+  return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
+}
+function routeBash(place, ev, deps) {
+  const command = bashCommand(ev);
+  const s = setupTarget(ev.cwd, command);
+  if (s !== null && !setupAllowed(place, s, ev, deps)) return deny(ownersCall(s.folder));
+  const to = bashTarget(place, ev);
+  if (to === null) return null;
+  if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));
+  if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
+  return preBashMembers(to.workspace, ev, deps);
+}
+function routeApproval(place, ev, deps) {
+  if (ev.tool_name !== "Bash" || !ev.tool_use_id) return null;
+  const to = bashTarget(place, ev);
+  const roots = to?.kind === "repo" ? [to.root] : to?.kind === "members" ? to.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [];
+  for (const root of roots) withEngine(root, deps, (e) => postToolUse(e, ev));
+  return null;
+}
 function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
   if (EDIT_TOOLS.has(tool)) return routeEdit(place, ev, deps);
-  if (tool === "Bash") return place.kind === "repo" ? inCwdRepo(ev, deps, (e) => preBash(e, ev)) : null;
+  if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
     const cwd = STAMP_CWD.has(tool.slice(MCP_PREFIX.length)) ? { cwd: ev.cwd } : {};
@@ -37261,11 +37352,10 @@ function runHook(name, ev, deps = {}) {
     const place = sessionPlace(ev, deps);
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+    if (name === "post-tool-use") return routeApproval(place, ev, deps);
     if (place.kind === "hq") return null;
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
-        case "post-tool-use":
-          return postToolUse(e, ev);
         case "session-start":
           return sessionStart(e, ev);
         case "pre-compact":
@@ -44850,7 +44940,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
+        await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -44867,7 +44957,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -44945,7 +45035,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve7(parseResult.data);
+            resolve8(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -45207,12 +45297,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve7, interval);
+      const timeoutId = setTimeout(resolve8, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -46352,7 +46442,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
+      await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -47016,12 +47106,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve7) => {
+    return new Promise((resolve8) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve7();
+        resolve8();
       } else {
-        this._stdout.once("drain", resolve7);
+        this._stdout.once("drain", resolve8);
       }
     });
   }
@@ -47029,7 +47119,7 @@ var StdioServerTransport = class {
 
 // engine/src/codemap.ts
 import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
-import { isAbsolute as isAbsolute5, relative as relative4, resolve as resolve4, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute5, relative as relative4, resolve as resolve5, sep as sep4 } from "node:path";
 var MAX_LIST = 40;
 var MAX_MATCHES = 15;
 var USES = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
@@ -47045,7 +47135,7 @@ function capped(hits, key, more) {
 var real = (p) => existsSync11(p) ? realpathSync6(p) : p;
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative4(root, real(resolve4(root, path))).split(sep4).join("/");
+  const rel = relative4(root, real(resolve5(root, path))).split(sep4).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
@@ -47521,7 +47611,7 @@ function ownerReleaseTask(e, input2, env) {
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join10, resolve as resolve5 } from "node:path";
+import { join as join10, resolve as resolve6 } from "node:path";
 var MANAGED_MARK = "# estack-managed-hook";
 var MAP_HOOKS = ["post-commit", "post-checkout", "post-merge", "post-rewrite"];
 var HOOKS = ["pre-commit", "pre-push", ...MAP_HOOKS];
@@ -47578,7 +47668,7 @@ function installGitHooks(repoRoot, enginePath) {
   const hp = cfg.status === 0 ? cfg.stdout.trim() : "";
   if (hp) return { installed: [], chained: [], skipped: `core.hooksPath is set (${hp})` };
   const r = runGit(repoRoot, ["rev-parse", "--git-path", "hooks"]);
-  const dir = resolve5(repoRoot, r);
+  const dir = resolve6(repoRoot, r);
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
@@ -47615,7 +47705,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync12(resolve5(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync12(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
   const git2 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -47845,7 +47935,7 @@ function dispatch(cmd, rest, io) {
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
       const entry2 = process.argv[1];
-      const enginePath = opt.engine !== void 0 ? resolve6(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync7(entry2) : null;
+      const enginePath = opt.engine !== void 0 ? resolve7(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync7(entry2) : null;
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -47946,7 +48036,7 @@ function dispatch(cmd, rest, io) {
       const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
       if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
       try {
-        const r = initWorkspace(resolve6(io.cwd, pos[0] ?? "."));
+        const r = initWorkspace(resolve7(io.cwd, pos[0] ?? "."));
         if (bool.has("json")) {
           io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
           return 0;
