@@ -953,8 +953,9 @@ orchestrator) waits on this phase.
   - With `--json` it prints one object on stdout. On success that is `{"ok": true,
     "workspace", "created", "members": [{"name", "path", "set_up"}]}`; on failure,
     `{"ok": false, "code", "message"}`.
-  - It is owner-only, like `estack allow`. estack studio runs it, with `CLAUDECODE`
-    unset, for the owner's "Make it an estack workspace" click.
+  - It needs no owner check: it only writes the marker, and the marker only adds
+    restrictions. An agent may run it only for its own start folder (Bash, below).
+    estack studio runs it for the owner's "Make it an estack workspace" click.
 - **Which sessions it covers.** A session is inside workspace W when W is its start
   folder, or W is the nearest folder above the start folder that holds a marker. That
   covers sessions started in a member, and studio floors in `<repo>-wt/<slug>`.
@@ -1001,8 +1002,9 @@ Risks for why.
     reading with `git log` or `ls` works.
   - **Setting up a repository is the owner's** (owner, 2026-11-28: opting in is their call
     per repository). An agent's `estack init` aimed at any repository other than the
-    session's own is denied, inside a workspace or not. So is an agent's
-    `estack workspace init`, which is owner-only. Opting in builds a code map of the
+    session's own is denied, inside a workspace or not. An agent's
+    `estack workspace init` is allowed only for its own start folder, which is how
+    `/estack:setup` run in a workspace folder makes the marker. Opting in builds a code map of the
     whole repository, so this keeps `kni-ocr` from being mapped by an agent. The owner
     sets a repository up from a session started in it (`/estack:setup`, as today), or
     in a terminal.
