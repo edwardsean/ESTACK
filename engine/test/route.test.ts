@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
-import { saveWorkspaceHandover } from "../src/handover";
+import { consumeWorkspaceHandover, saveWorkspaceHandover } from "../src/handover";
 import { runHook, type HookEvent } from "../src/hooks";
 import { placeOf } from "../src/place";
 import { initRepo } from "../src/policy";
@@ -666,6 +666,18 @@ describe("the session hooks in an HQ session", () => {
     expect(lines[1]).toBe("a: 0 open");
     expect(lines[2]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
     expect(lines[3]).toBe("not set up (agents can't change these here): c");
+  });
+
+  test("HQ SessionStart still offers the handovers it can read when a member can't be opened, and says one may be missing", () => {
+    const { ws, a, b } = workspace();
+    task(a, { session: "hq2-session", worktree: true });
+    const [h] = saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "ship the cart" }, { session_id: "hq2-session" }, false);
+    editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
+    expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: ship the cart; a #${h.handover.id}\\)`)));
+    expect(lines).toContain("a handover may be waiting; b can't be read");
+    // Resuming by hand still refuses while b can't be read (R23).
+    expect(() => consumeWorkspaceHandover(findWorkspace(ws)!, deps, { session_id: S })).toThrow(/^b: .*dance/);
   });
 
   test("HQ Stop blocks on a member task with commits and no implement evidence", () => {

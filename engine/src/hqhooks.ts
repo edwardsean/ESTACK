@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Engine } from "./engine";
 import {
   buildTaskBody, groupBySession, groupRows, handoverGoal, latestSessionHandover, newestRow, saveWorkspaceHandover, sessionTasks, workspaceHandovers,
-  type SessionHandoverBody, type TaskHandoverBody,
+  type MemberHandover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
 import {
   FRESH_COMPACT_MS, MAX_CONTEXT_TASKS, MAX_LISTED_HANDOVERS, compactState, ctxOut, dur, promptLines, stillRunning, stopReasons,
@@ -95,35 +95,41 @@ function memberLine(e: Engine, m: Member, session_id: string): string {
   return `${m.name}: ${open.length} open${listed.length ? ` (${listed.join(", ")})` : ""}`;
 }
 
-/** The waiting workspace handovers, one group per session that saved them. */
+/** The waiting workspace handovers, one group per session that saved them, and a line for each member that can't be read. */
 function waitingLines(ws: Workspace, deps: EngineDeps): string[] {
+  const unreadable: string[] = [];
+  let offer: string[] = [];
   try {
-    const groups = groupBySession(workspaceHandovers(ws, deps));
-    if (groups.length === 0) return [];
-    const now = (deps.now ?? (() => new Date()))().getTime();
-    const ago = (at: string) => dur(now - Date.parse(at));
-    // A group may still be running when its session was active after saving it, in any member it has a row in.
-    const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo)!, deps, (e) => stillRunning(e, r.handover)))
-      .reduce<string | null>((latest, at) => (at && (!latest || at > latest) ? at : latest), null));
-    if (groups.length === 1 && active[0] === null) {
-      const h = newestRow(groups[0])!;
-      return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${
-        groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
-    }
-    const extra = groups.length - MAX_LISTED_HANDOVERS;
-    return [
-      ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
-        const h = newestRow(g)!;
-        return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${
-          active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
-      }),
-      ...(extra > 0 ? [`+${extra} more`] : []),
-      groups.length === 1
-        ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id."
-        : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id.",
-    ];
+    offer = offerLines(ws, deps, groupBySession(workspaceHandovers(ws, deps, unreadable)));
   } catch { /* context hooks fail open */ }
-  return [];
+  return [...offer, ...unreadable.map((m) => `a handover may be waiting; ${m} can't be read`)];
+}
+
+/** How the waiting groups are offered: one group from a session that isn't still running is resumed now; otherwise the owner picks. */
+function offerLines(ws: Workspace, deps: EngineDeps, groups: MemberHandover[][]): string[] {
+  if (groups.length === 0) return [];
+  const now = (deps.now ?? (() => new Date()))().getTime();
+  const ago = (at: string) => dur(now - Date.parse(at));
+  // A group may still be running when its session was active after saving it, in any member it has a row in.
+  const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo)!, deps, (e) => stillRunning(e, r.handover)))
+    .reduce<string | null>((latest, at) => (at && (!latest || at > latest) ? at : latest), null));
+  if (groups.length === 1 && active[0] === null) {
+    const h = newestRow(groups[0])!;
+    return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${
+      groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
+  }
+  const extra = groups.length - MAX_LISTED_HANDOVERS;
+  return [
+    ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
+      const h = newestRow(g)!;
+      return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${
+        active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
+    }),
+    ...(extra > 0 ? [`+${extra} more`] : []),
+    groups.length === 1
+      ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id."
+      : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id.",
+  ];
 }
 
 /**

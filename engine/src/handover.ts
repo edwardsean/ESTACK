@@ -334,10 +334,21 @@ export function savedIn(e: Engine, h: Handover): string {
   return h.kind === "task" ? (h.body as TaskHandoverBody).task.cwd : e.repo.root;
 }
 
-/** The waiting handovers an HQ session saved: in every set-up member, those with `checkout` set to the workspace folder. */
-export function workspaceHandovers(ws: Workspace, deps: EngineDeps): MemberHandover[] {
-  return ws.members.filter((m) => m.set_up).flatMap((m) =>
-    withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover }))));
+/**
+ * The waiting handovers an HQ session saved: in every set-up member, those with `checkout` set to the workspace folder.
+ * A member that can't be opened fails the call, naming it, unless `unreadable` is given: then its name is added there
+ * and the other members' rows are returned (the hooks fail open; a resume must not).
+ */
+export function workspaceHandovers(ws: Workspace, deps: EngineDeps, unreadable?: string[]): MemberHandover[] {
+  return ws.members.filter((m) => m.set_up).flatMap((m) => {
+    try {
+      return withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover })));
+    } catch (x) {
+      if (unreadable === undefined) throw x;
+      unreadable.push(m.name);
+      return [];
+    }
+  });
 }
 
 /** Waiting workspace handovers grouped by the session that saved them, in the order they are listed. */
