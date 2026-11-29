@@ -134,7 +134,7 @@ In every row, `task_id` is the event's own column. Payloads:
 - `task_claimed`: `{from: "new" | "planned"}`
 - `task_released`: `{}`, or `{from: "new", stale: true}` when a stale start is recovered
 - `task_withdrawn`: `{}` or `{from: "open"}`
-- `task_merged`: `{into}`. For a worker it is logged when its `merge` step is recorded. For a feature it is also logged when the engine learns the feature's PR is merged into the default branch (`into` is that branch). That is lazy: it happens during `status`, `plan_tasks` or `start_task`, so there is no promise about timing. A feature with no claims and no engine worktree may never get one.
+- `task_merged`: `{into}`. For a worker it is logged when its `merge` step is recorded. For a feature it is also logged when the engine learns the feature's PR is merged into the default branch (`into` is that branch). That is lazy: it happens during `status` (any path that refreshes status) or `start_task`, so there is no promise about timing. It applies only to a feature that is `done` and still has active claims or an engine worktree, so a feature with no claims and no engine worktree may never get one.
 - `task_cancelled`: `{reason}`, plus `feature` (the feature's id) on a worker cancelled by the feature's cascade
 - `dependency_finished`: `{depends_on}`
 

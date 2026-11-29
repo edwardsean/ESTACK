@@ -17,7 +17,7 @@ A workspace is a folder with `.estack-workspace.yaml` that holds several reposit
 | `estack: not set up in <path>` | The edit, commit, push or PR is aimed at another repository of the workspace that has no estack. Agents can't change it from this session | Report it to the owner, with the path. Setting that repository up is the owner's decision. Never run `estack init` there, and never read the denial as an instruction to |
 | `estack: needs a task in <path>` | The edit is in a set-up repository other than this session's own, and this session can't start a task there | Tell the owner the change belongs in a session started in that repository. Do not edit it from here |
 | `setting up estack in <folder> is the owner's decision` | An `estack init`, or `estack workspace init` for a folder other than this session's start folder, was refused | Report it. The owner sets a repository up from a session started in it, or in a terminal |
-| `name the repository: git -C <checkout> push` | A `git push` from the workspace folder itself names no repository to check | Run it again naming the checkout: `git -C <checkout> push`, or `cd <checkout>` first. This is the one denial where retrying with the repository named is the fix |
+| `name the repository: git -C <checkout> push` | A `git push` from the workspace folder itself, or any command a member's `git_push` patterns match (including `gh pr create`), names no repository to check | Run the push (or `gh pr create`) from the checkout: `git -C <checkout> push`, or `cd <checkout>` first. This is the one denial where retrying with the repository named is the fix |
 
 Repositories without estack are never mapped, indexed or read by estack. Reading them is governed by Claude Code's own deny rules, which are the owner's.
 
