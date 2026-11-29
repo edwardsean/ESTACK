@@ -46,6 +46,19 @@ test("members are the main checkouts one level down; a linked worktree folder be
   expect(resolveRepo(findWorkspace(ws)!, join(ws, "a-feat")).name).toBe("a");
 });
 
+test("targetOf throws NOT_A_REPO when git fails for another reason; listMembers and findWorkspace skip that folder", () => {
+  const { ws, a, b } = makeWorkspace();
+  // A broken config makes git exit 128 with "bad config line", not "not a git repository".
+  writeFileSync(join(b, ".git", "config"), readFileSync(join(b, ".git", "config"), "utf8") + "[core\nbroken");
+  const x = codeOf(() => targetOf(join(b, "src", "x.ts")));
+  expect(x.code).toBe("NOT_A_REPO");
+  expect(x.message).toContain("bad config");
+  expect(targetOf(join(ws, "notes"))).toEqual({ kind: "outside" });
+  expect(listMembers(ws)).toEqual([{ name: "a", root: a, set_up: true }]);
+  expect(findWorkspace(ws)?.root).toBe(ws);
+  expect(findWorkspace(b)?.root).toBe(ws);
+});
+
 test("a folder that isn't a repository, and a marker inside a repository, are not members or workspaces", () => {
   const { ws } = makeWorkspace();
   expect(listMembers(ws).map((m) => m.name)).toEqual(["a", "b"]);

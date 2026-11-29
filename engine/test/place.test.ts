@@ -44,6 +44,12 @@ test("placeOf: a set-up repo, a member without estack inside a workspace, the wo
   expect(placeOf(bare)).toEqual({ kind: "dormant" });
 });
 
+test("placeOf a folder git fails in is dormant, as a session there was before workspaces", () => {
+  const { b } = makeWorkspace(false);
+  writeFileSync(join(b, ".git", "config"), "[core\nbroken");
+  expect(placeOf(b)).toEqual({ kind: "dormant" });
+});
+
 test("startFolder takes the project dir, else CLAUDE_PROJECT_DIR, else the event's cwd", () => {
   const saved = process.env.CLAUDE_PROJECT_DIR;
   try {

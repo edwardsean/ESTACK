@@ -36699,7 +36699,7 @@ var isDir = (p) => {
     return false;
   }
 };
-function commonRoot(dir) {
+function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
     encoding: "utf8",
@@ -36707,11 +36707,17 @@ function commonRoot(dir) {
     killSignal: "SIGKILL",
     env: { ...process.env, LC_ALL: "C" }
   });
-  if (r.error || r.status !== 0) return null;
-  const common = r.stdout.trim();
-  if (!common) return null;
+  const stderr = (r.stderr ?? "").trim();
+  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
+  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
+  if (!common) {
+    throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status ?? r.signal}`)}`);
+  }
+  return realpathSync3(dirname3(common));
+}
+function commonRoot(dir) {
   try {
-    return realpathSync3(dirname3(common));
+    return strictCommonRoot(dir);
   } catch {
     return null;
   }
@@ -36756,7 +36762,7 @@ function findWorkspace(start) {
   return null;
 }
 function targetOf(path) {
-  const root = commonRoot(nearestFolder(path));
+  const root = strictCommonRoot(nearestFolder(path));
   return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
 }
 function memberOf(ws, root) {
@@ -36800,7 +36806,13 @@ function suggestedDenyRules(ws) {
 // engine/src/place.ts
 function placeOf(start) {
   const ws = findWorkspace(start);
-  const t = targetOf(start);
+  let t;
+  try {
+    t = targetOf(start);
+  } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
+    t = { kind: "outside" };
+  }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
   if (ws !== null) {
     let real2 = start;
@@ -37229,10 +37241,17 @@ function stop(e, ev) {
   }
   return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
 }
+function sessionPlace(ev, deps) {
+  const start = startFolder(ev, deps);
+  const place = placeOf(start);
+  if (place.kind !== "dormant" || start === ev.cwd) return place;
+  const here = placeOf(ev.cwd);
+  return here.kind === "repo" ? here : place;
+}
 function runHook(name, ev, deps = {}) {
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
   try {
-    const place = placeOf(startFolder(ev, deps));
+    const place = sessionPlace(ev, deps);
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     if (place.kind === "hq") return null;

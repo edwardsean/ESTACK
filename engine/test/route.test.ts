@@ -159,6 +159,19 @@ describe("file tools follow the repository they touch", () => {
     }
   });
 
+  test("an edit whose git call fails with something other than 'not a git repository' is denied; a Read there passes", () => {
+    const { ws, a, b } = workspace();
+    // A broken config makes git exit 128 with "bad config line" in b.
+    writeFileSync(join(b, ".git", "config"), readFileSync(join(b, ".git", "config"), "utf8") + "[core\nbroken");
+    for (const start of [a, ws]) {
+      const r = edit(start, join(b, "src/x.ts"));
+      expect(decision(r), start).toBe("deny");
+      expect(reason(r)).toMatch(/^estack: .*bad config/);
+      expect(reason(r)).not.toContain("\n");
+      expect(read(start, join(b, "src/x.ts"))).toBeNull();
+    }
+  });
+
   test("the held-file denial in B is unchanged when the edit comes from HQ", () => {
     const { ws, b } = workspace();
     const holder = task(b, { session: "other", goal: "hold it", worktree: true });
@@ -199,6 +212,27 @@ describe("the session's place", () => {
     for (const n of HOOKS) {
       expect(hook(n, ws, { tool_name: "Edit", tool_input: { file_path: join(a, "src/x.ts") } }), n).toBeNull();
     }
+  });
+
+  test("a session started in an unmarked folder keeps the rules of the set-up repository its cwd is in", () => {
+    const start = tempDir("estack-start-");
+    const repo = join(start, "r");
+    mkdirSync(repo);
+    git(repo, "init", "-b", "main");
+    git(repo, "config", "user.name", "T");
+    git(repo, "config", "user.email", "t@example.com");
+    git(repo, "commit", "--allow-empty", "-m", "init");
+    initRepo(repo);
+    mkdirSync(join(repo, "src"));
+    const cwd = join(repo, "src");
+    const r = hook("pre-tool-use", start, { cwd, tool_name: "Edit", tool_input: { file_path: "x.ts" } });
+    expect(decision(r)).toBe("deny");
+    expect(reason(r)).toBe(noTask(repo, "src/x.ts"));
+    expect(hook("session-start", start, { cwd, hook_event_name: "SessionStart", source: "startup" })
+      .hookSpecificOutput.additionalContext).toContain("estack: this repository is opted in");
+    // A cwd in a repository without estack leaves the session dormant.
+    const bare = realpathSync(makeRepo());
+    expect(hook("pre-tool-use", start, { cwd: bare, tool_name: "Edit", tool_input: { file_path: "x.ts" } })).toBeNull();
   });
 
   test("an HQ session's estack tool calls are stamped as a repository session's are", () => {

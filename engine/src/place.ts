@@ -5,7 +5,8 @@ import { openEngine } from "./engine";
 import type { Exec } from "./exec";
 import { refreshStatus } from "./outcomes";
 import { listOpen, ownsTask, type TaskView } from "./tasks";
-import { findWorkspace, targetOf, type Workspace } from "./workspace";
+import { EngineError } from "./types";
+import { findWorkspace, targetOf, type Target, type Workspace } from "./workspace";
 
 /** Where a session sits: in a repository, at the workspace folder itself (HQ), or somewhere estack doesn't act. */
 export type Place =
@@ -15,7 +16,14 @@ export type Place =
 
 export function placeOf(start: string): Place {
   const ws = findWorkspace(start);
-  const t = targetOf(start);
+  let t: Target;
+  try {
+    t = targetOf(start);
+  } catch (x) {
+    // A start folder git can't read leaves the session where it was before workspaces: outside any repository.
+    if (!(x instanceof EngineError)) throw x;
+    t = { kind: "outside" };
+  }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
   if (ws !== null) {
     let real = start;

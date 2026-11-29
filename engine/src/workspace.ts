@@ -14,15 +14,26 @@ export type Target = { kind: "repo"; root: string; set_up: boolean } | { kind: "
 
 const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-/** The realpath of the main checkout that `dir` belongs to, or null when `dir` is not inside a git repository. Never throws. */
-function commonRoot(dir: string): string | null {
+/**
+ * The realpath of the main checkout that `dir` belongs to, or null when git says `dir` is not inside a git repository.
+ * Any other git failure (a timeout, a broken config, dubious ownership) throws NOT_A_REPO with git's message.
+ */
+function strictCommonRoot(dir: string): string | null {
   const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir, encoding: "utf8", timeout: HOOK_GIT_TIMEOUT_MS, killSignal: "SIGKILL", env: { ...process.env, LC_ALL: "C" },
   });
-  if (r.error || r.status !== 0) return null;
-  const common = r.stdout.trim();
-  if (!common) return null;
-  try { return realpathSync(dirname(common)); } catch { return null; }
+  const stderr = (r.stderr ?? "").trim();
+  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
+  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
+  if (!common) {
+    throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status ?? r.signal}`)}`);
+  }
+  return realpathSync(dirname(common));
+}
+
+/** As strictCommonRoot, but null on any failure: the workspace scans skip a folder git can't place. */
+function commonRoot(dir: string): string | null {
+  try { return strictCommonRoot(dir); } catch { return null; }
 }
 
 const setUp = (root: string): boolean => existsSync(join(root, ".estack", "policy.yaml"));
@@ -67,9 +78,12 @@ export function findWorkspace(start: string): Workspace | null {
   return null;
 }
 
-/** Which repository a path belongs to: its main checkout (even from a linked worktree), or outside any repository. */
+/**
+ * Which repository a path belongs to: its main checkout (even from a linked worktree), or outside any repository.
+ * Throws NOT_A_REPO when git fails for any reason other than "not a git repository", so an edit gate can fail closed.
+ */
 export function targetOf(path: string): Target {
-  const root = commonRoot(nearestFolder(path));
+  const root = strictCommonRoot(nearestFolder(path));
   return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
 }
 

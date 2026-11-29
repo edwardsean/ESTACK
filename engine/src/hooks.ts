@@ -480,11 +480,23 @@ export function stop(e: Engine, ev: HookEvent): HookOutput {
   return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
 }
 
+/**
+ * Where the session sits. One started where estack doesn't act (an unmarked folder that isn't a repository) still gets
+ * the rules of a repository its cwd is in, as it did before workspaces.
+ */
+function sessionPlace(ev: HookEvent, deps: { projectDir?: string }): Place {
+  const start = startFolder(ev, deps);
+  const place = placeOf(start);
+  if (place.kind !== "dormant" || start === ev.cwd) return place;
+  const here = placeOf(ev.cwd);
+  return here.kind === "repo" ? here : place;
+}
+
 export function runHook(name: string, ev: HookEvent, deps: { exec?: Exec; now?: () => Date; projectDir?: string } = {}): HookOutput {
   // Read and Grep fail open; every other PreToolUse path fails closed.
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
   try {
-    const place = placeOf(startFolder(ev, deps));
+    const place = sessionPlace(ev, deps);
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     // The other hooks don't act from HQ yet; a repository session runs them in the event cwd's repository, as before.
