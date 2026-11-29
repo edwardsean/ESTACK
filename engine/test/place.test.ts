@@ -44,10 +44,22 @@ test("placeOf: a set-up repo, a member without estack inside a workspace, the wo
   expect(placeOf(bare)).toEqual({ kind: "dormant" });
 });
 
-test("startFolder takes the project dir when given, else the event's cwd", () => {
-  expect(startFolder({ cwd: "/x" }, { projectDir: "/p" })).toBe("/p");
-  expect(startFolder({ cwd: "/x" }, {})).toBe("/x");
-  expect(startFolder({ cwd: "/x" }, { projectDir: "" })).toBe("/x");
+test("startFolder takes the project dir, else CLAUDE_PROJECT_DIR, else the event's cwd", () => {
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  try {
+    delete process.env.CLAUDE_PROJECT_DIR;
+    expect(startFolder({ cwd: "/x" }, { projectDir: "/p" })).toBe("/p");
+    expect(startFolder({ cwd: "/x" }, {})).toBe("/x");
+    process.env.CLAUDE_PROJECT_DIR = "/env";
+    expect(startFolder({ cwd: "/x" }, { projectDir: "/p" })).toBe("/p");
+    expect(startFolder({ cwd: "/x" }, {})).toBe("/env");
+    expect(startFolder({ cwd: "/x" }, { projectDir: "" })).toBe("/env");
+    process.env.CLAUDE_PROJECT_DIR = "";
+    expect(startFolder({ cwd: "/x" }, {})).toBe("/x");
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = saved;
+  }
 });
 
 test("withEngine closes the database even when the callback throws", () => {

@@ -25,9 +25,9 @@ export function placeOf(start: string): Place {
   return { kind: "dormant" };
 }
 
-/** The session's start folder: the project dir the hooks are given, else the event's cwd. */
+/** The session's start folder: the project dir the hooks are given, else CLAUDE_PROJECT_DIR, else the event's cwd. */
 export function startFolder(ev: { cwd: string }, deps: { projectDir?: string }): string {
-  return deps.projectDir || ev.cwd;
+  return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
 }
 
 export type EngineDeps = { exec?: Exec; now?: () => Date };
