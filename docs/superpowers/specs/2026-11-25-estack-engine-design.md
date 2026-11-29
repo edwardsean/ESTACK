@@ -1129,6 +1129,10 @@ All of these go into `docs/studio-contract.md` in the same PR.
   from a hook call.
   - When `claim_symbol` finds another task's claim, it now logs `claim_denied` with
     `symbol` and `file` in place of `path`.
+- `task_merged {into}` is also logged for a feature, when the engine learns its PR is
+  merged into the default branch. That happens lazily, during `status`, `plan_tasks` or
+  `start_task`, so the studio makes no promise about timing. Added at the studio's request
+  for its report-back notes (owner, 2026-11-29).
 - `--json` on `allow` and `release`.
 - `estack workspace init <folder>`, with its exit codes and `--json`.
 - The two fixed deny prefixes: `estack: not set up in <main checkout path>` and
