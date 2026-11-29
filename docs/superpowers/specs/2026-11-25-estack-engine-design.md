@@ -760,7 +760,7 @@ Each phase is usable on its own and ends in a check.
 | 4 | Handover | A task interrupted mid-run is resumed in a fresh session from the handover alone |
 | 5 | Code map. Spike done 2026-11-27 on estack itself (section 9, Spike results). Then: the engine's Graphify adapter (code-only builds, exclude list, version pin, worktree builds), `context_for` / `find_existing` (with the text search) / `who_uses`, `code_queries` as `reuse_check` evidence, the "map first" Read/Grep rule, the post-commit duplicate check, setup checking for Graphify and proposing the exclude list, estack's own post-commit/checkout/merge/rewrite git hooks | On a fixture repo reproducing the `utils.ts` failure, with a generated copy of the code in it: the second task is shown the helper, never its copy; its worker is sent to the map once and its reviewer never; the duplicate is flagged if written anyway, holds back `verify` until a different agent dismisses it, and nothing is matched against the copy; with `code_map.enabled: false` every task type still runs end to end |
 | 6 | Parallel (section 10): features with their own branch and worktree; worker tasks branching from the feature with a `merge` step; `plan_tasks` with overlaps, foundations and dependencies; worker binding; file and helper claims with `claim_status` / `allow_edit` / `estack allow` / `estack release`, passed to the feature on merge; bakeoff groups; claims across worktrees in the code-map tools and the duplicate check; the `pre-commit` backstop; grant outcomes; seats without Claude Code isolation; the push check on the pushed branch | Two workers on one feature, one building a shared helper the other needs: the dependent worker cannot start until the foundation is merged into the feature, then starts on top of it, and the helper is built once; an edit to a held file is denied until the owning CTO allows it, and across two CTOs until the owner does; the grant and its outcome are recorded; the feature ends in one PR containing both workers' work |
-| 7 | Workspaces (section 16): the workspace marker and `estack workspace init`; rules following the repository each call touches; edits to a repository without estack denied in a workspace; Bash routed by its named folder, with the strictest rule of every set-up repository when it names none; `repo` on engine tools and owner commands; `feature_key`; HQ handover and resume; the studio's W2 fields (`claim_denied`, `task_started`, `--json`, `meta.reader_version`) | In a marked workspace with two set-up repositories and one without estack, and two HQ sessions: HQ 1 runs one feature across both set-up repositories (a task in each, one `feature_key`), and HQ 2 runs another in one of them. An edit with no task in either set-up repository is denied by that repository's rules. Every edit in the other repository is denied with `estack: not set up in <path>`, and reads there are untouched. A bare `git push` from the workspace folder is denied, naming how to point it at a repository, and a push of a feature branch still needs that repository's `verify` evidence. HQ 2's worker editing a file HQ 1's feature holds is denied until the owner runs `estack allow --repo ...`, and `claim_denied` carries both feature keys. HQ 1 hands over; a fresh session in the workspace folder resumes HQ 1's tasks in both repositories together and is not handed HQ 2's. A session started in one set-up repository has its edits in the other checked by the other's rules. In the same folder without the marker, a session behaves as it does today |
+| 7 | Workspaces (section 16): the workspace marker and `estack workspace init`; rules following the repository each call touches; edits to a repository without estack denied in a workspace; Bash routed by its named folder, with the strictest rule of every set-up repository when it names none; `repo` on engine tools and owner commands; `feature_key`; HQ handover and resume; the studio's W2 fields (`claim_denied`, `task_started`, `--json`, `meta.reader_version`) | In a marked workspace with two set-up repositories and one without estack, and two HQ sessions: HQ 1 runs one feature across both set-up repositories (a task in each, one `feature_key`), and HQ 2 runs another in one of them. An edit with no task in either set-up repository is denied by that repository's rules. Every edit in the other repository is denied with `estack: not set up in <path>`, and reads there are untouched. A bare `git push` from the workspace folder is denied, naming how to point it at a repository, and a push of a feature branch still needs that repository's `verify` evidence. HQ 2's worker editing a file HQ 1's feature holds is denied until the owner runs `estack allow --repo ...`, and `claim_denied` carries both feature keys. HQ 1 hands over; a fresh session in the workspace folder resumes HQ 1's tasks in both repositories together and is not handed HQ 2's. A session started in one set-up repository has its edits in the other checked by the other's rules, denied with `estack: needs a task in <path>`, with or without the marker. Without the marker, a session started in the workspace folder itself is dormant as today, and an edit from a set-up repository into one without estack passes as today |
 | 8 | Second adapter (Cursor or OpenCode) | Same engine, same policy, the core flows work in that agent |
 
 ## 14. Left to the builder
@@ -947,6 +947,14 @@ orchestrator) waits on this phase.
   - It says each repository opts in by running `/estack:setup` there, and that this is
     the owner's call per repository. Opting in also builds that repository's local code
     map.
+  - Run again on a workspace, it leaves the marker as it is and reports the members.
+  - Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git
+    repository, or no such folder), with the message on stderr; 2 for bad usage.
+  - With `--json` it prints one object on stdout. On success that is `{"ok": true,
+    "workspace", "created", "members": [{"name", "path", "set_up"}]}`; on failure,
+    `{"ok": false, "code", "message"}`.
+  - It is owner-only, like `estack allow`. estack studio runs it, with `CLAUDECODE`
+    unset, for the owner's "Make it an estack workspace" click.
 - **Which sessions it covers.** A session is inside workspace W when W is its start
   folder, or W is the nearest folder above the start folder that holds a marker. That
   covers sessions started in a member, and studio floors in `<repo>-wt/<slug>`.
@@ -966,9 +974,11 @@ Risks for why.
   - **set up:** that repository's edit rules, as today. The session's bindings, claims and
     exempt paths are read from that repository's `state.db`. A repository session can't
     start a task in another repository (below). So when the edit needs one, the denial
-    says to do the work in a session started in that repository. In the studio, that is
-    the "Start a feature in <repo>" button. An HQ session is told to call `start_task`
-    with that `repo`;
+    starts with exactly `estack: needs a task in <main checkout path>` and says to do the
+    work in a session started in that repository. In the studio, that is the "Start a
+    feature in <repo>" button; the studio matches the prefix. An HQ session gets that
+    repository's usual denial, telling it to call `start_task` with that `repo`. This
+    holds with or without a workspace marker;
   - **not set up, and it's the session's own repository:** nothing, as today;
   - **not set up, another repository, session inside a workspace:** deny, with a reason
     that starts with exactly `estack: not set up in <main checkout path>`. The rest of
@@ -989,7 +999,8 @@ Risks for why.
   - **Folder outside every repository** (the workspace folder itself):
     - the command is checked against every set-up member's patterns, and the strictest
       result wins: deny, then ask, then allow;
-    - an `ask` is recorded as an `ask` event in each member whose pattern matched;
+    - an `ask` is recorded as an `ask` event in each member whose pattern matched, each
+      with the same `tool_use_id`;
     - a `git push` is denied, saying to name the checkout (`git -C <checkout> push` or a
       leading `cd`).
 - **Git hooks** are unchanged. They already run inside each repository, wherever the
@@ -1048,6 +1059,8 @@ Nothing special is needed: each HQ session is its own CTO.
   where the session holds tasks, or into every set-up member when it holds none.
   - Each row has the same goal, plan, decisions and questions, that repository's tasks,
     and `checkout` set to the workspace folder.
+  - `handover_saved` is logged in every member a row is written to, with that member's
+    row id.
   - A task handover goes into the task's repository.
   - `PreCompact` does the same automatically when the session holds tasks.
 - **Offering.** `SessionStart` in the workspace folder scans the set-up members for
@@ -1090,7 +1103,11 @@ All of these go into `docs/studio-contract.md` in the same PR.
   - When `claim_symbol` finds another task's claim, it now logs `claim_denied` with
     `symbol` and `file` in place of `path`.
 - `--json` on `allow` and `release`.
-- The fixed deny prefix `estack: not set up in <main checkout path>`.
+- `estack workspace init <folder>`, with its exit codes and `--json`.
+- The two fixed deny prefixes: `estack: not set up in <main checkout path>` and
+  `estack: needs a task in <main checkout path>`.
+- Every member's `ask` event for one Bash call carries the same `tool_use_id`, and
+  `handover_saved` is logged in every member an HQ handover row is written to.
 - A wording fix in the contract: engine worktrees go under the CTO session's checkout,
   which is a studio floor when the studio started that session.
 
