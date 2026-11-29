@@ -1,0 +1,123 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { initRepo } from "../src/policy";
+import { EngineError } from "../src/types";
+import {
+  findWorkspace, initWorkspace, listMembers, needsTaskReason, notSetUpReason, resolveRepo, suggestedDenyRules, targetOf, WORKSPACE_MARKER,
+} from "../src/workspace";
+import { makeRepo, tempDir } from "./helpers";
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+const MARKER = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+
+/** A workspace folder with repos `a` (set up) and `b` (not), plus a plain folder `notes`. */
+function makeWorkspace(): { ws: string; a: string; b: string } {
+  const ws = realpathSync(tempDir("estack-ws-"));
+  for (const n of ["a", "b"]) {
+    const d = join(ws, n);
+    mkdirSync(d);
+    git(d, "init", "-b", "main");
+    git(d, "config", "user.name", "T");
+    git(d, "config", "user.email", "t@example.com");
+    git(d, "commit", "--allow-empty", "-m", "init");
+  }
+  mkdirSync(join(ws, "notes"));
+  initRepo(join(ws, "a"));
+  writeFileSync(join(ws, WORKSPACE_MARKER), MARKER);
+  return { ws, a: join(ws, "a"), b: join(ws, "b") };
+}
+
+const codeOf = (fn: () => unknown): EngineError => {
+  try { fn(); } catch (e) { return e as EngineError; }
+  throw new Error("did not throw");
+};
+
+test("members are the main checkouts one level down; a linked worktree folder belongs to its main checkout", () => {
+  const { ws, a, b } = makeWorkspace();
+  git(a, "worktree", "add", "-b", "feat", join(ws, "a-feat"));
+  expect(listMembers(ws)).toEqual([
+    { name: "a", root: a, set_up: true },
+    { name: "b", root: b, set_up: false },
+  ]);
+  const t = targetOf(join(ws, "a-feat"));
+  expect(t).toEqual({ kind: "repo", root: a, set_up: true });
+  expect(resolveRepo(findWorkspace(ws)!, join(ws, "a-feat")).name).toBe("a");
+});
+
+test("a folder that isn't a repository, and a marker inside a repository, are not members or workspaces", () => {
+  const { ws } = makeWorkspace();
+  expect(listMembers(ws).map((m) => m.name)).toEqual(["a", "b"]);
+  expect(targetOf(join(ws, "notes"))).toEqual({ kind: "outside" });
+  const repo = makeRepo();
+  writeFileSync(join(repo, WORKSPACE_MARKER), MARKER);
+  mkdirSync(join(repo, "sub"));
+  expect(findWorkspace(repo)).toBeNull();
+  expect(findWorkspace(join(repo, "sub"))).toBeNull();
+});
+
+test("findWorkspace finds the marker up to three folders above the start, and not four", () => {
+  const { ws } = makeWorkspace();
+  const three = join(ws, "notes", "x", "y");
+  mkdirSync(three, { recursive: true });
+  expect(findWorkspace(ws)?.root).toBe(ws);
+  expect(findWorkspace(join(ws, "notes"))?.root).toBe(ws);
+  expect(findWorkspace(three)?.root).toBe(ws);
+  const four = join(three, "z");
+  mkdirSync(four);
+  expect(findWorkspace(four)).toBeNull();
+  // A start that doesn't exist yet counts from its nearest existing folder.
+  expect(findWorkspace(join(three, "not", "yet"))?.root).toBe(ws);
+});
+
+test("a workspace reached through a symlinked path finds the same members", () => {
+  const { ws } = makeWorkspace();
+  const link = join(tempDir("estack-link-"), "ln");
+  symlinkSync(ws, link);
+  const found = findWorkspace(join(link, "a"));
+  expect(found?.root).toBe(ws);
+  expect(found?.members.map((m) => m.root)).toEqual([join(ws, "a"), join(ws, "b")]);
+  expect(targetOf(join(link, "b", "file-not-yet.txt"))).toMatchObject({ kind: "repo", root: join(ws, "b") });
+});
+
+test("resolveRepo takes a member's name or a path inside it, and gives NO_REPO and NOT_SET_UP with the exact reason", () => {
+  const { ws, a, b } = makeWorkspace();
+  const w = findWorkspace(ws)!;
+  expect(resolveRepo(w, "a").root).toBe(a);
+  mkdirSync(join(a, "src"));
+  expect(resolveRepo(w, join(a, "src")).root).toBe(a);
+  expect(resolveRepo(w, "a/src").root).toBe(a);
+  expect(codeOf(() => resolveRepo(w, "nope")).code).toBe("NO_REPO");
+  expect(codeOf(() => resolveRepo(w, join(ws, "notes"))).code).toBe("NO_REPO");
+  const e = codeOf(() => resolveRepo(w, "b"));
+  expect(e.code).toBe("NOT_SET_UP");
+  expect(e.message).toBe(`estack: not set up in ${b}. Agents can't change this repository from this session; setting it up is the owner's decision.`);
+  expect(notSetUpReason(b)).toBe(e.message);
+  expect(needsTaskReason(a)).toBe(`estack: needs a task in ${a}. This session can't start one there; do this work in a session started in that repository.`);
+});
+
+test("initWorkspace writes the marker once, refuses inside a repository, and lists members", () => {
+  const ws = realpathSync(tempDir("estack-ws-init-"));
+  const repo = join(ws, "r");
+  mkdirSync(repo);
+  git(repo, "init", "-b", "main");
+  const first = initWorkspace(ws);
+  expect(first).toMatchObject({ workspace: ws, created: true });
+  expect(first.members).toEqual([{ name: "r", root: repo, set_up: false }]);
+  expect(readFileSync(join(ws, WORKSPACE_MARKER), "utf8")).toBe(MARKER);
+  writeFileSync(join(ws, WORKSPACE_MARKER), "version: 1\n# edited\n");
+  expect(initWorkspace(ws).created).toBe(false);
+  expect(readFileSync(join(ws, WORKSPACE_MARKER), "utf8")).toBe("version: 1\n# edited\n");
+  const inside = codeOf(() => initWorkspace(repo));
+  expect(inside.code).toBe("BAD_INPUT");
+  expect(inside.message).toBe("a workspace is a folder that isn't inside a git repository");
+  const missing = codeOf(() => initWorkspace(join(ws, "gone")));
+  expect(missing.code).toBe("BAD_INPUT");
+  expect(missing.message).toBe(`no such folder: ${join(ws, "gone")}`);
+});
+
+test("suggestedDenyRules names each member without estack", () => {
+  const { ws } = makeWorkspace();
+  expect(suggestedDenyRules(findWorkspace(ws)!)).toEqual(["Read(./b/**)"]);
+});

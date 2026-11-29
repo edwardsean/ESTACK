@@ -1,0 +1,119 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { HOOK_GIT_TIMEOUT_MS } from "./tasks";
+import { EngineError } from "./types";
+
+export const WORKSPACE_MARKER = ".estack-workspace.yaml";
+export const MARKER_LEVELS = 3;
+const MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+
+export interface Member { name: string; root: string; set_up: boolean }
+export interface Workspace { root: string; members: Member[] }
+export type Target = { kind: "repo"; root: string; set_up: boolean } | { kind: "outside" };
+
+const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
+
+/** The realpath of the main checkout that `dir` belongs to, or null when `dir` is not inside a git repository. Never throws. */
+function commonRoot(dir: string): string | null {
+  const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir, encoding: "utf8", timeout: HOOK_GIT_TIMEOUT_MS, killSignal: "SIGKILL", env: { ...process.env, LC_ALL: "C" },
+  });
+  if (r.error || r.status !== 0) return null;
+  const common = r.stdout.trim();
+  if (!common) return null;
+  try { return realpathSync(dirname(common)); } catch { return null; }
+}
+
+const setUp = (root: string): boolean => existsSync(join(root, ".estack", "policy.yaml"));
+
+/** The nearest folder at or above `path` that exists, as a realpath. */
+function nearestFolder(path: string): string {
+  let p = resolve(path);
+  while (!isDir(p)) {
+    const up = dirname(p);
+    if (up === p) break;
+    p = up;
+  }
+  return realpathSync(p);
+}
+
+/** Each folder one level below `root` that is the main checkout of its own repository, sorted by name. */
+export function listMembers(root: string): Member[] {
+  const base = realpathSync(root);
+  const members: Member[] = [];
+  for (const name of readdirSync(base)) {
+    const folder = join(base, name);
+    if (!isDir(folder)) continue;
+    let real: string;
+    try { real = realpathSync(folder); } catch { continue; }
+    if (dirname(real) !== base || commonRoot(real) !== real) continue;
+    members.push({ name, root: real, set_up: setUp(real) });
+  }
+  return members.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** The workspace whose marker sits in `start` or up to three folders above it. A marker inside a git repository is ignored. */
+export function findWorkspace(start: string): Workspace | null {
+  let dir = nearestFolder(start);
+  for (let level = 0; level <= MARKER_LEVELS; level++) {
+    if (existsSync(join(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
+      return { root: dir, members: listMembers(dir) };
+    }
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+/** Which repository a path belongs to: its main checkout (even from a linked worktree), or outside any repository. */
+export function targetOf(path: string): Target {
+  const root = commonRoot(nearestFolder(path));
+  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
+}
+
+export function memberOf(ws: Workspace, root: string): Member | null {
+  let real = root;
+  try { real = realpathSync(root); } catch { /* compare as given */ }
+  return ws.members.find((m) => m.root === real) ?? null;
+}
+
+export const notSetUpReason = (root: string): string =>
+  `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
+
+export const needsTaskReason = (root: string): string =>
+  `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
+
+/** A member by name, or by any path inside it. Throws NO_REPO when it names none, NOT_SET_UP when the member has no policy. */
+export function resolveRepo(ws: Workspace, repo: string): Member {
+  let member = ws.members.find((m) => m.name === repo) ?? null;
+  if (!member) {
+    const t = targetOf(isAbsolute(repo) ? repo : join(ws.root, repo));
+    if (t.kind === "repo") member = memberOf(ws, t.root);
+  }
+  if (!member) {
+    const names = ws.members.map((m) => m.name).join(", ") || "none";
+    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
+  }
+  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
+  return member;
+}
+
+/** Mark a folder as a workspace. An existing marker is left as it is. */
+export function initWorkspace(folder: string): { workspace: string; created: boolean; members: Member[] } {
+  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
+  const root = realpathSync(folder);
+  if (commonRoot(root) !== null) {
+    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
+  }
+  const marker = join(root, WORKSPACE_MARKER);
+  const created = !existsSync(marker);
+  if (created) writeFileSync(marker, MARKER_CONTENT);
+  return { workspace: root, created, members: listMembers(root) };
+}
+
+/** Read rules that keep a session out of members that don't have estack. */
+export function suggestedDenyRules(ws: Workspace): string[] {
+  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
+}
