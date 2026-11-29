@@ -10321,7 +10321,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve6.call(this, root, ref);
+      let _sch = resolve7.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -10348,7 +10348,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve6(root, ref) {
+    function resolve7(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -11212,7 +11212,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve6(baseURI, relativeURI, options) {
+    function resolve7(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -11603,7 +11603,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve6,
+      resolve: resolve7,
       resolveComponent,
       equal,
       serialize,
@@ -14593,8 +14593,8 @@ var require_dist2 = __commonJS({
 });
 
 // engine/src/cli.ts
-import { readFileSync as readFileSync5, realpathSync as realpathSync5, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join10, resolve as resolve5 } from "node:path";
+import { readFileSync as readFileSync5, realpathSync as realpathSync7, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join11, resolve as resolve6 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
@@ -14669,7 +14669,11 @@ CREATE UNIQUE INDEX claims_active ON claims(kind, target) WHERE status = 'active
 CREATE TABLE claim_grants (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL REFERENCES claims(id), task_id INTEGER NOT NULL REFERENCES tasks(id), path TEXT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT, outcome_at TEXT);
 CREATE INDEX claim_grants_task_path ON claim_grants(task_id, path);
 `;
-var MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5];
+var MIGRATION_6 = `
+ALTER TABLE tasks ADD COLUMN feature_key TEXT;
+INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
+`;
+var MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
 function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA busy_timeout=5000");
@@ -19797,7 +19801,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve6) {
+function isRecursive(inst, stack, resolve7) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -19807,7 +19811,7 @@ function isRecursive(inst, stack, resolve6) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve6);
+      const answer = isRecursive(child, stack, resolve7);
       if (answer > result)
         result = answer;
     }
@@ -19818,7 +19822,7 @@ function isRecursive(inst, stack, resolve6) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve6) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve7) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -19882,7 +19886,7 @@ function isRecursive(inst, stack, resolve6) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve6 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve7 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -44627,7 +44631,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+        await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -44644,7 +44648,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -44722,7 +44726,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve6(parseResult.data);
+            resolve7(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -44984,12 +44988,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve6, interval);
+      const timeoutId = setTimeout(resolve7, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -46129,7 +46133,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+      await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -46793,12 +46797,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve6) => {
+    return new Promise((resolve7) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve6();
+        resolve7();
       } else {
-        this._stdout.once("drain", resolve6);
+        this._stdout.once("drain", resolve7);
       }
     });
   }
@@ -47422,21 +47426,179 @@ function prePush(e, cwd, stdin) {
   return null;
 }
 
+// engine/src/place.ts
+import { realpathSync as realpathSync6 } from "node:fs";
+
+// engine/src/workspace.ts
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { existsSync as existsSync12, readdirSync, realpathSync as realpathSync5, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname4, isAbsolute as isAbsolute5, join as join10, resolve as resolve5 } from "node:path";
+var WORKSPACE_MARKER = ".estack-workspace.yaml";
+var MARKER_LEVELS = 3;
+var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+var isDir = (p) => {
+  try {
+    return statSync3(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+function commonRoot(dir) {
+  const r = spawnSync3("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: HOOK_GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, LC_ALL: "C" }
+  });
+  if (r.error || r.status !== 0) return null;
+  const common = r.stdout.trim();
+  if (!common) return null;
+  try {
+    return realpathSync5(dirname4(common));
+  } catch {
+    return null;
+  }
+}
+var setUp = (root) => existsSync12(join10(root, ".estack", "policy.yaml"));
+function nearestFolder(path) {
+  let p = resolve5(path);
+  while (!isDir(p)) {
+    const up = dirname4(p);
+    if (up === p) break;
+    p = up;
+  }
+  return realpathSync5(p);
+}
+function listMembers(root) {
+  const base = realpathSync5(root);
+  const members2 = [];
+  for (const name of readdirSync(base)) {
+    const folder = join10(base, name);
+    if (!isDir(folder)) continue;
+    let real2;
+    try {
+      real2 = realpathSync5(folder);
+    } catch {
+      continue;
+    }
+    if (dirname4(real2) !== base || commonRoot(real2) !== real2) continue;
+    members2.push({ name, root: real2, set_up: setUp(real2) });
+  }
+  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+function findWorkspace(start) {
+  let dir = nearestFolder(start);
+  for (let level = 0; level <= MARKER_LEVELS; level++) {
+    if (existsSync12(join10(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
+      return { root: dir, members: listMembers(dir) };
+    }
+    const up = dirname4(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+function targetOf(path) {
+  const root = commonRoot(nearestFolder(path));
+  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
+}
+function memberOf(ws, root) {
+  let real2 = root;
+  try {
+    real2 = realpathSync5(root);
+  } catch {
+  }
+  return ws.members.find((m) => m.root === real2) ?? null;
+}
+var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
+function resolveRepo(ws, repo) {
+  let member = ws.members.find((m) => m.name === repo) ?? null;
+  if (!member) {
+    const t = targetOf(isAbsolute5(repo) ? repo : join10(ws.root, repo));
+    if (t.kind === "repo") member = memberOf(ws, t.root);
+  }
+  if (!member) {
+    const names = ws.members.map((m) => m.name).join(", ") || "none";
+    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
+  }
+  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
+  return member;
+}
+function initWorkspace(folder) {
+  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
+  const root = realpathSync5(folder);
+  if (commonRoot(root) !== null) {
+    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
+  }
+  const marker = join10(root, WORKSPACE_MARKER);
+  const created = !existsSync12(marker);
+  if (created) writeFileSync4(marker, MARKER_CONTENT);
+  return { workspace: root, created, members: listMembers(root) };
+}
+function suggestedDenyRules(ws) {
+  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
+}
+
+// engine/src/place.ts
+function placeOf(start) {
+  const ws = findWorkspace(start);
+  const t = targetOf(start);
+  if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
+  if (ws !== null) {
+    let real2 = start;
+    try {
+      real2 = realpathSync6(start);
+    } catch {
+    }
+    if (real2 === ws.root) return { kind: "hq", workspace: ws };
+  }
+  return { kind: "dormant" };
+}
+function withEngine(root, deps, fn) {
+  const e = openEngine(root, deps);
+  try {
+    return fn(e);
+  } finally {
+    e.db.close();
+  }
+}
+function workspaceStatus(ws, deps, session_id) {
+  const repos = ws.members.map((m) => {
+    if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
+    return withEngine(m.root, deps, (e) => {
+      refreshStatus(e);
+      return {
+        repo: m.name,
+        path: m.root,
+        set_up: true,
+        tasks: listOpen(e).map((t) => session_id === void 0 ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) }),
+        claims: activeClaims(e),
+        kept_worktrees: keptWorktrees(e),
+        stray_worktrees: strayWorktrees(e)
+      };
+    });
+  });
+  return { workspace: ws.root, repos };
+}
+
 // engine/src/cli.ts
 var USAGE = `usage: estack <command>
   init [--engine <path>] [--code-map <on|off>] [--exclude <globs>]   (first setup only)
   git-hook <pre-commit|pre-push>                     (called by the installed git hooks)
   map-hook <post-commit|post-checkout|post-merge|post-rewrite>   (called by the installed git hooks)
   status [--json]
+  workspace init [folder] [--json]                   (mark a folder of repositories as a workspace)
   handovers [--json]                                 (pending handovers)
   run --task <id> --step <test|verify> [--timeout <sec>]
-  skip --task <id> --step <name> --reason <text>     (owner only)
-  cancel --task <id> --reason <text>                 (owner only)
-  override <action> --reason <text> [--task <id>]    (owner only)
-  allow --task <id> --path <path> --reason <text>    (owner only: let a task edit a held file)
-  allow --task <a> --with <b> --reason <text>        (owner only: accept an overlap between two tasks)
-  release --path <path> --reason <text>              (owner only: free a stale hold)
-  release --task <id> --reason <text>                (owner only: free every claim of a task nobody will finish)
+  skip --task <id> --step <name> --reason <text> [--repo <name|path>]   (owner only)
+  cancel --task <id> --reason <text> [--repo <name|path>]               (owner only)
+  override <action> --reason <text> [--task <id>] [--repo <name|path>]  (owner only)
+  allow --task <id> --path <path> --reason <text> [--repo <name|path>] [--json]   (owner only: let a task edit a held file)
+  allow --task <a> --with <b> --reason <text> [--repo <name|path>] [--json]       (owner only: accept an overlap between two tasks)
+  release --path <path> --reason <text> [--repo <name|path>] [--json]             (owner only: free a stale hold)
+  release --task <id> --reason <text> [--repo <name|path>] [--json]               (owner only: free every claim of a task nobody will finish)
+  (in a workspace folder, --repo names the member repository and is required)
   map <update|status|suggest> [--json]                     (the Graphify code map)
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
 `;
@@ -47469,6 +47631,30 @@ function num(s, what) {
   return Number(s);
 }
 var CLI_ACTOR = { session_id: "cli" };
+function ownerRoot(io, repo) {
+  const place = placeOf(io.cwd);
+  if (place.kind === "hq") {
+    if (repo === void 0) {
+      throw new Usage(`this folder is a workspace: pass --repo <name|path> (members: ${place.workspace.members.map((m) => m.name).join(", ") || "none"})`);
+    }
+    return resolveRepo(place.workspace, repo).root;
+  }
+  if (repo === void 0) return io.cwd;
+  const ws = findWorkspace(io.cwd);
+  if (ws === null) throw new Usage("--repo only applies in a workspace");
+  return resolveRepo(ws, repo).root;
+}
+function reported(io, json2, fn) {
+  try {
+    const r = fn();
+    io.out(json2 ? JSON.stringify({ ok: true, ...r.fields }) + "\n" : r.text);
+    return 0;
+  } catch (x) {
+    if (!json2 || !(x instanceof EngineError)) throw x;
+    io.out(JSON.stringify({ ok: false, code: x.code, message: x.message }) + "\n");
+    return 1;
+  }
+}
 function status(e, json2, out) {
   refreshStatus(e);
   const open2 = listOpen(e);
@@ -47596,7 +47782,7 @@ function dispatch(cmd, rest, io) {
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
       const entry2 = process.argv[1];
-      const enginePath = opt.engine !== void 0 ? resolve5(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync5(entry2) : null;
+      const enginePath = opt.engine !== void 0 ? resolve6(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync7(entry2) : null;
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -47615,7 +47801,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync4(join10(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join11(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
@@ -47669,8 +47855,58 @@ function dispatch(cmd, rest, io) {
     }
     case "status": {
       const { bool } = parse4(rest, [], ["json"]);
+      const place = placeOf(io.cwd);
+      if (place.kind === "hq") {
+        if (bool.has("json")) {
+          io.out(JSON.stringify(workspaceStatus(place.workspace, {}), null, 2) + "\n");
+          return 0;
+        }
+        io.out(`workspace ${place.workspace.root}
+`);
+        for (const m of place.workspace.members) {
+          if (!m.set_up) {
+            io.out(`${m.name}: not set up
+`);
+            continue;
+          }
+          io.out(`${m.name}:
+`);
+          withEngine(m.root, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
+        }
+        return 0;
+      }
       status(openEngine(io.cwd), bool.has("json"), io.out);
       return 0;
+    }
+    case "workspace": {
+      if (rest[0] !== "init") throw new Usage("workspace needs init");
+      const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
+      if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
+      try {
+        const r = initWorkspace(resolve6(io.cwd, pos[0] ?? "."));
+        if (bool.has("json")) {
+          io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
+          return 0;
+        }
+        io.out(`${r.created ? "marked" : "already marked"} ${r.workspace} as an estack workspace
+`);
+        io.out(r.members.length ? "repositories:\n" + r.members.map((m) => `  ${m.name}${m.set_up ? "" : " (not set up)"}
+`).join("") : "no repositories in it yet\n");
+        const rules = suggestedDenyRules({ root: r.workspace, members: r.members });
+        if (rules.length) {
+          io.out("to keep sessions out of the repositories without estack, add these to the deny list in .claude/settings.json:\n");
+          io.out(rules.map((x) => `  ${x}
+`).join(""));
+        }
+        io.out("opting a repository in (estack init inside it) is the owner's call; this command does not do it.\n");
+        return 0;
+      } catch (x) {
+        if (!(x instanceof EngineError)) throw x;
+        if (bool.has("json")) io.out(JSON.stringify({ ok: false, code: x.code, message: x.message }) + "\n");
+        else io.err(`estack: ${x.message}
+`);
+        return 1;
+      }
     }
     case "handovers": {
       const { bool } = parse4(rest, [], ["json"]);
@@ -47694,19 +47930,19 @@ function dispatch(cmd, rest, io) {
       return r.ok ? 0 : 3;
     }
     case "skip": {
-      const { opt } = parse4(rest, ["task", "step", "reason"]);
+      const { opt } = parse4(rest, ["task", "step", "reason", "repo"]);
       const a = { task_id: num(need(opt, "task"), "--task"), step: need(opt, "step"), reason: need(opt, "reason") };
       assertOwner(io.env);
-      skipStep(openEngine(io.cwd), a, io.env);
+      withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
       io.out(`skipped ${a.step} on task ${a.task_id}
 `);
       return 0;
     }
     case "cancel": {
-      const { opt } = parse4(rest, ["task", "reason"]);
+      const { opt } = parse4(rest, ["task", "reason", "repo"]);
       const a = { task_id: num(need(opt, "task"), "--task"), reason: need(opt, "reason") };
       assertOwner(io.env);
-      const r = cancelTask(openEngine(io.cwd), a, io.env);
+      const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
       io.out(`cancelled task ${a.task_id}
 `);
       for (const id of r.cancelled.filter((x) => x !== a.task_id)) io.out(`cancelled task ${id} (under #${a.task_id})
@@ -47716,49 +47952,54 @@ function dispatch(cmd, rest, io) {
       return 0;
     }
     case "override": {
-      const { pos, opt } = parse4(rest, ["reason", "task"]);
+      const { pos, opt } = parse4(rest, ["reason", "task", "repo"]);
       if (pos.length !== 1) throw new Usage("override needs exactly one <action>");
       const a = { action: pos[0], reason: need(opt, "reason"), task_id: opt.task !== void 0 ? num(opt.task, "--task") : void 0 };
       assertOwner(io.env);
-      recordOverride(openEngine(io.cwd), a, io.env);
+      withEngine(ownerRoot(io, opt.repo), {}, (e) => recordOverride(e, a, io.env));
       io.out(`recorded override for ${a.action}
 `);
       return 0;
     }
     case "allow": {
-      const { opt } = parse4(rest, ["task", "path", "with", "reason"]);
+      const { opt, bool } = parse4(rest, ["task", "path", "with", "reason", "repo"], ["json"]);
       const task_id = num(need(opt, "task"), "--task");
       const reason = need(opt, "reason");
       if (opt.path === void 0 === (opt.with === void 0)) throw new Usage("allow needs --path <path> or --with <task>, not both");
-      assertOwner(io.env);
-      if (opt.with !== void 0) {
-        const b = num(opt.with, "--with");
-        ownerAcceptOverlap(openEngine(io.cwd), { a: task_id, b, reason }, io.env);
-        io.out(`accepted the overlap between tasks ${Math.min(task_id, b)} and ${Math.max(task_id, b)}
-`);
-      } else {
-        ownerAllowEdit(openEngine(io.cwd), { task_id, path: opt.path, reason }, io.env);
-        io.out(`allowed task ${task_id} to edit ${opt.path}
-`);
-      }
-      return 0;
+      const other = opt.with !== void 0 ? num(opt.with, "--with") : void 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const root = ownerRoot(io, opt.repo);
+        if (other !== void 0) {
+          withEngine(root, {}, (e) => ownerAcceptOverlap(e, { a: task_id, b: other, reason }, io.env));
+          return {
+            fields: { task_id, with: other },
+            text: `accepted the overlap between tasks ${Math.min(task_id, other)} and ${Math.max(task_id, other)}
+`
+          };
+        }
+        withEngine(root, {}, (e) => ownerAllowEdit(e, { task_id, path: opt.path, reason }, io.env));
+        return { fields: { task_id, path: opt.path }, text: `allowed task ${task_id} to edit ${opt.path}
+` };
+      });
     }
     case "release": {
-      const { opt } = parse4(rest, ["path", "task", "reason"]);
+      const { opt, bool } = parse4(rest, ["path", "task", "reason", "repo"], ["json"]);
       const reason = need(opt, "reason");
       if (opt.path === void 0 === (opt.task === void 0)) throw new Usage("release needs --path <path> or --task <id>, not both");
-      assertOwner(io.env);
-      if (opt.task !== void 0) {
-        const task_id = num(opt.task, "--task");
-        const n = ownerReleaseTask(openEngine(io.cwd), { task_id, reason }, io.env);
-        io.out(`released ${n} claim${n === 1 ? "" : "s"} of task ${task_id}
-`);
-      } else {
-        ownerRelease(openEngine(io.cwd), { path: opt.path, reason }, io.env);
-        io.out(`released ${opt.path}
-`);
-      }
-      return 0;
+      const task_id = opt.task !== void 0 ? num(opt.task, "--task") : void 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const root = ownerRoot(io, opt.repo);
+        if (task_id !== void 0) {
+          const n = withEngine(root, {}, (e) => ownerReleaseTask(e, { task_id, reason }, io.env));
+          return { fields: { task_id, released: n }, text: `released ${n} claim${n === 1 ? "" : "s"} of task ${task_id}
+` };
+        }
+        withEngine(root, {}, (e) => ownerRelease(e, { path: opt.path, reason }, io.env));
+        return { fields: { path: opt.path }, text: `released ${opt.path}
+` };
+      });
     }
     case "map": {
       const sub = rest[0] ?? "";
@@ -47837,7 +48078,7 @@ ${USAGE}`);
   }
 }
 var entry = process.argv[1];
-if (entry && realpathSync5(entry) === realpathSync5(fileURLToPath(import.meta.url))) {
+if (entry && realpathSync7(entry) === realpathSync7(fileURLToPath(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2), {
     cwd: process.cwd(),
     env: process.env,

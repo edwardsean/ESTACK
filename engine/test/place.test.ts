@@ -5,9 +5,10 @@ import { expect, test } from "vitest";
 import { openEngine } from "../src/engine";
 import { placeOf, startFolder, withEngine, workspaceStatus } from "../src/place";
 import { initRepo } from "../src/policy";
-import { startTask } from "../src/tasks";
+import { insertEvidence, startTask } from "../src/tasks";
 import { findWorkspace, WORKSPACE_MARKER } from "../src/workspace";
-import { makeRepo, tempDir } from "./helpers";
+import { checkEdit, activeClaims } from "../src/claims";
+import { fakeExec, makeRepo, tempDir } from "./helpers";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
 
@@ -77,4 +78,19 @@ test("workspaceStatus covers set-up members with tasks and marks not-set-up ones
   if (!mine.set_up || !other.set_up) throw new Error("unreachable");
   expect((mine.tasks[0] as { mine: boolean }).mine).toBe(true);
   expect((other.tasks[0] as { mine: boolean }).mine).toBe(false);
+});
+
+test("workspaceStatus learns merges first: a done feature whose PR is merged gives up its claims", () => {
+  const { ws, a } = makeWorkspace();
+  const e = openEngine(a);
+  const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s1" }, cwd: a }).task;
+  checkEdit(e, t, "src/a.ts");
+  insertEvidence(e, t.id, "implement", "commit", true, { sha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: a, encoding: "utf8" }).trim() }, { session_id: "s1" });
+  e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(t.id);
+  expect(activeClaims(e)).toHaveLength(1);
+  e.db.close();
+  const exec = fakeExec({ [`pr view ${t.branch} --json state,mergeable`]: { code: 0, stdout: JSON.stringify({ state: "MERGED" }) } });
+  const r = workspaceStatus(findWorkspace(ws)!, { exec }).repos[0];
+  if (!r.set_up) throw new Error("unreachable");
+  expect(r.claims).toEqual([]);
 });
