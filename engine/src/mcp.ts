@@ -10,7 +10,7 @@ import type { Exec } from "./exec";
 import { consumeHandover, saveSessionHandover, saveTaskHandover, type SessionHandoverBody } from "./handover";
 import { dismissDuplicate } from "./duplicates";
 import { runCodeQuery, taskContext, type CodeTool } from "./codemap";
-import { bindWorker, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
+import { bindWorker, checkFeatureKey, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
 import { acceptOverlap, planTasks, withdrawTask, type PlanTaskInput } from "./plan";
 import { placeOf, withEngine, workspaceStatus } from "./place";
 import { EngineError, actorId, type Actor } from "./types";
@@ -135,7 +135,12 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
     },
   }, tool((e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
-    if (a.feature_key !== undefined) refuseTakenKey(e, a.feature_key, actor, hq);
+    // A feature's key is checked for form, then against other sessions' features (R20). A worker or a planned task
+    // inherits its feature's key, which startTask checks, so it opens no other member.
+    if (a.feature_key !== undefined && a.parent_task_id === undefined && a.task_id === undefined) {
+      checkFeatureKey(a.feature_key);
+      refuseTakenKey(e, a.feature_key, actor, hq);
+    }
     // From HQ the caller's checkout is the member's main checkout, and the task always gets its own worktree.
     const v = startTask(e, {
       title: a.title, type: a.type, goal: a.goal, done_check: a.done_check, branch: a.branch, cwd: hq ? hq.member.root : a.cwd, actor,

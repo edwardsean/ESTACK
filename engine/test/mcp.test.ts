@@ -384,6 +384,14 @@ describe("in a workspace", () => {
     const db = new DatabaseSync(join(dir, ".estack", "state.db"));
     try { db.prepare(sql).run(...params); } finally { db.close(); }
   };
+  /** Give a member a policy with an unknown step; returns the error parsePolicy gives for it. */
+  const breakPolicy = (dir: string): string => {
+    const p = join(dir, ".estack", "policy.yaml");
+    const broken = readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]");
+    writeFileSync(p, broken);
+    try { parsePolicy(broken); } catch (x) { return (x as Error).message; }
+    throw new Error("the policy did not break");
+  };
   /** start_task arguments for a feature from HQ, with the workspace folder as the stamped cwd. */
   const feature = (ws: string, repo: string, title: string, o: Record<string, unknown> = {}) =>
     ({ repo, title, type: "feature", goal: "g", done_check: "d", cwd: ws, actor: HQ, ...o });
@@ -553,16 +561,43 @@ describe("in a workspace", () => {
   test("the key check from HQ fails closed on a member whose policy is broken, naming that member", async () => {
     const { ws, a, b } = workspace();
     const { call } = await connect(ws);
-    const p = join(b, ".estack", "policy.yaml");
-    const broken = readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]");
-    writeFileSync(p, broken);
-    let reason = "";
-    try { parsePolicy(broken); } catch (x) { reason = (x as Error).message; }
+    const reason = breakPolicy(b);
     expect(reason).toMatch(/dance/);
     expect((await call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart" }))).text).toBe(`POLICY_INVALID: b: ${reason}`);
     expect(rows(a, "SELECT id FROM tasks")).toEqual([]);
     // Without a key there is nothing to check in b, so a start in a goes ahead.
     expect(json(await call("start_task", feature(ws, "a", "Cart"))).repo).toBe("a");
+  });
+
+  test("a malformed key from HQ gets the format error before any member is opened, even a broken one", async () => {
+    const { ws, a, b } = workspace();
+    const { call } = await connect(ws);
+    breakPolicy(b);
+    expect((await call("start_task", feature(ws, "a", "Cart", { feature_key: "Shop_Cart" }))).text)
+      .toBe('BAD_INPUT: feature_key "Shop_Cart" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit');
+    expect(rows(a, "SELECT id FROM tasks")).toEqual([]);
+  });
+
+  test("a worker given a key another session holds gets the worker's key error, not KEY_TAKEN", async () => {
+    const { ws } = workspace();
+    const { call } = await connect(ws);
+    const f = json(await call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart" })));
+    json(await call("start_task", feature(ws, "b", "Theirs", { feature_key: "their-key", actor: { session_id: "hq2" } })));
+    expect((await call("start_task", feature(ws, "a", "Part", { parent_task_id: f.task.id, feature_key: "their-key" }))).text)
+      .toBe("BAD_INPUT: a worker takes its feature's key (shop-cart); leave feature_key out");
+  });
+
+  test("a planned worker started with its feature's own key passes, without opening the other members", async () => {
+    const { ws, b } = workspace();
+    const { call } = await connect(ws);
+    const f = json(await call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart" })));
+    const p = json(await call("plan_tasks", { repo: "a", parent_task_id: f.task.id, actor: HQ, tasks: [{ title: "Planned", type: "feature", goal: "g", done_check: "d", area: ["src"] }] }));
+    // A broken member would fail any scan across members; a worker inherits its key, so none is made.
+    breakPolicy(b);
+    const ps = json(await call("start_task", { repo: "a", task_id: p.tasks[0].task.id, feature_key: "shop-cart", cwd: ws, actor: HQ }));
+    expect([ps.feature_key, ps.task.status]).toEqual(["shop-cart", "open"]);
+    const w = json(await call("start_task", feature(ws, "a", "Part", { parent_task_id: f.task.id, feature_key: "shop-cart" })));
+    expect(w.feature_key).toBe("shop-cart");
   });
 
   test("a repository session naming another repository gets WRONG_REPO", async () => {

@@ -120,10 +120,16 @@ export function ownsTask(e: Engine, session_id: string, task_id: number): boolea
 /** A feature key links one feature's tasks across repositories (section 16). */
 export const FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 
-/** The key a feature gets when start_task is given none: the title's slug plus six hex digits. */
+/** BAD_INPUT unless the key has the feature key form. */
+export function checkFeatureKey(key: string): void {
+  if (!FEATURE_KEY_RE.test(key)) {
+    throw new EngineError("BAD_INPUT", `feature_key "${key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+  }
+}
+
+/** The key a feature gets when start_task is given none: the title's slug (or `feature` when it is empty) plus six hex digits. */
 export function makeFeatureKey(title: string, random: () => string = () => randomBytes(3).toString("hex")): string {
-  const s = slug(title);
-  return s ? `${s}-${random()}` : random();
+  return `${slug(title) || "feature"}-${random()}`;
 }
 
 /** The sessions bound as cto to a task with this feature key in this repository: whose feature the key is. */
@@ -246,9 +252,7 @@ export function startTask(e: Engine, input: {
       throw new EngineError("BAD_INPUT", `a worker takes its feature's key (${feature_key ?? "none"}); leave feature_key out`);
     }
   } else {
-    if (input.feature_key !== undefined && !FEATURE_KEY_RE.test(input.feature_key)) {
-      throw new EngineError("BAD_INPUT", `feature_key "${input.feature_key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
-    }
+    if (input.feature_key !== undefined) checkFeatureKey(input.feature_key);
     feature_key = input.feature_key ?? makeFeatureKey(title);
   }
   const started = (branch: string) => ({ type, title, branch, feature_key, workspace: input.workspace ?? null });

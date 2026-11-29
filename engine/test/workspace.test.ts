@@ -138,7 +138,7 @@ test("suggestedDenyRules names each member without estack", () => {
 
 test("makeFeatureKey is the title's slug plus six hex digits, and FEATURE_KEY_RE takes what it makes", () => {
   expect(makeFeatureKey("Shop Cart!", () => "a1b2c3")).toBe("shop-cart-a1b2c3");
-  expect(makeFeatureKey("!!!", () => "a1b2c3")).toBe("a1b2c3");
+  expect(makeFeatureKey("!!!", () => "a1b2c3")).toBe("feature-a1b2c3");
   expect(makeFeatureKey("Shop")).toMatch(/^shop-[0-9a-f]{6}$/);
   for (const title of ["Shop", "x".repeat(200), "--Ünïcode title--", "???"]) expect(makeFeatureKey(title), title).toMatch(FEATURE_KEY_RE);
   for (const ok of ["abc", "shop-cart", "0ab", "a".repeat(64)]) expect(FEATURE_KEY_RE.test(ok), ok).toBe(true);

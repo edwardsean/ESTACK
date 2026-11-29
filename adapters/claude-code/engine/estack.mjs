@@ -35507,9 +35507,13 @@ function ownsTask(e, session_id, task_id) {
   ).get(session_id, task_id, task_id) !== void 0;
 }
 var FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+function checkFeatureKey(key) {
+  if (!FEATURE_KEY_RE.test(key)) {
+    throw new EngineError("BAD_INPUT", `feature_key "${key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+  }
+}
 function makeFeatureKey(title, random = () => randomBytes(3).toString("hex")) {
-  const s = slug(title);
-  return s ? `${s}-${random()}` : random();
+  return `${slug(title) || "feature"}-${random()}`;
 }
 function keyHolders(e, key) {
   return e.db.prepare(
@@ -35604,9 +35608,7 @@ function startTask(e, input2) {
       throw new EngineError("BAD_INPUT", `a worker takes its feature's key (${feature_key ?? "none"}); leave feature_key out`);
     }
   } else {
-    if (input2.feature_key !== void 0 && !FEATURE_KEY_RE.test(input2.feature_key)) {
-      throw new EngineError("BAD_INPUT", `feature_key "${input2.feature_key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
-    }
+    if (input2.feature_key !== void 0) checkFeatureKey(input2.feature_key);
     feature_key = input2.feature_key ?? makeFeatureKey(title);
   }
   const started = (branch2) => ({ type, title, branch: branch2, feature_key, workspace: input2.workspace ?? null });
@@ -47492,7 +47494,10 @@ function createServer(cwd, deps = {}) {
     }
   }, tool((e, a, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
-    if (a.feature_key !== void 0) refuseTakenKey(e, a.feature_key, actor, hq);
+    if (a.feature_key !== void 0 && a.parent_task_id === void 0 && a.task_id === void 0) {
+      checkFeatureKey(a.feature_key);
+      refuseTakenKey(e, a.feature_key, actor, hq);
+    }
     const v = startTask(e, {
       title: a.title,
       type: a.type,
