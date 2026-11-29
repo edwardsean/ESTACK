@@ -674,6 +674,18 @@ describe("in a workspace", () => {
     expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "main", feature_key: "here-key", workspace: null }]);
   });
 
+  test("a server started in a workspace folder that is neither HQ nor a repository refuses its tools as before", async () => {
+    const { ws } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const { call } = await connect(docs);
+    for (const [name, args] of [["status", {}], ["start_task", feature(ws, "a", "T", { cwd: docs })]] as const) {
+      const r = await call(name, { ...args, actor: HQ });
+      expect(r.isError, name).toBe(true);
+      expect(r.text, name).toBe(`NOT_A_REPO: not a git repository: ${docs}`);
+    }
+  });
+
   test("an HQ session with no set-up member gets NOT_SET_UP from start_task", async () => {
     const ws = tempDir("estack-ws-");
     const c = member(ws, "c", false);

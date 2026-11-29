@@ -36686,15 +36686,13 @@ function placeOf(start) {
     t = { kind: "outside" };
   }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
-  if (ws !== null) {
-    let real2 = start;
-    try {
-      real2 = realpathSync4(start);
-    } catch {
-    }
-    if (real2 === ws.root) return { kind: "hq", workspace: ws };
+  if (ws === null) return { kind: "dormant" };
+  let real2 = start;
+  try {
+    real2 = realpathSync4(start);
+  } catch {
   }
-  return { kind: "dormant" };
+  return real2 === ws.root ? { kind: "hq", workspace: ws } : { kind: "inside", workspace: ws };
 }
 function startFolder(ev, deps) {
   return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
@@ -37466,7 +37464,7 @@ function bashTarget(place, ev) {
     return !own2 && place.workspace && memberOf(place.workspace, t.root) ? { kind: "no_estack", root: t.root } : null;
   }
   if (place.kind === "hq") return { kind: "members", workspace: place.workspace };
-  return place.set_up ? { kind: "repo", root: place.root } : null;
+  return place.kind === "repo" && place.set_up ? { kind: "repo", root: place.root } : null;
 }
 function preBashMembers(ws, ev, deps) {
   const command = bashCommand(ev);
@@ -37690,6 +37688,7 @@ function runHook(name, ev, deps = {}) {
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     if (name === "post-tool-use") return routeApproval(place, ev, deps);
     if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+    if (place.kind === "inside") return null;
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
         case "session-start":

@@ -230,7 +230,7 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
 
 const STAMP_CWD = new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
 
-/** A session estack acts in: one started in a repository, or an HQ session. */
+/** A session estack acts in: one started in a repository, an HQ session, or one started in another folder of a workspace. */
 type ActivePlace = Exclude<Place, { kind: "dormant" }>;
 
 /** Run `fn` on the engine of the event cwd's repository, as every hook did before workspaces; nothing when it has no estack. */
@@ -252,7 +252,8 @@ function inCwdRepo(ev: HookEvent, deps: EngineDeps, fn: (e: Engine) => HookOutpu
 /**
  * A file tool follows the file's repository (section 16): that repository's rules when it is set up, a denial when it is
  * another member of the session's workspace without estack, nothing otherwise. The no-task denial says how this session
- * can get a task there: in its own repository as before, from HQ with `repo`, from any other session not at all.
+ * can get a task there: in its own repository as before, from HQ with `repo`, from any other session (one started inside
+ * the workspace but in no repository among them) not at all.
  */
 function routeEdit(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
   const raw = editedFile(ev);
@@ -303,8 +304,9 @@ type BashTarget = { kind: "repo"; root: string } | { kind: "no_estack"; root: st
 
 /**
  * The repository of the folder the command names (section 16). A repository without estack counts only when it is another
- * member of the session's workspace. Outside every repository, an HQ command meets every set-up member's rules, and a
- * repository session's command its own repository's (ruling R10).
+ * member of the session's workspace. Outside every repository, an HQ command meets every set-up member's rules, a
+ * repository session's command its own repository's (ruling R10), and a command of a session with no repository of its
+ * own (`inside`) nothing but the built-in denies.
  */
 function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
   const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
@@ -314,7 +316,7 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
     return !own && place.workspace && memberOf(place.workspace, t.root) ? { kind: "no_estack", root: t.root } : null;
   }
   if (place.kind === "hq") return { kind: "members", workspace: place.workspace };
-  return place.set_up ? { kind: "repo", root: place.root } : null;
+  return place.kind === "repo" && place.set_up ? { kind: "repo", root: place.root } : null;
 }
 
 /**
@@ -591,8 +593,10 @@ export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookO
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's repository, as before.
+    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
+    // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
     if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+    if (place.kind === "inside") return null;
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
         case "session-start": return sessionStart(e, ev);

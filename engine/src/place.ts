@@ -8,10 +8,14 @@ import { listOpen, ownsTask, type TaskView } from "./tasks";
 import { EngineError } from "./types";
 import { GitInterrupted, findWorkspace, targetOf, type Member, type Target, type Workspace } from "./workspace";
 
-/** Where a session sits: in a repository, at the workspace folder itself (HQ), or somewhere estack doesn't act. */
+/**
+ * Where a session sits: in a repository, at the workspace folder itself (HQ), in another folder of a workspace that isn't
+ * a repository (`inside`: it has no repository of its own and can't start tasks), or somewhere estack doesn't act.
+ */
 export type Place =
   | { kind: "repo"; root: string; set_up: boolean; workspace: Workspace | null }
   | { kind: "hq"; workspace: Workspace }
+  | { kind: "inside"; workspace: Workspace }
   | { kind: "dormant" };
 
 export function placeOf(start: string): Place {
@@ -26,12 +30,10 @@ export function placeOf(start: string): Place {
     t = { kind: "outside" };
   }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
-  if (ws !== null) {
-    let real = start;
-    try { real = realpathSync(start); } catch { /* compare as given */ }
-    if (real === ws.root) return { kind: "hq", workspace: ws };
-  }
-  return { kind: "dormant" };
+  if (ws === null) return { kind: "dormant" };
+  let real = start;
+  try { real = realpathSync(start); } catch { /* compare as given */ }
+  return real === ws.root ? { kind: "hq", workspace: ws } : { kind: "inside", workspace: ws };
 }
 
 /** The session's start folder: the project dir the hooks are given, else CLAUDE_PROJECT_DIR, else the event's cwd. */

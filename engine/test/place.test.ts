@@ -28,16 +28,20 @@ function makeWorkspace(marker = true): { ws: string; a: string; b: string } {
   return { ws, a: join(ws, "a"), b: join(ws, "b") };
 }
 
-test("placeOf: a set-up repo, a member without estack inside a workspace, the workspace root, and an unmarked folder", () => {
+test("placeOf: a set-up repo, a member without estack inside a workspace, the workspace root, another folder in it, and an unmarked folder", () => {
   const { ws, a, b } = makeWorkspace();
   const plain = realpathSync(makeRepo());
   initRepo(plain);
   expect(placeOf(a)).toMatchObject({ kind: "repo", root: a, set_up: true, workspace: { root: ws } });
   expect(placeOf(b)).toMatchObject({ kind: "repo", root: b, set_up: false, workspace: { root: ws } });
   expect(placeOf(ws)).toMatchObject({ kind: "hq", workspace: { root: ws } });
+  mkdirSync(join(ws, "notes", "deep"), { recursive: true });
+  for (const dir of [join(ws, "notes"), join(ws, "notes", "deep")]) expect(placeOf(dir), dir).toMatchObject({ kind: "inside", workspace: { root: ws } });
   expect(placeOf(plain)).toEqual({ kind: "repo", root: plain, set_up: true, workspace: null });
   const unmarked = makeWorkspace(false);
   expect(placeOf(unmarked.ws)).toEqual({ kind: "dormant" });
+  mkdirSync(join(unmarked.ws, "notes"));
+  expect(placeOf(join(unmarked.ws, "notes"))).toEqual({ kind: "dormant" });
   expect(placeOf(unmarked.b)).toEqual({ kind: "dormant" });
   expect(placeOf(unmarked.a)).toMatchObject({ kind: "repo", set_up: true, workspace: null });
   const bare = realpathSync(makeRepo());

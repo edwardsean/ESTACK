@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
 import { saveWorkspaceHandover } from "../src/handover";
 import { runHook, type HookEvent } from "../src/hooks";
+import { placeOf } from "../src/place";
 import { initRepo } from "../src/policy";
 import { startTask } from "../src/tasks";
 import type { Task } from "../src/types";
@@ -474,6 +475,36 @@ describe("the session's place", () => {
     // A cwd in a repository without estack leaves the session dormant.
     const bare = realpathSync(makeRepo());
     expect(hook("pre-tool-use", start, { cwd: bare, tool_name: "Edit", tool_input: { file_path: "x.ts" } })).toBeNull();
+  });
+
+  test("a session started in a workspace folder that isn't a repository gets the checks of what it touches", () => {
+    const { ws, a, c } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    expect(placeOf(docs)).toMatchObject({ kind: "inside", workspace: { root: ws } });
+    expect(reason(edit(docs, join(c, "x.ts")))).toBe(notSetUpReason(c));
+    // It can't start a task anywhere, so a set-up member's edit needs a task it can't get here.
+    expect(reason(edit(docs, join(a, "src/x.ts")))).toBe(needsTaskReason(a));
+    expect(reason(edit(docs, join(a, "src/x.ts"), { cwd: a }))).toBe(needsTaskReason(a));
+    expect(edit(docs, join(a, "README.md"))).toBeNull();
+    expect(reason(bash(docs, "cd ../c && git commit -m x"))).toBe(notSetUpReason(c));
+    expect(reason(bash(docs, "cd ../a && estack init"))).toBe(ownersCall(a));
+    expect(reason(bash(docs, "estack init"))).toBe(ownersCall(docs));
+    expect(bash(docs, "estack workspace init")).toBeNull();
+    expect(reason(bash(docs, `sqlite3 ${a}/.estack/state.db 'delete from tasks'`))).toBe("engine_state: blocked by estack (pattern *.estack/state.db*)");
+    // Its own files, and commands outside every repository, are not estack's business.
+    expect(edit(docs, join(docs, "x.ts"))).toBeNull();
+    expect(bash(docs, "rm -rf build && ls")).toBeNull();
+    // A command in a set-up member meets that member's rules; its ask is approved there.
+    expect(reason(bash(docs, "cd ../a && npm run deploy"))).toBe("deploy needs the owner's approval (pattern npm run deploy*)");
+    expect(asks(a)).toMatchObject([{ task_id: null, tool_use_id: "tu1", action: "deploy" }]);
+    expect(postBash(docs, "cd ../a && npm run deploy")).toBeNull();
+    expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: "cd ../a && npm run deploy" }]);
+    // The session hooks have no tasks to speak of, even with the cwd in a member.
+    for (const n of ["session-start", "user-prompt-submit", "pre-compact", "stop", "subagent-stop"]) {
+      for (const cwd of [docs, a]) expect(hook(n, docs, { cwd, hook_event_name: n, source: "startup" }), `${n} in ${cwd}`).toBeNull();
+    }
+    expect(existsSync(join(c, ".estack"))).toBe(false);
   });
 
   test("a git call killed or timed out on the start folder fails the gate closed; a Read and the other hooks pass", () => {
