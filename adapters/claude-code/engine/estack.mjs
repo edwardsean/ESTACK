@@ -36347,9 +36347,9 @@ function syncMerged(e, opts = {}) {
     if (Date.now() >= check2.deadline) return;
     try {
       if (mergedIntoMain(e, task, check2)) {
-        logMerged(e, task);
         if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE3));
         if (hasTree) removeWorktree(e, task);
+        logMerged(e, task, check2);
       } else if (hasClaims && task.branch && prState(e, check2, task.branch) === "CLOSED") {
         tx(e, () => releaseClaims(e, task, ENGINE3, "pr closed"));
       }
@@ -36359,9 +36359,13 @@ function syncMerged(e, opts = {}) {
     }
   }
 }
-function logMerged(e, task) {
-  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
-  logEvent(e, ENGINE3, "task_merged", task.id, { into: defaultBranch(e, task.cwd || e.repo.root) });
+function logMerged(e, task, check2) {
+  try {
+    if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+    const into = check2.main?.replace(/^refs\/(remotes\/origin|heads)\//, "") || defaultBranch(e, e.repo.root);
+    logEvent(e, ENGINE3, "task_merged", task.id, { into });
+  } catch {
+  }
 }
 var MAX_CLAIM_DIFF = 8e3;
 function claimStatus(e, rawPath) {

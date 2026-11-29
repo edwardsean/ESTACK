@@ -172,9 +172,9 @@ export function syncMerged(e: Engine, opts: { budget_ms?: number; check?: MergeC
     if (Date.now() >= check.deadline) return;
     try {
       if (mergedIntoMain(e, task, check)) {
-        logMerged(e, task);
         if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE));
         if (hasTree) removeWorktree(e, task);
+        logMerged(e, task, check);
       } else if (hasClaims && task.branch && prState(e, check, task.branch) === "CLOSED") {
         tx(e, () => releaseClaims(e, task, ENGINE, "pr closed"));
       }
@@ -186,10 +186,17 @@ export function syncMerged(e: Engine, opts: { budget_ms?: number; check?: MergeC
   }
 }
 
-/** A feature found merged into the default branch is logged once as task_merged, like a merged worker. */
-function logMerged(e: Engine, task: Task): void {
-  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
-  logEvent(e, ENGINE, "task_merged", task.id, { into: defaultBranch(e, task.cwd || e.repo.root) });
+/**
+ * A feature found merged into the default branch is logged once as task_merged, like a merged worker. `into` is the main
+ * branch the merge check resolved, else the main checkout's default branch; the feature's own worktree may be gone. It is
+ * only a note: it never throws, and when no default branch can be named it is left out.
+ */
+function logMerged(e: Engine, task: Task, check: MergeCheck): void {
+  try {
+    if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+    const into = check.main?.replace(/^refs\/(remotes\/origin|heads)\//, "") || defaultBranch(e, e.repo.root);
+    logEvent(e, ENGINE, "task_merged", task.id, { into });
+  } catch { /* the claims and the worktree are already dealt with */ }
 }
 
 export interface ClaimStatus {

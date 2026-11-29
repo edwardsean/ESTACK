@@ -353,6 +353,42 @@ describe("file claims", { timeout: 60_000 }, () => {
     expect(kinds(e, "task_merged")).toHaveLength(1);
   });
 
+  test("a merged feature whose worktree was removed by hand still gives up its claims, and logs task_merged into main", () => {
+    const dir = repo();
+    const e = openEngine(dir, deps);
+    const f = feature(e, dir, A, "feat");
+    checkEdit(e, f, "src/a.ts");
+    git(f.cwd, "commit", "--allow-empty", "-m", "work");
+    insertEvidence(e, f.id, "implement", "commit", true, { sha: git(f.cwd, "rev-parse", "HEAD") }, A);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(f.id);
+    git(dir, "merge", "--no-ff", "-m", "m", f.branch);
+    rmSync(f.cwd, { recursive: true, force: true });
+    git(dir, "worktree", "prune");
+    syncMerged(e);
+    expect(claims(e)).toEqual([{ task_id: f.id, target: "src/a.ts", status: "released" }]);
+    expect(kinds(e, "task_merged").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.p) }))).toEqual([{ task_id: f.id, into: "main" }]);
+    // The release is logged before the merge note.
+    const order = (e.db.prepare("SELECT kind FROM events WHERE kind IN ('claim_released', 'task_merged') ORDER BY id").all() as { kind: string }[]).map((r) => r.kind);
+    expect(order).toEqual(["claim_released", "task_merged"]);
+  });
+
+  test("a merge note that can't name the default branch never blocks the release", () => {
+    const dir = repo();
+    // gh says MERGED, so main is never looked up by the merge check; then the default branch can't be named at all.
+    const e = openEngine(dir, { exec: fakeExec({ "pr view feat/1-feat --json state,mergeable": { code: 0, stdout: JSON.stringify({ state: "MERGED" }) } }) });
+    const f = feature(e, dir, A, "feat");
+    checkEdit(e, f, "src/a.ts");
+    git(f.cwd, "commit", "--allow-empty", "-m", "work");
+    insertEvidence(e, f.id, "implement", "commit", true, { sha: git(f.cwd, "rev-parse", "HEAD") }, A);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(f.id);
+    rmSync(f.cwd, { recursive: true, force: true });
+    git(dir, "worktree", "prune");
+    git(dir, "branch", "-m", "main", "trunk");
+    syncMerged(e);
+    expect(claims(e)).toEqual([{ task_id: f.id, target: "src/a.ts", status: "released" }]);
+    expect(kinds(e, "task_merged")).toEqual([]);
+  });
+
   test("claim_denied from an edit carries both feature keys and the tool_use_id", () => {
     const dir = repo();
     const e = openEngine(dir, deps);
