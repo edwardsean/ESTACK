@@ -7,10 +7,22 @@ cwd="$(printf '%s' "$input" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*
 tool="$(printf '%s' "$input" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
 # Read and Grep fail open: a missing node or a crashed engine must never block a read.
 case "$1:$tool" in pre-tool-use:Read|pre-tool-use:Grep) readtool=1;; *) readtool=0;; esac
-if [ ! -f "$dir/.estack/policy.yaml" ] && [ ! -f "$cwd/.estack/policy.yaml" ]; then exit 0; fi
+# A workspace is a folder holding .estack-workspace.yaml. Look for it in the start folder (CLAUDE_PROJECT_DIR, else
+# the hook's cwd) and at most 3 folders above it, like the engine does. A stray marker only wakes Node for nothing.
+ws=""
+walk="${dir:-$cwd}"
+n=0
+while [ -n "$walk" ] && [ "$n" -le 3 ]; do
+  if [ -f "$walk/.estack-workspace.yaml" ]; then ws="$walk"; break; fi
+  up="$(dirname "$walk")"
+  [ "$up" != "$walk" ] || break
+  walk="$up"
+  n=$((n + 1))
+done
+if [ -z "$ws" ] && [ ! -f "$dir/.estack/policy.yaml" ] && [ ! -f "$cwd/.estack/policy.yaml" ]; then exit 0; fi
 # With the code map off, Read and Grep have nothing to check, so Node is not started. The only "enabled" key in
 # the policy is code_map's. A wrong "off" only skips the map-first rule, which is the fail-open direction.
-if [ "$readtool" = 1 ] && ! grep -Eqs '^  enabled: true[[:space:]]*(#.*)?$' "$dir/.estack/policy.yaml" "$cwd/.estack/policy.yaml"; then exit 0; fi
+if [ "$readtool" = 1 ] && ! grep -Eqs '^  enabled: true[[:space:]]*(#.*)?$' "$dir/.estack/policy.yaml" "$cwd/.estack/policy.yaml" "${ws:-/nonexistent}"/*/.estack/policy.yaml; then exit 0; fi
 if ! command -v node >/dev/null 2>&1; then
   [ "$readtool" = 1 ] && exit 0
   case "$1" in pre-tool-use) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"estack: node is not on PATH, so this repository'"'"'s gates cannot run"}}';; esac

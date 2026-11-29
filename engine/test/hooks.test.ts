@@ -709,6 +709,78 @@ describe("hooks: read tools and code-map tools", () => {
   });
 });
 
+describe("hooks: the script in a workspace", () => {
+  const script = join(__dirname, "../../core/hooks/scripts/estack-hook.sh");
+  const fakeNode = () => {
+    const bin = tempDir("estack-bin-");
+    const started = join(bin, "node-started");
+    writeFileSync(join(bin, "node"), `#!/bin/sh\ncat >/dev/null\ntouch "${started}"\nexit 0\n`, { mode: 0o755 });
+    return { path: `${bin}:/usr/bin:/bin`, started };
+  };
+  const run = (tool: string, cwd: string, projectDir: string | undefined) => {
+    const n = fakeNode();
+    const input = JSON.stringify({ hook_event_name: "PreToolUse", session_id: S, cwd, tool_name: tool, tool_input: { file_path: join(cwd, "a.ts") } });
+    const env: Record<string, string> = { PATH: n.path };
+    if (projectDir !== undefined) env.CLAUDE_PROJECT_DIR = projectDir;
+    const r = spawnSync("/bin/sh", [script, "pre-tool-use"], { input, encoding: "utf8", env });
+    return { r, started: existsSync(n.started) };
+  };
+  const marked = (levels = 0) => {
+    const ws = tempDir("estack-ws-");
+    writeFileSync(join(ws, ".estack-workspace.yaml"), "version: 1\n");
+    let deep = ws;
+    for (let i = 0; i < levels; i++) { deep = join(deep, `d${i}`); mkdirSync(deep); }
+    return { ws, deep };
+  };
+
+  test("the script starts the engine for a session in a marked workspace, and one in a member without estack", () => {
+    const { ws } = marked();
+    const member = join(ws, "api");
+    mkdirSync(member);
+    expect(run("Edit", ws, ws).started).toBe(true);
+    expect(run("Edit", member, member).started).toBe(true);
+    // No CLAUDE_PROJECT_DIR: the hook input's cwd starts the walk.
+    expect(run("Edit", member, undefined).started).toBe(true);
+    expect(run("Edit", member, "").started).toBe(true);
+  });
+
+  test("the script stays dormant in an unmarked folder of repositories", () => {
+    const ws = tempDir("estack-ws-");
+    const member = join(ws, "api");
+    mkdirSync(member);
+    const { r, started } = run("Edit", member, member);
+    expect(started).toBe(false);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  test("the script looks no more than three folders up", () => {
+    const three = marked(3);
+    expect(run("Edit", three.deep, three.deep).started).toBe(true);
+    const four = marked(4);
+    expect(run("Edit", four.deep, four.deep).started).toBe(false);
+  });
+
+  test("Read in a workspace with no member's map on does not start Node", () => {
+    const { ws } = marked();
+    const a = join(ws, "a");
+    const b = join(ws, "b");
+    for (const m of [a, b]) mkdirSync(join(m, ".estack"), { recursive: true });
+    writeFileSync(join(a, ".estack", "policy.yaml"), "code_map:\n  enabled: false\n");
+    writeFileSync(join(b, ".estack", "policy.yaml"), "code_map:\n  enabled: false\n");
+    for (const t of ["Read", "Grep"]) {
+      const { r, started } = run(t, a, a);
+      expect(started).toBe(false);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toBe("");
+    }
+    // A member with its map on makes a Read from another member start Node.
+    writeFileSync(join(b, ".estack", "policy.yaml"), "code_map:\n  enabled: true  # on\n");
+    expect(run("Read", a, a).started).toBe(true);
+    expect(run("Read", ws, ws).started).toBe(true);
+  });
+});
+
 describe("workers and the push check", () => {
   test("a worker is bound on its first edit, read or task tool call", () => {
     const dir = repo();
