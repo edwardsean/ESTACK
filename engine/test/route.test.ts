@@ -371,6 +371,22 @@ describe("Bash follows its named folder", () => {
     expect(bash(bare, "ls")).toBeNull();
   });
 
+  test("from the workspace folder, a command any member's policy names a push is denied, whatever that policy asks first", () => {
+    const { ws, a, b } = workspace();
+    // a asks for "review" before git_push, and both match gh pr create.
+    const reviewFirst = (y: string) =>
+      y.replace(/^(\s+ask:\s+\[)/m, "$1review, ").replace(/^patterns:.*$/m, 'patterns:\n  review: ["gh pr create*"]');
+    editPolicy(a, reviewFirst);
+    expect(reason(bash(ws, "gh pr create --fill"))).toBe(NAME_THE_REPO);
+    // Also when no member's verdict is git_push at all.
+    editPolicy(b, reviewFirst);
+    expect(reason(bash(ws, "gh pr create --fill"))).toBe(NAME_THE_REPO);
+    expect(asks(a)).toEqual([]);
+    expect(asks(b)).toEqual([]);
+    // A command that names a is decided by its own policy, as in any repository.
+    expect(reason(bash(ws, `cd ${a} && gh pr create --fill`))).toBe("review needs the owner's approval (pattern gh pr create*)");
+  });
+
   test("after a cd into a member, a bare git push is that member's push", () => {
     const { ws, a, b } = workspace();
     const id = task(a).id;   // on a's main
@@ -386,6 +402,31 @@ describe("Bash follows its named folder", () => {
     // The session is still HQ: a cd back up names no repository, and an edit in b gets HQ's start_task hint.
     expect(reason(push(a, "cd .. && git push"))).toBe(NAME_THE_REPO);
     expect(reason(edit(ws, join(b, "src/x.ts"), { cwd: a }))).toBe(`${noTask(b, "src/x.ts")} Pass repo "b" to start_task.`);
+  });
+
+  test("a repository session's command in a folder outside every repository meets its own repository's rules (R10)", () => {
+    const { ws, a, c } = workspace();
+    const id = task(a).id;   // on a's main
+    const deploy = `cd ${ws} && npm run deploy`;
+    const r = bash(a, deploy);
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toBe("deploy needs the owner's approval (pattern npm run deploy*)");
+    expect(asks(a)).toEqual([{ task_id: null, tool_use_id: "tu1", action: "deploy", command: deploy }]);
+    expect(postBash(a, deploy)).toBeNull();
+    expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: deploy }]);
+    // a's push check: the branch named is a's main, whose task has no verify evidence; a bare push there is on no branch.
+    expect(reason(bash(a, `cd ${ws} && git push origin main`))).toBe(noVerify(id));
+    expect(reason(bash(a, `cd ${ws} && git push`))).toContain("no estack task for branch ;");
+    // A session started in c, which has no estack, has no rules of its own to apply there.
+    for (const command of [deploy, `cd ${ws} && git push origin main`]) expect(bash(c, command), command).toBeNull();
+  });
+
+  test("a subshell's cd names the folder too", () => {
+    const { a, c } = workspace();
+    expect(reason(bash(a, "(cd ../c && git commit -m x)"))).toBe(notSetUpReason(c));
+    expect(reason(bash(a, "(cd ../c && estack init --code-map off)"))).toBe(ownersCall(c));
+    // The subshell's cd ends with it.
+    expect(bash(a, "(cd ../c && ls) && estack init")).toBeNull();
   });
 
   test("an agent's estack init in another repository is denied; in the session's own repository it passes", () => {

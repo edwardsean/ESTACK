@@ -168,6 +168,13 @@ describe("a command's folder", () => {
       ["ls && cd a && git push", "/w"],
       ["git status && git -C a push", "/w"],
       ["ls -C a", "/w"],
+      // A subshell's cd names the folder, and ends with the subshell.
+      ["(cd a && git push)", "/w/a"],
+      ["(cd a) && git push", "/w"],
+      ["echo $(cd a && pwd)", "/w"],
+      // Quoted text is never the command's structure.
+      [`git commit -m "fix (b); cd c" && cd d && ls`, "/w"],
+      [`cd a && git commit -m "feat(api): x"`, "/w/a"],
     ];
     for (const [command, folder] of cases) expect(commandFolder("/w", command), command).toBe(folder);
   });
@@ -183,9 +190,12 @@ describe("a command's folder", () => {
       ["estack workspace init ../x --json", { kind: "workspace_init", folder: "/x" }],
       ["cd a && node /p/estack.mjs workspace init b", { kind: "workspace_init", folder: "/w/a/b" }],
       ["estack workspace init /abs > out.txt", { kind: "workspace_init", folder: "/abs" }],
+      ["(cd a && estack init)", { kind: "init", folder: "/w/a" }],
+      ["(cd a && ls); estack init", { kind: "init", folder: "/w" }],
+      [`git commit -m "(x" && cd a && git commit -m "y)" && estack init`, { kind: "init", folder: "/w/a" }],
     ];
     for (const [command, target] of cases) expect(setupTarget("/w", command), command).toEqual(target);
-    for (const command of ["estack status", "node /p/estack.mjs map update", "git init", "npm init -y", `grep -rn "estack init" docs`, "estack workspace", "myestack init"]) {
+    for (const command of ["estack status", "node /p/estack.mjs map update", "git init", "npm init -y", `grep -rn "estack init" docs`, "estack workspace", "myestack init", `git commit -m "(cd a && estack init)"`]) {
       expect(setupTarget("/w", command), command).toBeNull();
     }
   });

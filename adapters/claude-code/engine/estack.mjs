@@ -34723,11 +34723,42 @@ function strictest(verdicts) {
   return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
 }
 var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+function cut(command) {
+  const parts = [];
+  let part = "";
+  let quote = null;
+  for (const ch of command) {
+    if (quote !== null) {
+      part += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      part += ch;
+    } else if (ch === "(" || ch === ")") {
+      parts.push(part, ch);
+      part = "";
+    } else if (";&|\n".includes(ch)) {
+      parts.push(part);
+      part = "";
+    } else part += ch;
+  }
+  parts.push(part);
+  return parts;
+}
 function shellSegments(cwd, command) {
   const out = [];
   let here = cwd;
   let previous = cwd;
-  for (const part of command.split(/[;&|\n]+/)) {
+  const outer = [];
+  for (const part of cut(command)) {
+    if (part === "(") {
+      outer.push([here, previous]);
+      continue;
+    }
+    if (part === ")") {
+      [here, previous] = outer.pop() ?? [here, previous];
+      continue;
+    }
     const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
     if (words.length === 0) continue;
     if (words[0] === "cd" && words[1] !== void 0) {
@@ -37154,10 +37185,14 @@ function bashTarget(place, ev) {
 }
 function preBashMembers(ws, ev, deps) {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => ({ root: m.root, v: withEngine(m.root, deps, (e) => classifyCommand(command, e.policy)) }));
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withEngine(m.root, deps, (e) => ({
+    root: m.root,
+    v: classifyCommand(command, e.policy),
+    push: matchesAny(command, e.policy.patterns.git_push ?? [])
+  })));
   const v = strictest(verdicts.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
-  if (matchesAny(command, ["git push*"]) || v.kind === "ask" && v.action === "git_push") return deny(NAME_THE_REPO);
+  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { root, v: own2 } of verdicts) {

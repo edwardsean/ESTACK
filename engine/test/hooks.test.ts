@@ -768,6 +768,8 @@ describe("workers and the push check", () => {
       `gh pr create -H ${branch} --title x`,
       `gh pr create --title x --head=${branch}`,
       `gh pr create --head someone:${branch} --title x`,
+      // Parentheses and separators inside quotes are part of the title, not the command's structure.
+      `gh pr create --title "feat(api): x; y" --head ${branch}`,
       `cd ${cwd} && gh pr create --title x --body y`,
       `cd ${cwd}; gh pr create --fill`,
       `cd ${cwd} && git push -u origin HEAD`,

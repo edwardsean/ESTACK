@@ -318,15 +318,17 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
 
 /**
  * An HQ command outside every repository: the strictest verdict of the set-up members' policies. Its ask is recorded, under
- * the call's tool_use_id, in each member whose own verdict was that ask. A push there names no repository to check.
+ * the call's tool_use_id, in each member whose own verdict was that ask. A push there names no repository to check: any
+ * `git push`, and any command a member's git_push patterns match, whatever that policy asks first.
  */
 function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up)
-    .map((m) => ({ root: m.root, v: withEngine(m.root, deps, (e) => classifyCommand(command, e.policy)) }));
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withEngine(m.root, deps, (e) => ({
+    root: m.root, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
+  })));
   const v = strictest(verdicts.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
-  if (matchesAny(command, ["git push*"]) || (v.kind === "ask" && v.action === "git_push")) return deny(NAME_THE_REPO);
+  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { root, v: own } of verdicts) {

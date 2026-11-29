@@ -119,22 +119,49 @@ export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
 }
 
 /**
- * One part of a command between `;`, `&`, `|` or newlines. `words` are its words, with whole-word quotes removed. `dir`
- * is the folder it runs in: a `cd` moves it for the later parts, and `cd -` returns to the folder before the last cd (the
- * starting folder when there was none). `git` is the folder its git runs in, after git's `-C` options. A `cd` part is kept,
- * flagged, with `dir` the folder it moved to.
+ * One part of a command between unquoted `;`, `&`, `|`, newlines or parentheses. `words` are its words, with whole-word
+ * quotes removed. `dir` is the folder it runs in: a `cd` moves it for the later parts, until the subshell it is in closes, and
+ * `cd -` returns to the folder before the last cd (the starting folder when there was none). `git` is the folder its git
+ * runs in, after git's `-C` options. A `cd` part is kept, flagged, with `dir` the folder it moved to.
  */
 export interface Segment { words: string[]; dir: string; git: string; cd: boolean }
 
 /** git options that take the next word as their value. */
 const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 
+/** A command cut at its unquoted `;`, `&`, `|` and newlines, with each unquoted parenthesis a part of its own. */
+function cut(command: string): string[] {
+  const parts: string[] = [];
+  let part = "";
+  let quote: string | null = null;
+  for (const ch of command) {
+    if (quote !== null) {
+      part += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      part += ch;
+    } else if (ch === "(" || ch === ")") {
+      parts.push(part, ch);
+      part = "";
+    } else if (";&|\n".includes(ch)) {
+      parts.push(part);
+      part = "";
+    } else part += ch;
+  }
+  parts.push(part);
+  return parts;
+}
+
 /** Split a command into its parts, each with the folder it runs in. */
 export function shellSegments(cwd: string, command: string): Segment[] {
   const out: Segment[] = [];
   let here = cwd;
   let previous = cwd;
-  for (const part of command.split(/[;&|\n]+/)) {
+  const outer: [string, string][] = [];   // where each open subshell started, to return there when it closes
+  for (const part of cut(command)) {
+    if (part === "(") { outer.push([here, previous]); continue; }
+    if (part === ")") { [here, previous] = outer.pop() ?? [here, previous]; continue; }
     const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
     if (words.length === 0) continue;
     if (words[0] === "cd" && words[1] !== undefined) {
