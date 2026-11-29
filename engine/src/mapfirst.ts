@@ -8,6 +8,13 @@ import { actorId } from "./types";
 
 export const READ_TOOLS: ReadonlySet<string> = new Set(["Read", "Grep"]);
 
+/** What a Read or Grep looks at (a Grep with no path searches the cwd), resolved against the event's cwd; null when it names nothing. */
+export function readPath(ev: HookEvent): string | null {
+  const input = ev.tool_input ?? {};
+  const raw = ev.tool_name === "Read" ? input.file_path : (input.path ?? ev.cwd);
+  return typeof raw === "string" && raw !== "" ? resolveReal(ev.cwd, raw) : null;
+}
+
 /**
  * The "look at the map first" rule: an agent on a task whose reuse_check is not done is denied once on its
  * first read of mapped code, until it has made its own code-map search. Fails open: any error allows the read.
@@ -20,11 +27,9 @@ export function preRead(e: Engine, ev: HookEvent): HookOutput {
        WHERE t.status = 'open' AND t.parent_id IS NOT NULL AND b.session_id = ? LIMIT 1`,
     ).get(ev.session_id) !== undefined;
     if (!e.policy.code_map.enabled && !workerSession) return null;
-    const input = ev.tool_input ?? {};
     const isRead = ev.tool_name === "Read";
-    const raw = isRead ? input.file_path : (input.path ?? ev.cwd);
-    if (typeof raw !== "string" || raw === "") return null;
-    const abs = resolveReal(ev.cwd, raw);
+    const abs = readPath(ev);
+    if (abs === null) return null;
     const top = runBounded(e, existsSync(abs) && statSync(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();

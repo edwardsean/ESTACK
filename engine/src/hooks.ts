@@ -10,10 +10,12 @@ import {
 } from "./handover";
 import { openEngine } from "./engine";
 import type { Exec } from "./exec";
-import { READ_TOOLS, preRead } from "./mapfirst";
+import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import { classifyCommand, isExempt, isProtected } from "./match";
+import { placeOf, startFolder, withEngine, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
+import { memberOf, needsTaskReason, notSetUpReason, targetOf } from "./workspace";
 
 export interface HookEvent {
   hook_event_name: string; session_id: string; cwd: string; agent_id?: string; agent_type?: string;
@@ -87,9 +89,20 @@ export function nearestDir(p: string): string {
   return d;
 }
 
-function preEdit(e: Engine, ev: HookEvent): HookOutput {
+/** The file a file tool writes, as the call gives it. */
+function editedFile(ev: HookEvent): string | null {
   const input = ev.tool_input ?? {};
   const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : null;
+  return raw || null;
+}
+
+/** The denial for an edit that needs a task the session doesn't hold in that worktree. */
+type NoTask = (worktree: string, rel: string) => string;
+const startTaskHint: NoTask = (worktree, rel) =>
+  `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
+
+function preEdit(e: Engine, ev: HookEvent, noTask: NoTask = startTaskHint): HookOutput {
+  const raw = editedFile(ev);
   if (!raw) return null;
   const abs = resolveReal(ev.cwd, raw);
   const dir = nearestDir(abs);
@@ -127,7 +140,7 @@ function preEdit(e: Engine, ev: HookEvent): HookOutput {
     const verdict = checkEdit(e, task, rel, actorOf(ev));
     return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
   }
-  return deny(`No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`);
+  return deny(noTask(worktree, rel));
 }
 
 function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string): void {
@@ -227,11 +240,57 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
 
 const STAMP_CWD = new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
 
-export function preToolUse(e: Engine, ev: HookEvent): HookOutput {
+/** A session estack acts in: one started in a repository, or an HQ session. */
+type ActivePlace = Exclude<Place, { kind: "dormant" }>;
+
+/** Run `fn` on the engine of the event cwd's repository, as every hook did before workspaces; nothing when it has no estack. */
+function inCwdRepo(ev: HookEvent, deps: EngineDeps, fn: (e: Engine) => HookOutput): HookOutput {
+  let e: Engine;
+  try {
+    e = openEngine(ev.cwd, deps);
+  } catch (x) {
+    if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
+    throw x;
+  }
+  try {
+    return fn(e);
+  } finally {
+    try { e.db.close(); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * A file tool follows the file's repository (section 16): that repository's rules when it is set up, a denial when it is
+ * another member of the session's workspace without estack, nothing otherwise. The no-task denial says how this session
+ * can get a task there: in its own repository as before, from HQ with `repo`, from any other session not at all.
+ */
+function routeEdit(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  const raw = editedFile(ev);
+  if (!raw) return null;
+  const t = targetOf(resolveReal(ev.cwd, raw));
+  if (t.kind === "outside") return null;
+  const own = place.kind === "repo" && place.root === t.root;
+  const member = place.workspace ? memberOf(place.workspace, t.root) : null;
+  if (!t.set_up) return !own && member ? deny(notSetUpReason(t.root)) : null;
+  const noTask: NoTask = own ? startTaskHint
+    : place.kind === "hq" && member ? (worktree, rel) => `${startTaskHint(worktree, rel)} Pass repo "${member.name}" to start_task.`
+    : () => needsTaskReason(t.root);
+  return withEngine(t.root, deps, (e) => preEdit(e, ev, noTask));
+}
+
+/** Read and Grep: the map-first rule of the path's repository when it is set up; nothing otherwise. */
+function routeRead(ev: HookEvent, deps: EngineDeps): HookOutput {
+  const path = readPath(ev);
+  const t = path === null ? null : targetOf(path);
+  return t?.kind === "repo" && t.set_up ? withEngine(t.root, deps, (e) => preRead(e, ev)) : null;
+}
+
+/** File tools and reads go to the repository they touch. Bash still runs in the event cwd's repository, and not from HQ yet. */
+export function preToolUse(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return preEdit(e, ev);
-  if (tool === "Bash") return preBash(e, ev);
-  if (READ_TOOLS.has(tool)) return preRead(e, ev);
+  if (EDIT_TOOLS.has(tool)) return routeEdit(place, ev, deps);
+  if (tool === "Bash") return place.kind === "repo" ? inCwdRepo(ev, deps, (e) => preBash(e, ev)) : null;
+  if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
     // start_task records the caller's worktree, so stamp the real cwd too (the MCP server's own cwd may differ).
     const cwd = STAMP_CWD.has(tool.slice(MCP_PREFIX.length)) ? { cwd: ev.cwd } : {};
@@ -421,32 +480,29 @@ export function stop(e: Engine, ev: HookEvent): HookOutput {
   return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
 }
 
-export function runHook(name: string, ev: HookEvent, deps: { exec?: Exec; now?: () => Date } = {}): HookOutput {
+export function runHook(name: string, ev: HookEvent, deps: { exec?: Exec; now?: () => Date; projectDir?: string } = {}): HookOutput {
   // Read and Grep fail open; every other PreToolUse path fails closed.
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
-  let e: Engine | undefined;
   try {
-    try {
-      e = openEngine(ev.cwd, deps);
-    } catch (x) {
-      if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
-      throw x;
-    }
-    switch (name) {
-      case "pre-tool-use": return preToolUse(e, ev);
-      case "post-tool-use": return postToolUse(e, ev);
-      case "session-start": return sessionStart(e, ev);
-      case "pre-compact": return preCompact(e, ev);
-      case "user-prompt-submit": return userPromptSubmit(e, ev);
-      case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
-      case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
-      default: return null;
-    }
+    const place = placeOf(startFolder(ev, deps));
+    if (place.kind === "dormant") return null;
+    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+    // The other hooks don't act from HQ yet; a repository session runs them in the event cwd's repository, as before.
+    if (place.kind === "hq") return null;
+    return inCwdRepo(ev, deps, (e) => {
+      switch (name) {
+        case "post-tool-use": return postToolUse(e, ev);
+        case "session-start": return sessionStart(e, ev);
+        case "pre-compact": return preCompact(e, ev);
+        case "user-prompt-submit": return userPromptSubmit(e, ev);
+        case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
+        case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
+        default: return null;
+      }
+    });
   } catch (x) {
     if (!gate) return null;
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
-  } finally {
-    try { e?.db.close(); } catch { /* ignore */ }
   }
 }
