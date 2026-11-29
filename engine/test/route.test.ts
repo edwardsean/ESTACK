@@ -91,6 +91,19 @@ function withKilledGit<T>(dir: string, fn: () => T): T {
   try { return fn(); } finally { process.env.PATH = saved; }
 }
 
+/** How many times `fn` runs git, counted by a `git` on PATH that logs each call before running the real one. */
+function gitCalls(fn: () => unknown): number {
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const bin = tempDir("estack-bin-");
+  const log = join(bin, "calls.log");
+  writeFileSync(log, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try { fn(); } finally { process.env.PATH = saved; }
+  return readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+}
+
 describe("file tools follow the repository they touch", () => {
   test("an HQ edit in a set-up member with no task is denied by that member's rules", () => {
     const { ws, a, b } = workspace();
@@ -571,6 +584,26 @@ describe("the session's place", () => {
     });
     // Outside the shim, the same session is a repository session again.
     expect(reason(edit(a, join(a, "src/x.ts")))).toBe(noTask(a, "src/x.ts"));
+  });
+
+  test("a hook call's git calls don't grow with the folders in the workspace", () => {
+    const { ws, a } = workspace();
+    const f = task(a, { worktree: true });
+    const calls = () => ({
+      hqBash: gitCalls(() => bash(ws, "ls")), hqPost: gitCalls(() => postBash(ws, "ls")), hqEdit: gitCalls(() => edit(ws, join(f.cwd, "x.ts"))),
+      repoBash: gitCalls(() => bash(a, "ls")), repoEdit: gitCalls(() => edit(a, join(f.cwd, "x.ts"), { cwd: f.cwd })),
+    });
+    const before = calls();
+    for (const n of ["docs", "reports", "notes", "scratch"]) mkdirSync(join(ws, n));
+    for (const n of ["d", "e", "f"]) member(ws, n, false);
+    expect(calls()).toEqual(before);
+    // The budget: one git call to place the session (plus one to check the marker's folder from a member), one to place
+    // the call's target, and for an edit one for its worktree. No engine open runs git.
+    expect(before).toEqual({ hqBash: 2, hqPost: 2, hqEdit: 3, repoBash: 3, repoEdit: 4 });
+    const plain = realpathSync(makeRepo());
+    initRepo(plain);
+    expect(gitCalls(() => bash(plain, "ls"))).toBe(2);
+    expect(gitCalls(() => edit(plain, join(plain, "src/x.ts")))).toBe(3);
   });
 
   test("an HQ session's estack tool calls are stamped as a repository session's are", () => {

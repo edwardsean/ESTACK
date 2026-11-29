@@ -9,7 +9,7 @@ import {
   FRESH_COMPACT_MS, MAX_CONTEXT_TASKS, MAX_LISTED_HANDOVERS, compactState, ctxOut, dur, promptLines, stillRunning, stopReasons,
   type HookEvent, type HookOutput,
 } from "./hooks";
-import { withEngine, withMember, type EngineDeps } from "./place";
+import { withMember, withRoot, type EngineDeps } from "./place";
 import { listOpen, ownsTask } from "./tasks";
 import type { Member, Workspace } from "./workspace";
 
@@ -35,7 +35,7 @@ function inBound<T>(ws: Workspace, ev: HookEvent, deps: EngineDeps, agentOnly: b
   const out: T[] = [];
   for (const m of setUp(ws)) {
     try {
-      withEngine(m.root, deps, (e) => {
+      withRoot(m.root, deps, (e) => {
         const bound = agentOnly
           ? e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? AND agent_id IS ? LIMIT 1").get(ev.session_id, ev.agent_id ?? null)
           : e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? LIMIT 1").get(ev.session_id);
@@ -72,7 +72,7 @@ function sessionStart(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutpu
   const briefs: string[] = [];
   for (const m of setUp(ws)) {
     try {
-      lines.push(withEngine(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
+      lines.push(withRoot(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
     } catch (x) {
       lines.push(`${m.name}: estack can't read it (${(x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ")})`);
     }

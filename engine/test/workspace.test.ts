@@ -6,7 +6,7 @@ import { initRepo } from "../src/policy";
 import { FEATURE_KEY_RE, makeFeatureKey } from "../src/tasks";
 import { EngineError } from "../src/types";
 import {
-  findWorkspace, initWorkspace, listMembers, needsTaskReason, notSetUpReason, resolveRepo, suggestedDenyRules, targetOf, WORKSPACE_MARKER,
+  findWorkspace, initWorkspace, listMembers, memberOf, needsTaskReason, notSetUpReason, resolveRepo, suggestedDenyRules, targetOf, WORKSPACE_MARKER,
 } from "../src/workspace";
 import { makeRepo, tempDir } from "./helpers";
 
@@ -47,7 +47,7 @@ test("members are the main checkouts one level down; a linked worktree folder be
   expect(resolveRepo(findWorkspace(ws)!, join(ws, "a-feat")).name).toBe("a");
 });
 
-test("targetOf throws NOT_A_REPO when git fails for another reason; listMembers and findWorkspace skip that folder", () => {
+test("targetOf throws NOT_A_REPO when git fails for another reason; the folder stays a member, and findWorkspace still finds the workspace", () => {
   const { ws, a, b } = makeWorkspace();
   // A broken config makes git exit 128 with "bad config line", not "not a git repository".
   writeFileSync(join(b, ".git", "config"), readFileSync(join(b, ".git", "config"), "utf8") + "[core\nbroken");
@@ -55,9 +55,29 @@ test("targetOf throws NOT_A_REPO when git fails for another reason; listMembers 
   expect(x.code).toBe("NOT_A_REPO");
   expect(x.message).toContain("bad config");
   expect(targetOf(join(ws, "notes"))).toEqual({ kind: "outside" });
-  expect(listMembers(ws)).toEqual([{ name: "a", root: a, set_up: true }]);
+  // Membership is read from the folders, not from git, so a member whose git fails doesn't drop out.
+  expect(listMembers(ws)).toEqual([{ name: "a", root: a, set_up: true }, { name: "b", root: b, set_up: false }]);
   expect(findWorkspace(ws)?.root).toBe(ws);
   expect(findWorkspace(b)?.root).toBe(ws);
+});
+
+test("listMembers runs no git: a member is a folder one level down whose .git is a folder", () => {
+  const { ws, a, b } = makeWorkspace();
+  git(a, "worktree", "add", "-b", "feat", join(ws, "a-feat"));
+  // A separate git dir (as a submodule has) leaves a .git file, so that folder is no member, as before.
+  execFileSync("git", ["init", "-q", "--separate-git-dir", join(tempDir("estack-gitdir-"), "sep.git"), join(ws, "sep")]);
+  symlinkSync(tempDir("estack-elsewhere-"), join(ws, "elsewhere"));
+  const bin = tempDir("estack-bin-");
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  let members;
+  try { members = listMembers(ws); } finally { process.env.PATH = saved; }
+  expect(members).toEqual([{ name: "a", root: a, set_up: true }, { name: "b", root: b, set_up: false }]);
+  expect(memberOf({ root: ws, members: [] }, a)).toEqual({ name: "a", root: a, set_up: true });
+  expect(memberOf({ root: ws, members: [] }, join(ws, "notes"))).toBeNull();
+  expect(memberOf({ root: ws, members: [] }, join(ws, "sep"))).toBeNull();
+  expect(memberOf({ root: ws, members: [] }, join(a, "src"))).toBeNull();
 });
 
 test("a folder that isn't a repository, and a marker inside a repository, are not members or workspaces", () => {

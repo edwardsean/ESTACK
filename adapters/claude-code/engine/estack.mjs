@@ -34493,7 +34493,9 @@ function findRepo(cwd) {
   } catch {
     throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
   }
-  const root = realpathSync(dirname(common));
+  return repoAt(realpathSync(dirname(common)));
+}
+function repoAt(root) {
   const estackDir = join(root, ".estack");
   return { root, estackDir, optedIn: existsSync(join(estackDir, "policy.yaml")) };
 }
@@ -34623,7 +34625,12 @@ function initRepo(cwd, opts = {}) {
 
 // engine/src/engine.ts
 function openEngine(cwd, deps = {}) {
-  const repo = findRepo(cwd);
+  return openRepo(findRepo(cwd), cwd, deps);
+}
+function openEngineAt(root, deps = {}) {
+  return openRepo(repoAt(root), root, deps);
+}
+function openRepo(repo, cwd, deps) {
   const policy = loadPolicy(repo);
   const db = openDb(join3(repo.estackDir, "state.db"));
   return { db, policy, repo, exec: deps.exec ?? realExec, now: deps.now ?? (() => /* @__PURE__ */ new Date()), cwd };
@@ -36684,7 +36691,7 @@ import { realpathSync as realpathSync4 } from "node:fs";
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
 var WORKSPACE_MARKER = ".estack-workspace.yaml";
 var MARKER_LEVELS = 3;
 var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
@@ -36735,27 +36742,27 @@ function nearestFolder(path) {
   }
   return realpathSync3(p);
 }
+var isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join8(real2, ".git"));
 function listMembers(root) {
   const base = realpathSync3(root);
   const members2 = [];
   for (const name of readdirSync(base)) {
-    const folder = join8(base, name);
-    if (!isDir(folder)) continue;
     let real2;
     try {
-      real2 = realpathSync3(folder);
+      real2 = realpathSync3(join8(base, name));
     } catch {
       continue;
     }
-    if (dirname3(real2) !== base || commonRoot(real2) !== real2) continue;
+    if (!isMemberRoot(base, real2)) continue;
     members2.push({ name, root: real2, set_up: setUp(real2) });
   }
   return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
-function findWorkspace(start) {
+function findWorkspace(start, here) {
   let dir = nearestFolder(start);
   for (let level = 0; level <= MARKER_LEVELS; level++) {
-    if (existsSync8(join8(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
+    const outside = () => level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null;
+    if (existsSync8(join8(dir, WORKSPACE_MARKER)) && outside()) {
       return { root: dir, members: listMembers(dir) };
     }
     const up = dirname3(dir);
@@ -36774,7 +36781,7 @@ function memberOf(ws, root) {
     real2 = realpathSync3(root);
   } catch {
   }
-  return ws.members.find((m) => m.root === real2) ?? null;
+  return isMemberRoot(ws.root, real2) ? { name: basename3(real2), root: real2, set_up: setUp(real2) } : null;
 }
 var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
 var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
@@ -36808,7 +36815,6 @@ function suggestedDenyRules(ws) {
 
 // engine/src/place.ts
 function placeOf(start) {
-  const ws = findWorkspace(start);
   let t;
   try {
     t = targetOf(start);
@@ -36816,6 +36822,7 @@ function placeOf(start) {
     if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
     t = { kind: "outside" };
   }
+  const ws = findWorkspace(start, t);
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
   if (ws === null) return { kind: "dormant" };
   let real2 = start;
@@ -36828,8 +36835,13 @@ function placeOf(start) {
 function startFolder(ev, deps) {
   return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
 }
-function withEngine(root, deps, fn) {
-  const e = openEngine(root, deps);
+function withEngine(dir, deps, fn) {
+  return using(openEngine(dir, deps), fn);
+}
+function withRoot(root, deps, fn) {
+  return using(openEngineAt(root, deps), fn);
+}
+function using(e, fn) {
   try {
     return fn(e);
   } finally {
@@ -36838,7 +36850,7 @@ function withEngine(root, deps, fn) {
 }
 function withMember(m, deps, fn) {
   try {
-    return withEngine(m.root, deps, fn);
+    return withRoot(m.root, deps, fn);
   } catch (x) {
     const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
     throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
@@ -37225,7 +37237,7 @@ function inBound(ws, ev, deps, agentOnly, fn) {
   const out = [];
   for (const m of setUp2(ws)) {
     try {
-      withEngine(m.root, deps, (e) => {
+      withRoot(m.root, deps, (e) => {
         const bound = agentOnly ? e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? AND agent_id IS ? LIMIT 1").get(ev.session_id, ev.agent_id ?? null) : e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? LIMIT 1").get(ev.session_id);
         if (bound) out.push(fn(e, m));
       });
@@ -37255,7 +37267,7 @@ function sessionStart(ws, ev, deps) {
   const briefs = [];
   for (const m of setUp2(ws)) {
     try {
-      lines2.push(withEngine(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
+      lines2.push(withRoot(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
     } catch (x) {
       lines2.push(`${m.name}: estack can't read it (${(x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ")})`);
     }
@@ -37435,31 +37447,20 @@ function editedFile(ev) {
   return raw || null;
 }
 var startTaskHint = (worktree, rel) => `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
-function preEdit(e, ev, noTask = startTaskHint) {
+function preEdit(e, ev, noTask) {
   const raw = editedFile(ev);
   if (!raw) return null;
   const abs = resolveReal(ev.cwd, raw);
   const dir = nearestDir(abs);
-  const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
-  if (common.code !== 0) {
-    if (common.code === 128 && /not a git repository/i.test(common.stderr)) return null;
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${common.stderr.trim() || `exit ${common.code}`}`);
-  }
-  const commonDir = common.stdout.trim();
-  let commonReal;
-  try {
-    commonReal = realpathSync5(commonDir);
-  } catch {
-    return null;
-  }
-  if (realpathSync5(dirname4(commonReal)) !== e.repo.root) return null;
+  const failed = (r) => new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${r.stderr.trim() || `exit ${r.code}`}`);
   const top = runBounded(e, dir, "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
   if (top.code !== 0) {
-    if (top.code === 128 && /work ?tree/i.test(top.stderr)) {
-      const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
-      return inGit ? deny(`${relative3(e.repo.root, abs).split(sep3).join("/")} is protected (git directory)`) : null;
-    }
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${top.stderr.trim() || `exit ${top.code}`}`);
+    if (top.code !== 128 || !/work ?tree/i.test(top.stderr)) throw failed(top);
+    const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
+    if (common.code !== 0) throw failed(common);
+    const commonReal = realpathSync5(common.stdout.trim());
+    const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
+    return inGit ? deny(`${relative3(e.repo.root, abs).split(sep3).join("/")} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative3(worktree, abs).split(sep3).join("/");
@@ -37570,12 +37571,12 @@ function routeEdit(place, ev, deps) {
   const member = place.workspace ? memberOf(place.workspace, t.root) : null;
   if (!t.set_up) return !own2 && member ? deny(notSetUpReason(t.root)) : null;
   const noTask = own2 ? startTaskHint : place.kind === "hq" && member ? (worktree, rel) => `${startTaskHint(worktree, rel)} Pass repo "${member.name}" to start_task.` : () => needsTaskReason(t.root);
-  return withEngine(t.root, deps, (e) => preEdit(e, ev, noTask));
+  return withRoot(t.root, deps, (e) => preEdit(e, ev, noTask));
 }
 function routeRead(ev, deps) {
   const path = readPath(ev);
   const t = path === null ? null : targetOf(path);
-  return t?.kind === "repo" && t.set_up ? withEngine(t.root, deps, (e) => preRead(e, ev)) : null;
+  return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
 }
 var matchesAny = (command, patterns) => [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
 var REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
@@ -37630,7 +37631,7 @@ function bashTarget(place, ev) {
 }
 function preBashMembers(ws, ev, deps) {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withEngine(m.root, deps, (e) => ({
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withRoot(m.root, deps, (e) => ({
     root: m.root,
     v: classifyCommand(command, e.policy),
     push: matchesAny(command, e.policy.patterns.git_push ?? [])
@@ -37641,7 +37642,7 @@ function preBashMembers(ws, ev, deps) {
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { root, v: own2 } of verdicts) {
-    if (own2.kind === "ask" && own2.action === v.action) withEngine(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
+    if (own2.kind === "ask" && own2.action === v.action) withRoot(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
@@ -37656,7 +37657,7 @@ function routeBash(place, ev, deps) {
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
-  if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));
+  if (to.kind === "repo") return withRoot(to.root, deps, (e) => preBash(e, ev));
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);
 }
@@ -37664,7 +37665,7 @@ function routeApproval(place, ev, deps) {
   if (ev.tool_name !== "Bash" || !ev.tool_use_id) return null;
   const to = bashTarget(place, ev);
   const roots = to?.kind === "repo" ? [to.root] : to?.kind === "members" ? to.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [];
-  for (const root of roots) withEngine(root, deps, (e) => postToolUse(e, ev));
+  for (const root of roots) withRoot(root, deps, (e) => postToolUse(e, ev));
   return null;
 }
 function preToolUse(place, ev, deps) {
@@ -37936,7 +37937,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
+import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47876,7 +47877,7 @@ function createServer(cwd, deps = {}) {
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename3(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename4(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {

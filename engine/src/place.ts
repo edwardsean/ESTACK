@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { activeClaims, keptWorktrees, strayWorktrees, type ActiveClaim, type KeptWorktree } from "./claims";
 import type { Engine } from "./engine";
-import { openEngine } from "./engine";
+import { openEngine, openEngineAt } from "./engine";
 import type { Exec } from "./exec";
 import { refreshStatus } from "./outcomes";
 import { listOpen, ownsTask, type TaskView } from "./tasks";
@@ -19,7 +19,6 @@ export type Place =
   | { kind: "dormant" };
 
 export function placeOf(start: string): Place {
-  const ws = findWorkspace(start);
   let t: Target;
   try {
     t = targetOf(start);
@@ -29,6 +28,7 @@ export function placeOf(start: string): Place {
     if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
     t = { kind: "outside" };
   }
+  const ws = findWorkspace(start, t);
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
   if (ws === null) return { kind: "dormant" };
   let real = start;
@@ -43,9 +43,17 @@ export function startFolder(ev: { cwd: string }, deps: { projectDir?: string }):
 
 export type EngineDeps = { exec?: Exec; now?: () => Date };
 
-/** Open a repository's engine, run `fn`, and always close the database. */
-export function withEngine<T>(root: string, deps: EngineDeps, fn: (e: Engine) => T): T {
-  const e = openEngine(root, deps);
+/** Open the engine of the repository `dir` is in, run `fn`, and always close the database. */
+export function withEngine<T>(dir: string, deps: EngineDeps, fn: (e: Engine) => T): T {
+  return using(openEngine(dir, deps), fn);
+}
+
+/** As withEngine on a main checkout's realpath (from targetOf, or a member's root), with no git call to find it. */
+export function withRoot<T>(root: string, deps: EngineDeps, fn: (e: Engine) => T): T {
+  return using(openEngineAt(root, deps), fn);
+}
+
+function using<T>(e: Engine, fn: (e: Engine) => T): T {
   try {
     return fn(e);
   } finally {
@@ -53,10 +61,10 @@ export function withEngine<T>(root: string, deps: EngineDeps, fn: (e: Engine) =>
   }
 }
 
-/** As withEngine on a workspace member, with the member's name leading any error, so a failure across members names it. */
+/** As withRoot on a workspace member, with the member's name leading any error, so a failure across members names it. */
 export function withMember<T>(m: Member, deps: EngineDeps, fn: (e: Engine) => T): T {
   try {
-    return withEngine(m.root, deps, fn);
+    return withRoot(m.root, deps, fn);
   } catch (x) {
     const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
     throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);

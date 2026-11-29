@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { HOOK_GIT_TIMEOUT_MS } from "./tasks";
 import { EngineError } from "./types";
 
@@ -59,26 +59,35 @@ function nearestFolder(path: string): string {
   return realpathSync(p);
 }
 
+/**
+ * A main checkout one level below the workspace `base` (both realpaths): a folder whose `.git` is a folder. A linked
+ * worktree, a submodule and a separate git dir have a `.git` file instead, so they are not members. No git runs, so a
+ * member whose git is slow or broken never drops out.
+ */
+const isMemberRoot = (base: string, real: string): boolean => dirname(real) === base && isDir(join(real, ".git"));
+
 /** Each folder one level below `root` that is the main checkout of its own repository, sorted by name. */
 export function listMembers(root: string): Member[] {
   const base = realpathSync(root);
   const members: Member[] = [];
   for (const name of readdirSync(base)) {
-    const folder = join(base, name);
-    if (!isDir(folder)) continue;
     let real: string;
-    try { real = realpathSync(folder); } catch { continue; }
-    if (dirname(real) !== base || commonRoot(real) !== real) continue;
+    try { real = realpathSync(join(base, name)); } catch { continue; }
+    if (!isMemberRoot(base, real)) continue;
     members.push({ name, root: real, set_up: setUp(real) });
   }
   return members.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-/** The workspace whose marker sits in `start` or up to three folders above it. A marker inside a git repository is ignored. */
-export function findWorkspace(start: string): Workspace | null {
+/**
+ * The workspace whose marker sits in `start` or up to three folders above it. A marker inside a git repository is ignored.
+ * `here` is targetOf(start) when the caller has it already, so the start folder's own marker needs no second git call.
+ */
+export function findWorkspace(start: string, here?: Target): Workspace | null {
   let dir = nearestFolder(start);
   for (let level = 0; level <= MARKER_LEVELS; level++) {
-    if (existsSync(join(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
+    const outside = () => (level === 0 && here !== undefined ? here.kind === "outside" : commonRoot(dir) === null);
+    if (existsSync(join(dir, WORKSPACE_MARKER)) && outside()) {
       return { root: dir, members: listMembers(dir) };
     }
     const up = dirname(dir);
@@ -97,10 +106,11 @@ export function targetOf(path: string): Target {
   return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
 }
 
+/** The member whose main checkout is `root` (as targetOf gives it), read from the path alone: no listing, no git. */
 export function memberOf(ws: Workspace, root: string): Member | null {
   let real = root;
   try { real = realpathSync(root); } catch { /* compare as given */ }
-  return ws.members.find((m) => m.root === real) ?? null;
+  return isMemberRoot(ws.root, real) ? { name: basename(real), root: real, set_up: setUp(real) } : null;
 }
 
 export const notSetUpReason = (root: string): string =>

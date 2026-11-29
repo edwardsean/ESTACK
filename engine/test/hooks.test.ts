@@ -269,7 +269,9 @@ describe("hooks", () => {
       prePush(e, dir, "refs/heads/main abc refs/heads/main 0000000000000000000000000000000000000000\n");
     } finally { e.db.close(); }
     expect(id).toBeGreaterThan(0);
-    expect(seen.length).toBeGreaterThanOrEqual(5);
+    // The edit's worktree lookup, the stop's commit count, and the git hooks' calls at least.
+    expect(seen.map((c) => c.args)).toEqual(expect.arrayContaining(["rev-parse --show-toplevel", expect.stringMatching(/^rev-list --count /)]));
+    expect(seen.length).toBeGreaterThanOrEqual(4);
     for (const c of seen) expect(c.timeoutMs, c.args).toBe(5000);
   });
 

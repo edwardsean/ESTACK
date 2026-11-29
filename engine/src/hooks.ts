@@ -15,7 +15,7 @@ import {
   SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
   segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
 } from "./match";
-import { placeOf, startFolder, withEngine, type EngineDeps, type Place } from "./place";
+import { placeOf, startFolder, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
@@ -104,28 +104,26 @@ type NoTask = (worktree: string, rel: string) => string;
 const startTaskHint: NoTask = (worktree, rel) =>
   `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
 
-function preEdit(e: Engine, ev: HookEvent, noTask: NoTask = startTaskHint): HookOutput {
+/**
+ * The edit rules of `e`'s repository for the file the call writes. routeEdit has already placed the file in that
+ * repository (targetOf), so only its worktree is looked up here.
+ */
+function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
   const raw = editedFile(ev);
   if (!raw) return null;
   const abs = resolveReal(ev.cwd, raw);
   const dir = nearestDir(abs);
-  const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
-  if (common.code !== 0) {
-    if (common.code === 128 && /not a git repository/i.test(common.stderr)) return null;
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${common.stderr.trim() || `exit ${common.code}`}`);
-  }
-  const commonDir = common.stdout.trim();
-  let commonReal: string;
-  try { commonReal = realpathSync(commonDir); } catch { return null; }
-  if (realpathSync(dirname(commonReal)) !== e.repo.root) return null;
+  const failed = (r: { code: number | null; stderr: string }) =>
+    new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${r.stderr.trim() || `exit ${r.code}`}`);
   const top = runBounded(e, dir, "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
   if (top.code !== 0) {
+    if (top.code !== 128 || !/work ?tree/i.test(top.stderr)) throw failed(top);
     // Inside a git directory (.git, .git/hooks, .git/worktrees/<n>/...): hooks and config live here.
-    if (top.code === 128 && /work ?tree/i.test(top.stderr)) {
-      const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
-      return inGit ? deny(`${relative(e.repo.root, abs).split(sep).join("/")} is protected (git directory)`) : null;
-    }
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${top.stderr.trim() || `exit ${top.code}`}`);
+    const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
+    if (common.code !== 0) throw failed(common);
+    const commonReal = realpathSync(common.stdout.trim());
+    const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
+    return inGit ? deny(`${relative(e.repo.root, abs).split(sep).join("/")} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative(worktree, abs).split(sep).join("/");
@@ -266,14 +264,14 @@ function routeEdit(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOut
   const noTask: NoTask = own ? startTaskHint
     : place.kind === "hq" && member ? (worktree, rel) => `${startTaskHint(worktree, rel)} Pass repo "${member.name}" to start_task.`
     : () => needsTaskReason(t.root);
-  return withEngine(t.root, deps, (e) => preEdit(e, ev, noTask));
+  return withRoot(t.root, deps, (e) => preEdit(e, ev, noTask));
 }
 
 /** Read and Grep: the map-first rule of the path's repository when it is set up; nothing otherwise. */
 function routeRead(ev: HookEvent, deps: EngineDeps): HookOutput {
   const path = readPath(ev);
   const t = path === null ? null : targetOf(path);
-  return t?.kind === "repo" && t.set_up ? withEngine(t.root, deps, (e) => preRead(e, ev)) : null;
+  return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
 }
 
 /** Whether a command, as given or normalised, matches one of the patterns, as classifyCommand matches a policy's. */
@@ -374,7 +372,7 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
  */
 function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withEngine(m.root, deps, (e) => ({
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withRoot(m.root, deps, (e) => ({
     root: m.root, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
   })));
   const v = strictest(verdicts.map((x) => x.v));
@@ -383,7 +381,7 @@ function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOut
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { root, v: own } of verdicts) {
-    if (own.kind === "ask" && own.action === v.action) withEngine(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
+    if (own.kind === "ask" && own.action === v.action) withRoot(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
@@ -400,7 +398,7 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
-  if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));
+  if (to.kind === "repo") return withRoot(to.root, deps, (e) => preBash(e, ev));
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);
 }
@@ -410,7 +408,7 @@ function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): Hoo
   if (ev.tool_name !== "Bash" || !ev.tool_use_id) return null;
   const to = bashTarget(place, ev);
   const roots = to?.kind === "repo" ? [to.root] : to?.kind === "members" ? to.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [];
-  for (const root of roots) withEngine(root, deps, (e) => postToolUse(e, ev));
+  for (const root of roots) withRoot(root, deps, (e) => postToolUse(e, ev));
   return null;
 }
 
