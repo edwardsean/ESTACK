@@ -920,11 +920,11 @@ orchestrator) waits on this phase.
   started.
 - **C. Sessions must start inside a repository.** Rejected. It rules out case B and HQ,
   which the owner wants.
-- **How a workspace is recognised.** The marker file below is my recommendation and is
-  the owner's choice to confirm. The other way is automatic: any non-repository folder
-  with a set-up repository one level down. Automatic needs no setup. But it would make
-  any parent folder a workspace as soon as one repository inside it opts in, and in a
-  workspace, edits to the other repositories without estack are denied.
+- **How a workspace is recognised: a marker file. The owner chose this on 2026-11-29.**
+  The other way was automatic: any non-repository folder with a set-up repository one
+  level down. It needs no setup, but it would make any parent folder a workspace as soon
+  as one repository inside it opts in. In a workspace, edits to the other repositories
+  without estack are denied, so that would surprise the owner.
 
 ### What a workspace is
 
