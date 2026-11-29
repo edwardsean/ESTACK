@@ -37676,7 +37676,10 @@ function routeBash(place, ev, deps) {
   if (to === null) return null;
   if (to.kind === "repo") {
     const member = place.kind === "repo" ? void 0 : memberOf(place.workspace, to.root)?.name;
-    return withRoot(to.root, deps, (e) => preBash({ ...e, member }, ev));
+    return withRoot(to.root, deps, (e) => {
+      e.member = member;
+      return preBash(e, ev);
+    });
   }
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);

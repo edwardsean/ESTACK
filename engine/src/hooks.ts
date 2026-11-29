@@ -400,7 +400,10 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   if (to.kind === "repo") {
     // From a session with no repository of its own, the owner's command names the member.
     const member = place.kind === "repo" ? undefined : memberOf(place.workspace, to.root)?.name;
-    return withRoot(to.root, deps, (e) => preBash({ ...e, member }, ev));
+    return withRoot(to.root, deps, (e) => {
+      e.member = member;
+      return preBash(e, ev);
+    });
   }
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);
