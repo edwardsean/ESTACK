@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "../src/cli";
@@ -485,6 +485,21 @@ describe("cli in a workspace", () => {
     expect(text.err).toContain("estack:");
     expect(run(ws, ["workspace", "init", "x", "y"]).status).toBe(2);
     expect(run(ws, ["workspace"]).status).toBe(2);
+  });
+
+  test("estack workspace init --json reports a failure that isn't the engine's as INTERNAL, with exit 1", () => {
+    const ro = tempDir("estack-ro-");
+    chmodSync(ro, 0o555);
+    try {
+      const j = run(ro, ["workspace", "init", "--json"]);
+      expect(j.status).toBe(1);
+      expect(JSON.parse(j.out)).toEqual({ ok: false, code: "INTERNAL", message: expect.stringMatching(/EACCES/) });
+      expect(j.err).toBe("");
+      const text = run(ro, ["workspace", "init"]);
+      expect(text.status).toBe(1);
+      expect(text.err).toMatch(/^estack: internal error: .*EACCES/);
+    } finally { chmodSync(ro, 0o755); }
+    expect(existsSync(join(ro, ".estack-workspace.yaml"))).toBe(false);
   });
 
   /** Two tasks in `dir` (an initialised repo); the first holds src/x.ts. */

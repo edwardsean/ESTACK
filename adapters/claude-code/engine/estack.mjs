@@ -48647,9 +48647,13 @@ function dispatch(cmd, rest, io) {
         io.out("opting a repository in (estack init inside it) is the owner's call; this command does not do it.\n");
         return 0;
       } catch (x) {
+        if (bool.has("json")) {
+          const [code, message] = x instanceof EngineError ? [x.code, x.message] : ["INTERNAL", x instanceof Error ? x.message : String(x)];
+          io.out(JSON.stringify({ ok: false, code, message }) + "\n");
+          return 1;
+        }
         if (!(x instanceof EngineError)) throw x;
-        if (bool.has("json")) io.out(JSON.stringify({ ok: false, code: x.code, message: x.message }) + "\n");
-        else io.err(`estack: ${x.message}
+        io.err(`estack: ${x.message}
 `);
         return 1;
       }
