@@ -1,0 +1,59 @@
+import { realpathSync } from "node:fs";
+import { activeClaims, keptWorktrees, strayWorktrees, type ActiveClaim, type KeptWorktree } from "./claims";
+import type { Engine } from "./engine";
+import { openEngine } from "./engine";
+import type { Exec } from "./exec";
+import { listOpen, ownsTask, type TaskView } from "./tasks";
+import { findWorkspace, targetOf, type Workspace } from "./workspace";
+
+/** Where a session sits: in a repository, at the workspace folder itself (HQ), or somewhere estack doesn't act. */
+export type Place =
+  | { kind: "repo"; root: string; set_up: boolean; workspace: Workspace | null }
+  | { kind: "hq"; workspace: Workspace }
+  | { kind: "dormant" };
+
+export function placeOf(start: string): Place {
+  const ws = findWorkspace(start);
+  const t = targetOf(start);
+  if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
+  if (ws !== null) {
+    let real = start;
+    try { real = realpathSync(start); } catch { /* compare as given */ }
+    if (real === ws.root) return { kind: "hq", workspace: ws };
+  }
+  return { kind: "dormant" };
+}
+
+/** The session's start folder: the project dir the hooks are given, else the event's cwd. */
+export function startFolder(ev: { cwd: string }, deps: { projectDir?: string }): string {
+  return deps.projectDir || ev.cwd;
+}
+
+export type EngineDeps = { exec?: Exec; now?: () => Date };
+
+/** Open a repository's engine, run `fn`, and always close the database. */
+export function withEngine<T>(root: string, deps: EngineDeps, fn: (e: Engine) => T): T {
+  const e = openEngine(root, deps);
+  try {
+    return fn(e);
+  } finally {
+    e.db.close();
+  }
+}
+
+export type RepoStatus =
+  | { repo: string; path: string; set_up: true; tasks: (TaskView & { mine?: boolean })[]; claims: ActiveClaim[]; kept_worktrees: KeptWorktree[]; stray_worktrees: string[] }
+  | { repo: string; path: string; set_up: false };
+
+/** Every member of the workspace: the open work of those with estack, a bare mark for the rest. With a session, each task says whether it is that session's. */
+export function workspaceStatus(ws: Workspace, deps: EngineDeps, session_id?: string): { workspace: string; repos: RepoStatus[] } {
+  const repos = ws.members.map((m): RepoStatus => {
+    if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
+    return withEngine(m.root, deps, (e) => ({
+      repo: m.name, path: m.root, set_up: true as const,
+      tasks: listOpen(e).map((t) => (session_id === undefined ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) })),
+      claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e),
+    }));
+  });
+  return { workspace: ws.root, repos };
+}
