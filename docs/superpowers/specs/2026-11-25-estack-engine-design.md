@@ -1055,6 +1055,9 @@ Risks for why.
   - Run from the workspace folder, `estack allow`, `release`, `skip`, `cancel` and
     `override` take `--repo`. Run inside a repository, they work as today.
   - `estack status` in the workspace folder covers every member, set up or not.
+  - The `status` engine tool marks each task `mine: true` or `false`: whether the calling
+    session owns it (bound as `cto` to it or its parent). That holds in any session, so
+    one CTO can tell its features from another's at a glance.
   - `allow` and `release` gain `--json`. It prints one object on stdout: `{"ok": true,
     ...}`, or `{"ok": false, "code", "message"}`. The exit codes are unchanged.
 
@@ -1103,7 +1106,8 @@ Nothing special is needed: each HQ session is its own CTO.
 
 - **`SessionStart`:**
   - the workspace path;
-  - the set-up members, each with its open features and their keys;
+  - the set-up members, each with its open features and their keys, each marked as this
+    session's or another session's (owner, 2026-11-29);
   - the members without estack, with "agents can't change these here";
   - the waiting handovers.
 

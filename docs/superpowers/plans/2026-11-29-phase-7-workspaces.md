@@ -112,7 +112,8 @@ Behaviour to pin:
   export type RepoStatus =
     | { repo: string; path: string; set_up: true; tasks: TaskView[]; claims: ActiveClaim[]; kept_worktrees: KeptWorktree[]; stray_worktrees: string[] }
     | { repo: string; path: string; set_up: false };
-  export function workspaceStatus(ws: Workspace, deps: EngineDeps): { workspace: string; repos: RepoStatus[] };
+  export function workspaceStatus(ws: Workspace, deps: EngineDeps, session_id?: string): { workspace: string; repos: RepoStatus[] };
+  // with session_id, each task view in it gains mine: boolean (ownsTask for that session); the owner's CLI passes none
   ```
 - CLI:
   - `estack workspace init [folder] [--json]`. Exit codes are 0, 1 or 2 as in section 16. The `--json` shape is `{"ok": true, "workspace", "created", "members": [{"name","path","set_up"}]}` or `{"ok": false, "code", "message"}`. The text output lists the members and the suggested deny rules, and says that opting a repository in is the owner's call.
@@ -250,6 +251,7 @@ Behaviour to pin (section 16, "Engine tools and owner commands"):
   - The result includes `feature_key`.
 - `task_started` carries `feature_key`, and `workspace` (the workspace root for HQ, else null).
 - An HQ session with no set-up member gets `NOT_SET_UP` from `start_task`, naming the member it was given.
+- **`mine`:** the `status` tool, in every session, adds `mine: boolean` to each task (`ownsTask` for the caller). In HQ that comes through `workspaceStatus` with the caller's session.
 
 - [ ] **Step 1: Write failing tests:**
   - `HQ start_task in member A makes the feature worktree under A's .estack/worktrees and binds the session as cto there`
@@ -258,6 +260,7 @@ Behaviour to pin (section 16, "Engine tools and owner commands"):
   - `a key another session's feature uses is refused with KEY_TAKEN`
   - `a repository session naming another repository gets WRONG_REPO`
   - `HQ status covers every member`
+  - `status marks each task mine for its own CTO and not for another session's`
   - `task_started carries feature_key and workspace`
   - `an HQ session with no set-up member gets NOT_SET_UP from start_task`
 - [ ] **Step 2: Run**; expect FAIL.
@@ -329,7 +332,7 @@ Behaviour to pin (section 16, "Handover and resume from HQ" and "Other hooks in 
   - With no selector, it does the same only when exactly one group is waiting; otherwise it gives `BAD_INPUT`, listing the groups.
 - **SessionStart in HQ** shows:
   - the workspace path;
-  - each set-up member with its open features and `feature_key`;
+  - each set-up member with its open features and `feature_key`, each marked `(yours)` or `(another session)`;
   - members without estack, with "agents can't change these here";
   - the waiting groups: one group from a session that isn't still running gets "call resume now", several get a list and "ask the owner which";
   - member briefs by path only.
@@ -341,7 +344,7 @@ Behaviour to pin (section 16, "Handover and resume from HQ" and "Other hooks in 
   - `resume with one member's handover id picks up the whole session's tasks in both members`
   - `two HQ sessions' handovers are listed, never auto-resumed`
   - `a repository session in a member is not offered an HQ handover`
-  - `HQ SessionStart lists members, not-set-up members, features with keys, and waiting handovers`
+  - `HQ SessionStart lists members, not-set-up members, features with keys marked yours or another session's, and waiting handovers`
   - `HQ Stop blocks on a member task with commits and no implement evidence`
   - `HQ PreCompact saves an automatic workspace handover`
 - [ ] **Step 2: Run**; expect FAIL.
