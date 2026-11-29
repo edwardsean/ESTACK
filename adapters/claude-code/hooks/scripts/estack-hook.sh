@@ -1,6 +1,8 @@
 #!/bin/sh
 # Single entry point for every estack Claude Code hook. Dormant (exit 0, no
-# output, no Node start) unless .estack/policy.yaml exists in the project.
+# output, no Node start) unless .estack/policy.yaml exists in the project, or a
+# workspace marker (.estack-workspace.yaml) is in the start folder or up to 3
+# folders above it.
 input="$(cat)"
 dir="${CLAUDE_PROJECT_DIR:-}"
 cwd="$(printf '%s' "$input" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"

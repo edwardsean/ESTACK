@@ -17,6 +17,16 @@ Only the first is enforcement. The engine runs in hooks, which sit outside the m
 
 Sections 1 to 7 set up the gates. Sections 8 and 9 seed the knowledge index and the governance policy, and a repository that only wants gates can stop after section 7.
 
+## Starting in a folder that holds several repositories
+
+If the folder is not a git repository but holds several, it can be a workspace. Offer `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" workspace init` to mark it. The marker only adds restrictions, so this is safe to run. In a workspace, edits to repositories without estack are denied, and one session in the folder (HQ) can run a feature across the repositories that have it.
+
+- Show the member list it prints, and which members are set up.
+- Show the Claude Code deny rules it suggests for the members without estack, such as `Read(./<repository>/**)`. Never write them into any settings file. Adding them is the owner's call; tell them where they go (`permissions.deny` in `.claude/settings.json`). They are worth adding for a repository holding sensitive data.
+- Say that opting each repository in is the owner's call, made in a session started in that repository, where they run `/{{estack:ns}}:setup`. Opting in also builds that repository's code map. Do not set up any member from the workspace folder; the hooks deny it.
+
+Then stop. The rest of this skill sets up one repository, so run it there, not here.
+
 ## 1. Check the runtime first
 
 Do this before writing anything. The edit and shell-command hooks fail closed when the engine cannot run, which is the safe direction for a gate and the wrong surprise for a user.

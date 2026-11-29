@@ -283,7 +283,8 @@ estack is being built in phases, each one usable on its own
 | 4 | Handover: continue a task in a fresh session from recorded state | Done |
 | 5 | Code map on [Graphify](https://github.com/Graphify-Labs/graphify): agents see existing code before writing new code, and reuse searches count as evidence | Done |
 | 6 | Parallel workers in their own worktrees, with claims so two never build the same thing | Done |
-| 7 | A second coding agent (Cursor or OpenCode) from the same `core/` | Planned |
+| 7 | Workspaces: one session works in a folder of several repositories, with each repository's rules applied to what it touches, and an HQ session runs a feature across them | In progress |
+| 8 | A second coding agent (Cursor or OpenCode) from the same `core/` | Planned |
 
 ## More detail
 
