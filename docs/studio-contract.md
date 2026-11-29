@@ -17,9 +17,11 @@ State as of phase 7 (workspaces). Schema version 6, reader version 1.
 - The session's start folder is `CLAUDE_PROJECT_DIR`, then the hook input's `cwd` when that is not set. Claude Code also passes each hook a `cwd`, which can differ from the start folder; it is where a command or tool call runs.
 - A session is active in a repository when the start folder resolves, through `git rev-parse --git-common-dir`, to a main checkout that has `.estack/policy.yaml`.
 - A linked worktree resolves to its main checkout, wherever it sits. The studio starts floors in `<repo>-wt/<slug>`, and estack checks them like any other worktree.
-- A workspace is a folder that is not inside a git repository and holds `.estack-workspace.yaml`. The marker wakes the hooks for a session started in the workspace folder (an HQ session) and for a session started anywhere inside it, such as a member repository or a floor in `<repo>-wt/<slug>`. The hook script looks for the marker in the start folder and up to 3 folders above it.
+- A workspace is a folder that is not inside a git repository and holds `.estack-workspace.yaml`. The marker wakes the hooks for a session started in the workspace folder (an HQ session) and for a session started anywhere inside it: a member repository, a floor in `<repo>-wt/<slug>`, or a folder that is not a repository, such as `<workspace>/docs`. The hook script looks for the marker in the start folder and up to 3 folders above it.
+- A workspace's members are the folders one level below it whose `.git` is a folder (main checkouts). A linked worktree, a submodule or a separate git dir has a `.git` file instead and is not a member; a linked worktree belongs to its main checkout's member.
+- A session started inside a workspace in a folder that is not a repository has no repository of its own and can't start tasks. Its edits in a set-up repository get the `needs a task` denial and in a member without estack the `not set up` denial (below); its Bash commands meet the built-in denies and the rules of the set-up repository their folder names; its other session hooks say nothing; and the estack MCP tools refuse its calls (`NOT_A_REPO`).
 - In an active session, each call is checked against the repository it touches (the file's repository for an edit, the command's folder for Bash), whichever repository the session started in.
-- Anywhere else (not a git repository and no marker, or a repository without estack), every hook does nothing.
+- Anywhere else (not a git repository and no marker, or a repository without estack), every hook does nothing, with one exception: when the start folder is such a place, each call falls back to its own `cwd`, and is checked as from a session started in the `cwd`'s repository when that repository is set up or inside a workspace. For a set-up repository, that is what the hooks did before workspaces.
 
 ## Where things are
 
@@ -195,6 +197,7 @@ In every row, `task_id` is the event's own column. Payloads:
 ## MCP tools
 
 - The server's name is `estack`.
+- Each call's `actor` (`{session_id, agent_id?}`) must be stamped by the adapter's hook, as the Claude Code PreToolUse hook does for every estack tool. An unstamped call runs as session `unknown`, which owns no task, so the tools that change a task refuse it (`NOT_YOURS`).
 - Tools the studio's prompts rely on: `start_task`, `handover`, `resume`.
 - Every tool takes `repo`: a member's folder name, or a path inside it.
   - In an HQ session (started in the workspace folder) `repo` is required, except for `status` (all members), `resume` without `task_id` (scans the members) and a session `handover` without `task_id` (written into the members the session works in).
@@ -223,7 +226,7 @@ In every row, `task_id` is the event's own column. Payloads:
 - Marks `folder` (default: the current folder) as a workspace by writing `.estack-workspace.yaml`, and lists the members, set up or not. Run again on a workspace, it leaves the marker as it is and reports the members.
 - It needs no owner check: it only writes the marker, and the marker only adds restrictions. It runs even when `CLAUDECODE=1`. (An agent may run it only for its own start folder; that is a hook rule, not the command's.)
 - Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git repository, or no such folder), with the message on stderr; 2 for bad usage.
-- With `--json` it prints one object on stdout. On success: `{"ok": true, "workspace", "created", "members": [{"name", "path", "set_up"}]}`. `workspace` is the folder's real path, `created` is true when this run wrote the marker, and `path` is a member's main checkout. On failure: `{"ok": false, "code", "message"}` on stdout (not stderr), and exit code 1.
+- With `--json` it prints one object on stdout. On success: `{"ok": true, "workspace", "created", "members": [{"name", "path", "set_up"}]}`. `workspace` is the folder's real path, `created` is true when this run wrote the marker, and `path` is a member's main checkout. On failure: `{"ok": false, "code", "message"}` on stdout (not stderr), and exit code 1. `code` is the engine's error code (`BAD_INPUT` for a refusal), or `INTERNAL` for a failure that isn't the engine's, such as a folder the marker can't be written to.
 - Without `--json` it also prints Claude Code `permissions.deny` rules the owner can add to keep members without estack unreadable, for example `Read(./kni-ocr/**)`. It writes none of them.
 
 **`estack allow` and `estack release`**
@@ -242,12 +245,13 @@ In every row, `task_id` is the event's own column. Payloads:
 Two reasons are fixed byte for byte. The studio matches the start of each one, up to and including the path, so only the path varies. `<main checkout path>` is the absolute path of that repository's main checkout.
 
 - `estack: not set up in <main checkout path>. Agents can't change this repository from this session; setting it up is the owner's decision.`
-  - Denies an edit, `git commit`, `git push` or `gh pr create` aimed at another member of the session's workspace that has no estack.
+  - Denies an edit aimed at another member of the session's workspace that has no estack, and a `git commit`, `git push` or `gh pr create` that runs in one, in any part of the command.
 - `estack: needs a task in <main checkout path>. This session can't start one there; do this work in a session started in that repository.`
-  - Denies an edit in a set-up repository other than the session's own, from a repository session. The studio shows its "Start a feature in <repo>" button for it. An HQ session gets that repository's usual denial instead, telling it to call `start_task` with that `repo`.
+  - Denies an edit in a set-up repository other than the session's own, from a repository session, or from a session started in a workspace folder that is not a repository (it has none of its own). The studio shows its "Start a feature in <repo>" button for it.
+  - An HQ session gets a member's usual denial instead, telling it to call `start_task` with that `repo`. For a set-up repository outside its workspace, where it can't start a task, an HQ session gets this denial too.
 
 Other new wording is not fixed and may change without notice:
-- a setup refusal for an agent's `estack init` (or `estack workspace init` for a folder that isn't the session's start folder): `setting up estack in <folder> is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+- a setup refusal for an agent's `estack init` (or `estack workspace init` for a folder that isn't the session's start folder): `setting up estack in <folder> is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`. A command that mentions either anywhere, even in quotes, also gets it when the hook can't follow the command (a shell or `eval` run on a string, `env -C`, a command substitution, an unterminated quote) or can't place the mention in the session's own repository (or, for `workspace init`, its start folder);
 - the push refusal for a `git push` from the workspace folder itself: `name the repository: git -C <checkout> push, or cd into the checkout first`.
 
 ## Fixed for the studio's W2 (agreed 2026-11-28)

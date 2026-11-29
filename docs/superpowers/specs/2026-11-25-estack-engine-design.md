@@ -640,8 +640,8 @@ with one PR per feature, instead of one PR per task into `main`.*
 - **Starting without a plan.** `start_task` repeats the overlap check, so starting a task
   without `plan_tasks` does not skip it.
 - **Learning of merges into `main`.** The engine runs `git fetch` and checks `gh pr view` /
-  `git branch --merged origin/main` when `status`, `plan_tasks` or `start_task` runs,
-  never inside the per-edit hooks; no background polling. GitHub is assumed as the host.
+  `git branch --merged origin/main` when `status` or `start_task` runs, never inside
+  `plan_tasks` or the per-edit hooks; no background polling. GitHub is assumed as the host.
 
 ### Claims
 
@@ -1134,9 +1134,9 @@ All of these go into `docs/studio-contract.md` in the same PR.
   - When `claim_symbol` finds another task's claim, it now logs `claim_denied` with
     `symbol` and `file` in place of `path`.
 - `task_merged {into}` is also logged for a feature, when the engine learns its PR is
-  merged into the default branch. That happens lazily, during `status`, `plan_tasks` or
-  `start_task`, so the studio makes no promise about timing. Added at the studio's request
-  for its report-back notes (owner, 2026-11-29).
+  merged into the default branch. That happens lazily, during `status` or `start_task`,
+  so the studio makes no promise about timing. Added at the studio's request for its
+  report-back notes (owner, 2026-11-29).
 - `--json` on `allow` and `release`.
 - `estack workspace init <folder>`, with its exit codes and `--json`.
 - The two fixed deny prefixes: `estack: not set up in <main checkout path>` and
