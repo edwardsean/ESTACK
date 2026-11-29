@@ -34624,6 +34624,11 @@ function initRepo(cwd, opts = {}) {
 }
 
 // engine/src/engine.ts
+function ownerCommand(e, command) {
+  if (e.member === void 0) return command;
+  const at = command.indexOf(" --");
+  return at < 0 ? `${command} --repo ${e.member}` : `${command.slice(0, at)} --repo ${e.member}${command.slice(at)}`;
+}
 function openEngine(cwd, deps = {}) {
   return openRepo(findRepo(cwd), cwd, deps);
 }
@@ -35253,7 +35258,7 @@ function acceptOverlap(e, input2) {
     if (!s || !ownsTask(e, s, a) || !ownsTask(e, s, b)) {
       throw new EngineError(
         "OWNER_ONLY",
-        `only the CTO of both tasks can accept this overlap; the owner runs: estack allow --task ${a} --with ${b} --reason <text>`
+        `only the CTO of both tasks can accept this overlap; the owner runs: ${ownerCommand(e, `estack allow --task ${a} --with ${b} --reason <text>`)}`
       );
     }
   }
@@ -35287,7 +35292,7 @@ function withdrawTask(e, task_id, actor) {
 function retireWorker(e, t, actor) {
   const parent = t.parent_id === null ? void 0 : getRow(e, t.parent_id);
   if (!parent) {
-    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with estack cancel)`);
+    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with ${ownerCommand(e, "estack cancel")})`);
   }
   const where = existsSync4(parent.cwd) ? parent.cwd : e.repo.root;
   const head = runBounded(e, where, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${t.branch}^{commit}`]);
@@ -35390,7 +35395,7 @@ function gateStart(e, actor, what) {
   const open2 = overlapsOf(e, s).filter((o) => !o.resolved);
   if (open2.length > 0) {
     const lines2 = open2.map((o) => o.kind === "exists" ? `  ${o.detail}` : `  #${o.a} and #${o.b} (${o.kind}): ${o.detail}`);
-    const hint = planned ? `; resolve with accept_overlap, or the owner runs estack allow --task <a> --with <b> --reason <text>` : "; plan the work with plan_tasks and a dependency, or pick a different area";
+    const hint = planned ? `; resolve with accept_overlap, or the owner runs ${ownerCommand(e, "estack allow --task <a> --with <b> --reason <text>")}` : "; plan the work with plan_tasks and a dependency, or pick a different area";
     throw new EngineError("OVERLAP", `unresolved overlaps:
 ${lines2.join("\n")}${hint}`);
   }
@@ -36537,7 +36542,7 @@ function allowEdit(e, input2) {
     if (!s || !ownsTask(e, s, task.id) || !ownsTask(e, s, held.task.id)) {
       throw new EngineError(
         "OWNER_ONLY",
-        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: estack allow --task ${task.id} --path ${input2.path} --reason <text>`
+        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: ${ownerCommand(e, `estack allow --task ${task.id} --path ${input2.path} --reason <text>`)}`
       );
     }
   }
@@ -37546,7 +37551,7 @@ function preBash(e, ev) {
   }
   const { task: t, verifySettled } = pushReadiness(e, branch);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const refusal = !t ? `no estack task for branch ${branch}; ${where}; or the owner can run \`estack override git_push --reason \u2026\` in a terminal` : !verifySettled ? `task #${t.id} has no verify evidence; run run_check with step verify first` : null;
+  const refusal = !t ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason \u2026")}\` in a terminal` : !verifySettled ? `task #${t.id} has no verify evidence; run run_check with step verify first` : null;
   if (refusal !== null) {
     const found = findOverride(e, "git_push");
     if (found === null) return deny(refusal);
@@ -37669,7 +37674,10 @@ function routeBash(place, ev, deps) {
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
-  if (to.kind === "repo") return withRoot(to.root, deps, (e) => preBash(e, ev));
+  if (to.kind === "repo") {
+    const member = place.kind === "repo" ? void 0 : memberOf(place.workspace, to.root)?.name;
+    return withRoot(to.root, deps, (e) => preBash({ ...e, member }, ev));
+  }
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);
 }
@@ -47888,6 +47896,7 @@ function createServer(cwd, deps = {}) {
           throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
+        if (hq) e.member = hq.member.name;
         const own2 = mine?.(args);
         if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename4(e.repo.root));
         const out = fn(e, args, actor, hq);

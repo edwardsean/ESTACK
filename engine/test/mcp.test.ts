@@ -674,6 +674,18 @@ describe("in a workspace", () => {
     expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "main", feature_key: "here-key", workspace: null }]);
   });
 
+  test("from HQ, an owner command a refusal names carries --repo <member>", async () => {
+    const { ws, a } = workspace();
+    const { call } = await connect(ws);
+    const mine = json(await call("start_task", feature(ws, "a", "Mine")));
+    const theirs = json(await call("start_task", feature(ws, "a", "Theirs", { actor: { session_id: "hq2" } })));
+    exec(a, "INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', 'src/a.ts', 'active', 'now')", theirs.task.id);
+    const allow = await call("allow_edit", { repo: "a", task_id: mine.task.id, path: "src/a.ts", reason: "r", actor: HQ });
+    expect(allow.text).toMatch(new RegExp(`^OWNER_ONLY: .*the owner runs: estack allow --repo a --task ${mine.task.id} --path src/a.ts --reason <text>$`));
+    const overlap = await call("accept_overlap", { repo: "a", a: mine.task.id, b: theirs.task.id, reason: "r", actor: HQ });
+    expect(overlap.text).toMatch(new RegExp(`^OWNER_ONLY: .*the owner runs: estack allow --repo a --task ${mine.task.id} --with ${theirs.task.id} --reason <text>$`));
+  });
+
   test("a server started in a workspace folder that is neither HQ nor a repository refuses its tools as before", async () => {
     const { ws } = workspace();
     const docs = join(ws, "docs");

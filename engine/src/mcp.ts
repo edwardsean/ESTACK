@@ -96,6 +96,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
           throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
+        if (hq) e.member = hq.member.name;
         const own = mine?.(args);
         if (own !== undefined) assertMayChange(e, actor.session_id, own, hq ? hq.member.name : basename(e.repo.root));
         const out = fn(e, args, actor, hq);

@@ -388,6 +388,14 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(ws, `cd ${a} && gh pr create --fill`))).toBe("review needs the owner's approval (pattern gh pr create*)");
   });
 
+  test("a push refusal from the workspace folder names the member in the owner's override command", () => {
+    const { ws, a } = workspace();
+    const override = (repo: string) => `; or the owner can run \`estack override git_push${repo} --reason …\` in a terminal`;
+    expect(reason(bash(ws, `cd ${a} && git push origin feat/x`)).endsWith(override(" --repo a"))).toBe(true);
+    // A repository session's hint is unchanged.
+    expect(reason(bash(a, "git push origin feat/x")).endsWith(override(""))).toBe(true);
+  });
+
   test("after a cd into a member, a bare git push is that member's push", () => {
     const { ws, a, b } = workspace();
     const id = task(a).id;   // on a's main

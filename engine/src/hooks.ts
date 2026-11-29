@@ -3,12 +3,11 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkEdit, heldMessage } from "./claims";
 import { contextRatio } from "./context";
 import { checkoutOf } from "./graph";
-import type { Engine } from "./engine";
 import {
   activityAfter, buildTaskBody, handoverGoal, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
   type Handover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
-import { openEngine } from "./engine";
+import { openEngine, ownerCommand, type Engine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
@@ -211,7 +210,7 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
     ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>"
     : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
   const refusal = !t
-    ? `no estack task for branch ${branch}; ${where}; or the owner can run \`estack override git_push --reason …\` in a terminal`
+    ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason …")}\` in a terminal`
     : !verifySettled
       ? `task #${t.id} has no verify evidence; run run_check with step verify first`
       : null;
@@ -398,7 +397,11 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
-  if (to.kind === "repo") return withRoot(to.root, deps, (e) => preBash(e, ev));
+  if (to.kind === "repo") {
+    // From a session with no repository of its own, the owner's command names the member.
+    const member = place.kind === "repo" ? undefined : memberOf(place.workspace, to.root)?.name;
+    return withRoot(to.root, deps, (e) => preBash({ ...e, member }, ev));
+  }
   if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
   return preBashMembers(to.workspace, ev, deps);
 }

@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import type { Engine } from "./engine";
+import { ownerCommand, type Engine } from "./engine";
 import { normaliseName, topLevelFunctions } from "./duplicates";
 import { loadGraph } from "./graph";
 import { hasGrant, releaseClaims } from "./claims";
@@ -242,7 +242,7 @@ export function acceptOverlap(e: Engine, input: { a: number; b: number; reason: 
     if (input.actor?.agent_id) throw new EngineError("OWNER_ONLY", "a worker cannot accept overlaps; report to your CTO");
     if (!s || !ownsTask(e, s, a) || !ownsTask(e, s, b)) {
       throw new EngineError("OWNER_ONLY",
-        `only the CTO of both tasks can accept this overlap; the owner runs: estack allow --task ${a} --with ${b} --reason <text>`);
+        `only the CTO of both tasks can accept this overlap; the owner runs: ${ownerCommand(e, `estack allow --task ${a} --with ${b} --reason <text>`)}`);
     }
   }
   tx(e, () => {
@@ -285,7 +285,7 @@ export function withdrawTask(e: Engine, task_id: number, actor: Actor): { worktr
 function retireWorker(e: Engine, t: Task, actor: Actor): { worktree: "removed" | "kept" | "missing" } {
   const parent = t.parent_id === null ? undefined : getRow(e, t.parent_id);
   if (!parent) {
-    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with estack cancel)`);
+    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with ${ownerCommand(e, "estack cancel")})`);
   }
   // Work already merged into the feature must pass its holds there with the merge step, not drop them.
   const where = existsSync(parent.cwd) ? parent.cwd : e.repo.root;
@@ -418,7 +418,9 @@ export function gateStart(e: Engine, actor: Actor, what: { planned: Task } | { f
   const open = overlapsOf(e, s).filter((o) => !o.resolved);
   if (open.length > 0) {
     const lines = open.map((o) => (o.kind === "exists" ? `  ${o.detail}` : `  #${o.a} and #${o.b} (${o.kind}): ${o.detail}`));
-    const hint = planned ? `; resolve with accept_overlap, or the owner runs estack allow --task <a> --with <b> --reason <text>` : "; plan the work with plan_tasks and a dependency, or pick a different area";
+    const hint = planned
+      ? `; resolve with accept_overlap, or the owner runs ${ownerCommand(e, "estack allow --task <a> --with <b> --reason <text>")}`
+      : "; plan the work with plan_tasks and a dependency, or pick a different area";
     throw new EngineError("OVERLAP", `unresolved overlaps:\n${lines.join("\n")}${hint}`);
   }
   if (!planned) return;

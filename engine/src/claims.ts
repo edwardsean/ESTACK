@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import type { Engine } from "./engine";
+import { ownerCommand, type Engine } from "./engine";
 import { isExempt, pathMatches } from "./match";
 import { normaliseName, topLevelFunctions } from "./duplicates";
 import { loadGraph } from "./graph";
@@ -247,7 +247,8 @@ export function allowEdit(e: Engine, input: { task_id: number; path: string; rea
     const s = input.actor?.session_id;
     if (!s || !ownsTask(e, s, task.id) || !ownsTask(e, s, held.task.id)) {
       throw new EngineError("OWNER_ONLY",
-        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: estack allow --task ${task.id} --path ${input.path} --reason <text>`);
+        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: ${
+          ownerCommand(e, `estack allow --task ${task.id} --path ${input.path} --reason <text>`)}`);
     }
   }
   tx(e, () => {
