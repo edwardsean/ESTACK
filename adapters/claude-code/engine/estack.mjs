@@ -36882,6 +36882,11 @@ function saveSessionHandover(e, input2, actor, auto = false, cwd) {
   return tx(e, () => insertHandover(e, "session", null, actor, auto, body, checkout));
 }
 var newest = (hs) => hs.reduce((best, h) => h && (!best || h.created_at > best.created_at) ? h : best, null);
+var newestRow = (g) => newest(g.map((r) => r.handover));
+function partial2(x, done, where) {
+  const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${where.join(", ")}, and stays there)`;
+  return x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+}
 function eachMember(members2, deps, done, fn) {
   const out = [];
   for (const m of members2) {
@@ -36889,30 +36894,46 @@ function eachMember(members2, deps, done, fn) {
       out.push(withMember(m, deps, (e) => fn(e, m)));
     } catch (x) {
       if (out.length === 0) throw x;
-      const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${members2.slice(0, out.length).map((d) => d.name).join(", ")}, and stays there)`;
-      throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+      throw partial2(x, done, members2.slice(0, out.length).map((d) => d.name));
     }
   }
   return out;
 }
+var WAITING_ROWS = "consumed_at IS NULL AND kind = 'session' AND from_session = ? AND checkout = ?";
 function saveWorkspaceHandover(ws, deps, input2, actor, auto) {
   const setUp3 = ws.members.filter((m) => m.set_up);
   if (setUp3.length === 0) throw new EngineError("NOT_SET_UP", `no member of ${ws.root} is set up, so there is nowhere to save the handover`);
-  const seen = setUp3.map((m) => withMember(m, deps, (e) => ({
-    m,
-    holds: sessionTasks(e, actor.session_id).length > 0,
-    busy: input2.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
-    own: auto ? latestSessionHandover(e, actor.session_id) : null,
-    consumed: auto ? lastConsumedBy(e, actor.session_id) : null
-  })));
+  const seen = setUp3.flatMap((m) => {
+    try {
+      return [withMember(m, deps, (e) => ({
+        m,
+        holds: sessionTasks(e, actor.session_id).length > 0,
+        busy: input2.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
+        own: auto ? latestSessionHandover(e, actor.session_id) : null,
+        consumed: auto ? lastConsumedBy(e, actor.session_id) : null,
+        waiting: e.db.prepare(`SELECT 1 FROM handovers WHERE ${WAITING_ROWS} LIMIT 1`).get(actor.session_id, ws.root) !== void 0
+      }))];
+    } catch (x) {
+      if (auto) return [];
+      throw x;
+    }
+  });
   const busy = seen.flatMap((s) => s.busy);
   if (busy.length > 0) throw busyRefusal(busy);
   const merged = carriedInput(input2, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
-  const targets = seen.some((s) => s.holds) ? seen.filter((s) => s.holds).map((s) => s.m) : setUp3;
-  return eachMember(targets, deps, "the handover was saved", (e, m) => {
+  const targets = (seen.some((s) => s.holds) ? seen.filter((s) => s.holds) : seen).map((s) => s.m);
+  const saved = eachMember(targets, deps, "the handover was saved", (e, m) => {
     const body = sessionBody(e, merged, actor, auto);
     return { repo: m.name, handover: tx(e, () => insertHandover(e, "session", null, actor, auto, body, ws.root)) };
   });
+  for (const { m } of seen.filter((s) => s.waiting && !targets.includes(s.m))) {
+    try {
+      withMember(m, deps, (e) => tx(e, () => e.db.prepare(`UPDATE handovers SET consumed_by = ?, consumed_at = ? WHERE ${WAITING_ROWS}`).run(actorId(actor), iso3(e), actor.session_id, ws.root)));
+    } catch (x) {
+      throw partial2(x, "the handover was saved", targets.map((t) => t.name));
+    }
+  }
+  return saved;
 }
 function openBoundIds(e, session_id) {
   return e.db.prepare(
@@ -36963,7 +36984,10 @@ function pickGroup(ws, groups, sel) {
   if (sel.repo === void 0 && sel.handover_id === void 0) {
     if (groups.length === 0) throw new EngineError("NO_TASK", `no workspace handover waiting in ${ws.root}`);
     if (groups.length > 1) {
-      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => `${groupRows(g)} (from ${g[0].handover.from_session.slice(0, 8)}, goal: ${handoverGoal(g[0].handover)})`).join("; ")}; pass repo and handover_id (ask the owner which)`);
+      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => {
+        const h = newestRow(g);
+        return `${groupRows(g)} (from ${h.from_session.slice(0, 8)}, goal: ${handoverGoal(h)})`;
+      }).join("; ")}; pass repo and handover_id (ask the owner which)`);
     }
     return groups[0];
   }
@@ -37129,13 +37153,13 @@ function waitingLines(ws, deps) {
     const ago = (at) => dur(now - Date.parse(at));
     const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo), deps, (e) => stillRunning(e, r.handover))).reduce((latest, at) => at && (!latest || at > latest) ? at : latest, null));
     if (groups.length === 1 && active[0] === null) {
-      const h = groups[0][0].handover;
+      const h = newestRow(groups[0]);
       return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
     }
     const extra = groups.length - MAX_LISTED_HANDOVERS;
     return [
       ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
-        const h = g[0].handover;
+        const h = newestRow(g);
         return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
       }),
       ...extra > 0 ? [`+${extra} more`] : [],
@@ -47894,7 +47918,7 @@ function createServer(cwd, deps = {}) {
       return {
         handovers: handovers2.map(withRepo),
         views: views.map(({ repo, view: view2 }) => ({ repo, ...view2 })),
-        instructions: resumeInstructions(handovers2[0]?.handover ?? null, views)
+        instructions: resumeInstructions(newestRow(handovers2), views)
       };
     }
   }));

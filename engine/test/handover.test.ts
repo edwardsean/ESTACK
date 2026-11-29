@@ -505,8 +505,8 @@ describe("HQ handover and resume", () => {
     expect(handovers(b)).toEqual([]);
   });
 
-  test("resume with one member's handover id picks up the whole session's tasks in both members", async () => {
-    const { ws, a, b } = makeWorkspace();
+  /** The MCP server of a session started in the workspace folder. */
+  async function hqServer(ws: string) {
     const server = createServer(ws, deps);
     const client = new Client({ name: "test", version: "0" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -520,7 +520,14 @@ describe("HQ handover and resume", () => {
       expect(r.isError, r.text).toBe(false);
       return JSON.parse(r.text);
     };
-    const start = (repo: string, title: string) => json("start_task", { repo, title, type: "feature", goal: "g", done_check: "d", cwd: ws, actor: HQ1 });
+    const start = (repo: string, title: string, actor: Actor = HQ1) => json("start_task", { repo, title, type: "feature", goal: "g", done_check: "d", cwd: ws, actor });
+    return { call, json, start };
+  }
+  const rowLabels = (hs: { repo: string; id: number }[]) => hs.map((h) => `${h.repo} #${h.id}`);
+
+  test("resume with one member's handover id picks up the whole session's tasks in both members", async () => {
+    const { ws, a, b } = makeWorkspace();
+    const { call, json, start } = await hqServer(ws);
     const fa = await start("a", "Cart");
     const fb = await start("b", "Cart API");
     const saved = await json("handover", { goal: "ship the cart", plan: ["docs"], cwd: ws, actor: HQ1 });
@@ -596,5 +603,45 @@ describe("HQ handover and resume", () => {
     const hq = sessionStart(ws, NEW.session_id);
     expect(hq).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: cart; a #1\)\. Call the resume tool now/);
     expect(hq).not.toContain("solo work");
+  });
+
+  test("a workspace save supersedes the session's older waiting rows in members it doesn't write to", async () => {
+    const { ws, a, b } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    const { json, start } = await hqServer(ws);
+    // (1) No task yet: the plan goes into both members.
+    expect(rowLabels((await json("handover", { goal: "G1", plan: ["P"], cwd: ws, actor: HQ1 })).handovers)).toEqual(["a #1", "b #1"]);
+    // (2) A task in b and a new goal: only b gets a row, and a's older row stops waiting, as an older handover does in one repository.
+    await start("b", "T1");
+    expect(rowLabels((await json("handover", { goal: "G2", cwd: ws, actor: HQ1 })).handovers)).toEqual(["b #2"]);
+    expect(rows(a, "SELECT id, consumed_by FROM handovers")).toEqual([{ id: 1, consumed_by: "hq1-session/main" }]);
+    expect(rows(a, "SELECT consumed_at FROM handovers")[0].consumed_at).not.toBeNull();
+    expect(labels(workspaceHandovers(w, deps))).toEqual(["b #2"]);
+    expect(rows(b, "SELECT id, consumed_at FROM handovers ORDER BY id")).toEqual([{ id: 1, consumed_at: null }, { id: 2, consumed_at: null }]);
+    // SessionStart and resume speak of G2.
+    expect(sessionStart(ws, NEW.session_id)).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: G2; b #2\)\. Call the resume tool now/);
+    const r = await json("resume", { cwd: ws, actor: NEW });
+    expect(rowLabels(r.handovers)).toEqual(["b #2"]);
+    expect(r.instructions).toContain("Goal: G2.");
+  });
+
+  test("a group whose rows come from different saves is shown and resumed by its newest row", async () => {
+    const { ws, a } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    const { json, start } = await hqServer(ws);
+    await json("handover", { goal: "G1", plan: ["P"], cwd: ws, actor: HQ1 });
+    await start("b", "T1");
+    await json("handover", { goal: "G2", cwd: ws, actor: HQ1 });
+    // An older row the second save could not supersede (a member it could not open then) still waits beside the newer one.
+    inRepo(a, (e) => e.db.prepare("UPDATE handovers SET consumed_by = NULL, consumed_at = NULL").run());
+    expect(labels(workspaceHandovers(w, deps))).toEqual(["a #1", "b #2"]);
+    expect(sessionStart(ws, NEW.session_id)).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: G2; a #1, b #2\)\./);
+    // With another session's handover waiting too, the refusal lists this group by its newest row.
+    saveWorkspaceHandover(w, deps, { goal: "theirs", plan: ["Q"] }, HQ2, false);
+    expect(message(() => consumeWorkspaceHandover(w, deps, NEW, {})))
+      .toContain("a #1, b #2 (from hq1-sess, goal: G2); a #2, b #3 (from hq2-sess, goal: theirs)");
+    const r = await json("resume", { repo: "a", handover_id: 1, cwd: ws, actor: NEW });
+    expect(rowLabels(r.handovers)).toEqual(["a #1", "b #2"]);
+    expect(r.instructions).toContain("Goal: G2.");
   });
 });

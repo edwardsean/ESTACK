@@ -203,6 +203,15 @@ export interface MemberHandover { repo: string; handover: Handover }
 const newest = (hs: (Handover | null)[]): Handover | null =>
   hs.reduce<Handover | null>((best, h) => (h && (!best || h.created_at > best.created_at) ? h : best), null);
 
+/** The newest of a session's rows: its goal and age stand for the group, whose rows may come from different saves. */
+export const newestRow = (g: MemberHandover[]): Handover | null => newest(g.map((r) => r.handover));
+
+/** A failure in one member after `done` already happened in the members `where`, which keep it. */
+function partial(x: unknown, done: string, where: string[]): Error {
+  const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${where.join(", ")}, and stays there)`;
+  return x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+}
+
 /**
  * Run `fn` in each member in order. Each member's writes are its own transaction, so when one fails after others
  * succeeded those stay; the error says where `done` already happened.
@@ -214,37 +223,59 @@ function eachMember<T>(members: Member[], deps: EngineDeps, done: string, fn: (e
       out.push(withMember(m, deps, (e) => fn(e, m)));
     } catch (x) {
       if (out.length === 0) throw x;
-      const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${members.slice(0, out.length).map((d) => d.name).join(", ")}, and stays there)`;
-      throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+      throw partial(x, done, members.slice(0, out.length).map((d) => d.name));
     }
   }
   return out;
 }
 
+const WAITING_ROWS = "consumed_at IS NULL AND kind = 'session' AND from_session = ? AND checkout = ?";
+
 /**
  * An HQ session's handover (section 16): a row in each set-up member where the session holds tasks, or in every set-up
  * member when it holds none. The rows share the goal, plan, decisions and questions; each has its member's tasks and
  * `checkout` set to the workspace folder. Every member is read before any row is written, so a worker mid-task in any
- * of them refuses the whole handover.
+ * of them refuses the whole handover. The session's older waiting rows in the other members are superseded, as a newer
+ * session handover supersedes an older one in a repository.
+ *
+ * A manual handover fails, naming the member, when a member can't be opened: it can't tell whether the session works
+ * there. An automatic one (PreCompact) skips that member: it needs no busy check, and the member can't take a row.
  */
 export function saveWorkspaceHandover(ws: Workspace, deps: EngineDeps, input: HandoverInput, actor: Actor, auto: boolean): MemberHandover[] {
   const setUp = ws.members.filter((m) => m.set_up);
   if (setUp.length === 0) throw new EngineError("NOT_SET_UP", `no member of ${ws.root} is set up, so there is nowhere to save the handover`);
-  const seen = setUp.map((m) => withMember(m, deps, (e) => ({
-    m,
-    holds: sessionTasks(e, actor.session_id).length > 0,
-    busy: input.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
-    own: auto ? latestSessionHandover(e, actor.session_id) : null,
-    consumed: auto ? lastConsumedBy(e, actor.session_id) : null,
-  })));
+  const seen = setUp.flatMap((m) => {
+    try {
+      return [withMember(m, deps, (e) => ({
+        m,
+        holds: sessionTasks(e, actor.session_id).length > 0,
+        busy: input.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
+        own: auto ? latestSessionHandover(e, actor.session_id) : null,
+        consumed: auto ? lastConsumedBy(e, actor.session_id) : null,
+        waiting: e.db.prepare(`SELECT 1 FROM handovers WHERE ${WAITING_ROWS} LIMIT 1`).get(actor.session_id, ws.root) !== undefined,
+      }))];
+    } catch (x) {
+      if (auto) return [];
+      throw x;
+    }
+  });
   const busy = seen.flatMap((s) => s.busy);
   if (busy.length > 0) throw busyRefusal(busy);
   const merged = carriedInput(input, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
-  const targets = seen.some((s) => s.holds) ? seen.filter((s) => s.holds).map((s) => s.m) : setUp;
-  return eachMember(targets, deps, "the handover was saved", (e, m) => {
+  const targets = (seen.some((s) => s.holds) ? seen.filter((s) => s.holds) : seen).map((s) => s.m);
+  const saved = eachMember(targets, deps, "the handover was saved", (e, m) => {
     const body = sessionBody(e, merged, actor, auto);
     return { repo: m.name, handover: tx(e, () => insertHandover(e, "session", null, actor, auto, body, ws.root)) };
   });
+  for (const { m } of seen.filter((s) => s.waiting && !targets.includes(s.m))) {
+    try {
+      withMember(m, deps, (e) => tx(e, () => e.db.prepare(`UPDATE handovers SET consumed_by = ?, consumed_at = ? WHERE ${WAITING_ROWS}`)
+        .run(actorId(actor), iso(e), actor.session_id, ws.root)));
+    } catch (x) {
+      throw partial(x, "the handover was saved", targets.map((t) => t.name));
+    }
+  }
+  return saved;
 }
 
 /** Ids of open tasks bound (by anyone in it) to the session. */
@@ -327,8 +358,10 @@ function pickGroup(ws: Workspace, groups: MemberHandover[][], sel: { repo?: stri
   if (sel.repo === undefined && sel.handover_id === undefined) {
     if (groups.length === 0) throw new EngineError("NO_TASK", `no workspace handover waiting in ${ws.root}`);
     if (groups.length > 1) {
-      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) =>
-        `${groupRows(g)} (from ${g[0].handover.from_session.slice(0, 8)}, goal: ${handoverGoal(g[0].handover)})`).join("; ")}; pass repo and handover_id (ask the owner which)`);
+      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => {
+        const h = newestRow(g)!;
+        return `${groupRows(g)} (from ${h.from_session.slice(0, 8)}, goal: ${handoverGoal(h)})`;
+      }).join("; ")}; pass repo and handover_id (ask the owner which)`);
     }
     return groups[0];
   }

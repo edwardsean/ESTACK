@@ -7,7 +7,9 @@ import { activeClaims, allowEdit, claimStatus, claimSymbol, keptWorktrees, stray
 import { runCheck } from "./checks";
 import { openEngine, type Engine } from "./engine";
 import type { Exec } from "./exec";
-import { consumeHandover, consumeWorkspaceHandover, saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, type Handover, type MemberHandover } from "./handover";
+import {
+  consumeHandover, consumeWorkspaceHandover, newestRow, saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, type Handover, type MemberHandover,
+} from "./handover";
 import { dismissDuplicate } from "./duplicates";
 import { runCodeQuery, taskContext, type CodeTool } from "./codemap";
 import { assertMayChange, bindWorker, checkFeatureKey, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
@@ -304,7 +306,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       const { handovers, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
       return {
         handovers: handovers.map(withRepo), views: views.map(({ repo, view }) => ({ repo, ...view })),
-        instructions: resumeInstructions(handovers[0]?.handover ?? null, views),
+        instructions: resumeInstructions(newestRow(handovers), views),
       };
     },
   }));

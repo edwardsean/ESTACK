@@ -607,6 +607,25 @@ describe("the session hooks in an HQ session", () => {
       .toEqual([{ id: 1, kind: "session", auto: true }]);
   });
 
+  test("HQ PreCompact still saves in the members it can read when another member can't be opened", () => {
+    const { ws, a, b } = workspace();
+    const fa = task(a, { worktree: true });
+    saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "ship the cart", plan: ["docs later"] }, { session_id: S }, false);
+    editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    // A manual handover can't tell whether the session works in b, so it is refused, naming b, and writes nothing.
+    expect(() => saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "g" }, { session_id: S }, false)).toThrow(/^b: .*dance/);
+    expect(rows(a, "SELECT id FROM handovers")).toHaveLength(1);
+    expect(hook("pre-compact", ws, { hook_event_name: "PreCompact", trigger: "auto" })).toBeNull();
+    const saved = rows(a, "SELECT auto, checkout, body_json FROM handovers ORDER BY id");
+    expect(saved.map((r) => r.auto)).toEqual([0, 1]);
+    expect(saved[1].checkout).toBe(ws);
+    expect(JSON.parse(saved[1].body_json)).toMatchObject({ goal: "ship the cart", plan: ["docs later"] });
+    const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "compact" })).split("\n");
+    expect(lines).toContain("goal: ship the cart");
+    expect(lines).toContain(`a #${fa.id} next: plan`);
+    expect(lines).toContain("estack: context was compacted; this is the recorded state of your work. Re-read the listed files before changing anything.");
+  });
+
   test("after compaction, HQ SessionStart shows the recorded state instead of offering the handover", () => {
     const { ws, a, b } = workspace();
     const fa = task(a, { worktree: true });

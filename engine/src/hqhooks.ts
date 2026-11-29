@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Engine } from "./engine";
 import {
-  buildTaskBody, groupBySession, groupRows, handoverGoal, latestSessionHandover, saveWorkspaceHandover, sessionTasks, workspaceHandovers,
+  buildTaskBody, groupBySession, groupRows, handoverGoal, latestSessionHandover, newestRow, saveWorkspaceHandover, sessionTasks, workspaceHandovers,
   type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
 import {
@@ -106,14 +106,14 @@ function waitingLines(ws: Workspace, deps: EngineDeps): string[] {
     const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo)!, deps, (e) => stillRunning(e, r.handover)))
       .reduce<string | null>((latest, at) => (at && (!latest || at > latest) ? at : latest), null));
     if (groups.length === 1 && active[0] === null) {
-      const h = groups[0][0].handover;
+      const h = newestRow(groups[0])!;
       return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${
         groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
     }
     const extra = groups.length - MAX_LISTED_HANDOVERS;
     return [
       ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
-        const h = g[0].handover;
+        const h = newestRow(g)!;
         return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${
           active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
       }),
