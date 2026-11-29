@@ -1,13 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, test } from "vitest";
 import { runHook } from "../src/hooks";
 import { createServer } from "../src/mcp";
+import { openEngine } from "../src/engine";
 import { initRepo } from "../src/policy";
+import { keyHolders } from "../src/tasks";
+import { initWorkspace, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeRepo, writeFakeGraph, tempDir } from "./helpers";
 
 const PR = "https://github.com/o/r/pull/1";
@@ -338,5 +341,273 @@ describe("mcp server", () => {
       { kind: "file", target: "src/a.ts", task_id: t1.id, title: "One" },
       { kind: "new_symbol", target: "parseMoney", task_id: t1.id, title: "One" }]);
     expect(all.kept_worktrees).toEqual([]);
+  });
+});
+
+describe("in a workspace", () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+  const HQ = { session_id: "hq1" };
+  type Call = { isError: boolean; text: string };
+  type View = { task: { id: number }; mine?: boolean };
+
+  /** A member repository with one commit on main; set up (code map off, test and verify commands that pass) when asked. */
+  function member(ws: string, name: string, setUp: boolean): string {
+    const dir = join(ws, name);
+    mkdirSync(dir);
+    git(dir, "init", "-b", "main");
+    git(dir, "config", "user.name", "T");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "commit", "--allow-empty", "-m", "init");
+    if (setUp) {
+      initRepo(dir);
+      const p = join(dir, ".estack", "policy.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}test:.*$/m, '  test:   "true"').replace(/^ {2}verify:.*$/m, '  verify: "true"'));
+      git(dir, "add", "-A");
+      git(dir, "commit", "-m", "estack");
+    }
+    return dir;
+  }
+
+  /** A workspace folder with set-up members a and b, and member c without estack. */
+  function workspace(): { ws: string; a: string; b: string; c: string } {
+    const ws = tempDir("estack-ws-");
+    const dirs = { ws, a: member(ws, "a", true), b: member(ws, "b", true), c: member(ws, "c", false) };
+    initWorkspace(ws);
+    return dirs;
+  }
+
+  const rows = (dir: string, sql: string, ...params: (string | number)[]) => {
+    const db = new DatabaseSync(join(dir, ".estack", "state.db"));
+    try { return db.prepare(sql).all(...params) as Record<string, unknown>[]; } finally { db.close(); }
+  };
+  const exec = (dir: string, sql: string, ...params: (string | number)[]) => {
+    const db = new DatabaseSync(join(dir, ".estack", "state.db"));
+    try { db.prepare(sql).run(...params); } finally { db.close(); }
+  };
+  /** start_task arguments for a feature from HQ, with the workspace folder as the stamped cwd. */
+  const feature = (ws: string, repo: string, title: string, o: Record<string, unknown> = {}) =>
+    ({ repo, title, type: "feature", goal: "g", done_check: "d", cwd: ws, actor: HQ, ...o });
+  const json = (r: Call) => {
+    expect(r.isError, r.text).toBe(false);
+    return JSON.parse(r.text);
+  };
+
+  test("HQ start_task in member A makes the feature worktree under A's .estack/worktrees and binds the session as cto there", async () => {
+    const { ws, a, b } = workspace();
+    const { call } = await connect(ws);
+    const f = json(await call("start_task", feature(ws, "a", "Totals")));
+    expect(f.worktree_path).toBe(join(a, ".estack", "worktrees", `${f.task.id}-totals`));
+    expect(f.task).toMatchObject({ cwd: f.worktree_path, branch: `feat/${f.task.id}-totals`, status: "open" });
+    expect(rows(a, "SELECT task_id, session_id, agent_id, role FROM task_bindings")).toEqual([{ task_id: f.task.id, session_id: "hq1", agent_id: null, role: "cto" }]);
+    expect(rows(b, "SELECT id FROM tasks")).toEqual([]);
+    // HQ always makes a worktree: worktree false doesn't put a task in A's main checkout.
+    const g = json(await call("start_task", feature(ws, "a", "Other", { worktree: false })));
+    expect(g.worktree_path).toBe(join(a, ".estack", "worktrees", `${g.task.id}-other`));
+    // A worker started from inside the feature's worktree gets its worktree under A's main checkout too.
+    const w = json(await call("start_task", feature(ws, "a", "Part", { parent_task_id: f.task.id, cwd: f.worktree_path })));
+    expect(w.worktree_path).toBe(join(a, ".estack", "worktrees", `${w.task.id}-part`));
+    expect(w.task.branch).toBe(`task/${w.task.id}-part`);
+    expect(rows(a, "SELECT session_id, agent_id, role FROM task_bindings WHERE task_id = ?", w.task.id)).toEqual([{ session_id: "hq1", agent_id: null, role: "cto" }]);
+  });
+
+  test("HQ tool calls need repo, and every result carries it", async () => {
+    const { ws, a, b, c } = workspace();
+    const { client, call } = await connect(ws, { graphify: { code: 1 } });
+    for (const t of (await client.listTools()).tools) expect(Object.keys(t.inputSchema.properties ?? {}), t.name).toContain("repo");
+
+    const needRepo: [string, Record<string, unknown>][] = [
+      ["start_task", { title: "T", type: "feature", goal: "g", done_check: "d", cwd: ws }],
+      ["context_for", { area: "src", cwd: ws }], ["find_existing", { description: "fmt", cwd: ws }], ["who_uses", { symbol: "fmt", cwd: ws }],
+      ["dismiss_duplicate", { duplicate_id: 1, reason: "fine" }], ["plan_tasks", { parent_task_id: 1, tasks: [] }],
+      ["accept_overlap", { a: 1, b: 2, reason: "r" }], ["withdraw_task", { task_id: 1 }], ["status", { task_id: 1 }],
+      ["claim_status", { path: "src/a.ts" }], ["allow_edit", { task_id: 1, path: "src/a.ts", reason: "r" }],
+      ["claim_symbol", { task_id: 1, name: "fmt", file: "src/a.ts" }],
+      ["complete_step", { task_id: 1, step: "plan", evidence: { kind: "note", text: "p" } }], ["run_check", { task_id: 1, step: "test" }],
+      ["handover", { task_id: 1, cwd: ws }],
+    ];
+    for (const [name, args] of needRepo) {
+      expect((await call(name, { ...args, actor: HQ })).text, name).toBe("NO_REPO: this is a workspace session; pass repo (one of: a, b, c)");
+    }
+    // A session handover and resume cover the whole workspace, so they take no repo; they are not built yet.
+    for (const [name, args] of [["handover", { goal: "g" }], ["handover", { repo: "a", goal: "g" }], ["resume", {}], ["resume", { repo: "a", handover_id: 1 }]] as const) {
+      expect((await call(name, { ...args, cwd: ws, actor: HQ })).text, name).toBe("BAD_INPUT: workspace handover is not built yet");
+    }
+    expect((await call("start_task", feature(ws, "c", "T"))).text).toBe(`NOT_SET_UP: ${notSetUpReason(c)}`);
+    expect((await call("claim_status", { repo: "nope", path: "x", actor: HQ })).text).toMatch(/^NO_REPO: no repository "nope"/);
+
+    const inA = async (name: string, args: Record<string, unknown>, actor: object = HQ) => {
+      const out = json(await call(name, { ...args, repo: "a", actor }));
+      expect(out.repo, name).toBe("a");
+      return out;
+    };
+    const f = await inA("start_task", feature(ws, "a", "Feat"));
+    const t2 = await inA("start_task", feature(ws, "a", "Second"));
+    await inA("complete_step", { task_id: f.task.id, step: "plan", evidence: { kind: "note", text: "plan" } });
+    await inA("complete_step", { task_id: f.task.id, step: "reuse_check", evidence: { kind: "note", text: "nothing to reuse" } });
+    git(f.worktree_path, "commit", "--allow-empty", "-m", "work");
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.worktree_path, encoding: "utf8" }).trim();
+    await inA("complete_step", { task_id: f.task.id, step: "implement", evidence: { kind: "commit", sha } });
+    expect((await inA("run_check", { task_id: f.task.id, step: "test" })).check.ok).toBe(true);
+    const planned = await inA("plan_tasks", { parent_task_id: f.task.id, tasks: [1, 2].map((n) => ({ title: `W${n}`, type: "feature", goal: "g", done_check: "d", area: ["src"] })) });
+    const [p1, p2] = planned.tasks.map((v: View) => v.task.id);
+    await inA("accept_overlap", { a: p1, b: p2, reason: "one area on purpose" });
+    expect((await inA("withdraw_task", { task_id: p2 })).task.status).toBe("cancelled");
+    expect(await inA("claim_symbol", { task_id: f.task.id, name: "parseMoney", file: "src/m.ts" })).toMatchObject({ status: "claimed" });
+    exec(a, "INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', 'src/a.ts', 'active', 'now')", f.task.id);
+    expect((await inA("claim_status", { path: "src/a.ts" })).holder).toMatchObject({ task_id: f.task.id });
+    await inA("allow_edit", { task_id: t2.task.id, path: "src/a.ts", reason: "needs it" });
+    exec(a, "INSERT INTO duplicates (task_id, commit_sha, new_symbol, new_file, new_line, existing_symbol, existing_file, existing_line, status, found_at) VALUES (?, 'x', 'f', 'a.ts', 1, 'f', 'b.ts', 1, 'open', 'now')", f.task.id);
+    expect((await inA("dismiss_duplicate", { duplicate_id: 1, reason: "fine" }, { session_id: "hq1", agent_id: "R" })).status).toBe("dismissed");
+    expect((await inA("status", { task_id: f.task.id })).task.id).toBe(f.task.id);
+    expect((await inA("status", {})).tasks.map((v: View) => v.task.id)).toEqual([f.task.id, t2.task.id]);
+    expect((await inA("handover", { task_id: f.task.id, goal: "g", cwd: ws })).kind).toBe("task");
+
+    // The code-map tools in b: the workspace folder is not in b, so they read b's main checkout; a cwd inside b is kept.
+    const pb = join(b, ".estack", "policy.yaml");
+    writeFileSync(pb, readFileSync(pb, "utf8").replace("enabled: false", "enabled: true"));
+    const side = join(ws, "b-side");
+    git(b, "worktree", "add", "-q", "-b", "side", side);
+    for (const dir of [b, side]) writeFakeGraph(dir, [{ id: "f", label: "fmt()", source_file: "src/a.ts", source_location: "L3" }], []);
+    for (const [name, args] of [["context_for", { area: "src" }], ["find_existing", { description: "fmt" }], ["who_uses", { symbol: "fmt" }]] as const) {
+      expect(json(await call(name, { ...args, repo: "b", cwd: ws, actor: HQ })).repo, name).toBe("b");
+    }
+    expect(json(await call("context_for", { area: "src", repo: "b-side", cwd: side, actor: HQ })).repo).toBe("b");
+    expect(rows(b, "SELECT tool, checkout FROM code_queries ORDER BY id")).toEqual([
+      { tool: "context_for", checkout: b }, { tool: "find_existing", checkout: b }, { tool: "who_uses", checkout: b }, { tool: "context_for", checkout: side }]);
+  });
+
+  test("a feature key is made when left out, kept across repositories when passed, inherited by workers", async () => {
+    const { ws, a } = workspace();
+    const { call } = await connect(ws);
+    const f = json(await call("start_task", feature(ws, "a", "Shop Cart")));
+    const key = f.feature_key;
+    expect(key).toMatch(/^shop-cart-[0-9a-f]{6}$/);
+    expect(f.task.feature_key).toBe(key);
+    // Passed to start_task in b, it adds b to the same feature.
+    const fb = json(await call("start_task", feature(ws, "b", "Cart API", { feature_key: key })));
+    expect([fb.feature_key, fb.task.feature_key]).toEqual([key, key]);
+    // Workers take their feature's key, started directly or planned first. The same key may be passed; another may not.
+    const w = json(await call("start_task", feature(ws, "a", "Part", { parent_task_id: f.task.id })));
+    expect([w.feature_key, w.task.feature_key]).toEqual([key, key]);
+    expect(json(await call("start_task", feature(ws, "a", "Same", { parent_task_id: f.task.id, feature_key: key }))).feature_key).toBe(key);
+    expect((await call("start_task", feature(ws, "a", "Other", { parent_task_id: f.task.id, feature_key: "other-key" }))).text)
+      .toBe(`BAD_INPUT: a worker takes its feature's key (${key}); leave feature_key out`);
+    const p = json(await call("plan_tasks", { repo: "a", parent_task_id: f.task.id, actor: HQ, tasks: [{ title: "Planned", type: "feature", goal: "g", done_check: "d", area: ["src"] }] }));
+    expect(p.tasks[0].task.feature_key).toBe(key);
+    const ps = json(await call("start_task", { repo: "a", task_id: p.tasks[0].task.id, cwd: ws, actor: HQ }));
+    expect([ps.feature_key, ps.task.feature_key]).toEqual([key, key]);
+    // A key of the wrong form is refused, and nothing is started.
+    const before = rows(a, "SELECT id FROM tasks").length;
+    for (const bad of ["ab", "-cart", "Cart", "shop_cart", "a".repeat(65)]) {
+      expect((await call("start_task", feature(ws, "a", "Bad", { feature_key: bad }))).text, bad)
+        .toBe(`BAD_INPUT: feature_key "${bad}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+    }
+    expect(rows(a, "SELECT id FROM tasks")).toHaveLength(before);
+    // A repository session's feature gets a key too.
+    const solo = initedRepo();
+    const s = await connect(solo);
+    expect(json(await s.call("start_task", { title: "Solo", type: "feature", goal: "g", done_check: "d", cwd: solo, actor: A })).feature_key).toMatch(/^solo-[0-9a-f]{6}$/);
+  });
+
+  test("a key another session's feature uses is refused with KEY_TAKEN", async () => {
+    const { ws, a, b } = workspace();
+    const { call } = await connect(ws);
+    const TAKEN = "KEY_TAKEN: feature key shop-cart belongs to another session's feature; pick another or leave it out";
+    json(await call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart" })));
+    const e = openEngine(a);
+    try {
+      expect(keyHolders(e, "shop-cart")).toEqual(["hq1"]);
+      expect(keyHolders(e, "other")).toEqual([]);
+    } finally { e.db.close(); }
+    // Another HQ session is refused in every member, b too, though only a has the key.
+    const hq2 = { session_id: "hq2" };
+    for (const repo of ["a", "b"]) expect((await call("start_task", feature(ws, repo, "Mine", { feature_key: "shop-cart", actor: hq2 }))).text, repo).toBe(TAKEN);
+    expect(rows(b, "SELECT id FROM tasks")).toEqual([]);
+    expect(json(await call("start_task", feature(ws, "b", "Mine", { feature_key: "my-cart", actor: hq2 }))).feature_key).toBe("my-cart");
+    // The session whose feature it is may pass it again.
+    expect(json(await call("start_task", feature(ws, "b", "Cart API", { feature_key: "shop-cart" }))).feature_key).toBe("shop-cart");
+    // A session started in a gets the same answer from its own repository.
+    const inA = await connect(a);
+    expect((await inA.call("start_task", { title: "x", type: "feature", goal: "g", done_check: "d", feature_key: "shop-cart", cwd: a, actor: { session_id: "s9" } })).text).toBe(TAKEN);
+  });
+
+  test("a repository session naming another repository gets WRONG_REPO", async () => {
+    const { ws, a, b, c } = workspace();
+    const { call } = await connect(a);
+    const S = { session_id: "s1" };
+    const wrong = (repo: string) => `WRONG_REPO: this session works in ${a}; work in ${repo} from a session started there`;
+    for (const repo of ["b", "c", b, join(c, "src"), "../b", ws]) expect((await call("status", { repo, actor: S })).text, repo).toBe(wrong(repo));
+    expect((await call("start_task", { repo: "b", title: "t", type: "feature", goal: "g", done_check: "d", cwd: a, actor: S })).text).toBe(wrong("b"));
+    expect(rows(b, "SELECT id FROM tasks")).toEqual([]);
+    // Its own repository, by name or by a path inside it, is the same as leaving repo out.
+    const t = json(await call("start_task", { repo: "a", title: "t", type: "feature", goal: "g", done_check: "d", cwd: a, actor: S }));
+    expect(t.task.cwd).toBe(a);
+    expect(json(await call("status", { repo: join(a, "src"), actor: S })).tasks.map((v: View) => v.task.id)).toEqual([t.task.id]);
+    // Outside any workspace too.
+    const solo = initedRepo();
+    const other = makeRepo();
+    const s = await connect(solo);
+    expect((await s.call("status", { repo: other, actor: S })).text).toBe(`WRONG_REPO: this session works in ${solo}; work in ${other} from a session started there`);
+    expect((await s.call("status", { repo: basename(solo), actor: S })).isError).toBe(false);
+  });
+
+  test("HQ status covers every member", async () => {
+    const { ws, a, b, c } = workspace();
+    const { call } = await connect(ws);
+    const fa = json(await call("start_task", feature(ws, "a", "In A")));
+    const fb = json(await call("start_task", feature(ws, "b", "In B", { actor: { session_id: "hq2" } })));
+    const st = json(await call("status", { actor: HQ }));
+    expect(st.workspace).toBe(ws);
+    expect(st.repos.map((r: { repo: string; path: string; set_up: boolean }) => [r.repo, r.path, r.set_up])).toEqual([["a", a, true], ["b", b, true], ["c", c, false]]);
+    expect(st.repos[0].tasks.map((v: View) => [v.task.id, v.mine])).toEqual([[fa.task.id, true]]);
+    expect(st.repos[1].tasks.map((v: View) => [v.task.id, v.mine])).toEqual([[fb.task.id, false]]);
+    expect(st.repos[2]).toEqual({ repo: "c", path: c, set_up: false });
+    // With repo, it is that member's status.
+    const one = json(await call("status", { repo: "b", actor: HQ }));
+    expect(one.repo).toBe("b");
+    expect(one.tasks.map((v: View) => [v.task.id, v.mine])).toEqual([[fb.task.id, false]]);
+  });
+
+  test("status marks each task mine for its own CTO and not for another session's", async () => {
+    const dir = initedRepo();
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "estack");
+    const { call } = await connect(dir);
+    const s1 = { session_id: "s1" };
+    const s2 = { session_id: "s2" };
+    const start = async (title: string, actor: object, o: object = {}) =>
+      json(await call("start_task", { title, type: "feature", goal: "g", done_check: "d", cwd: dir, worktree: true, actor, ...o })).task.id as number;
+    const f = await start("Mine", s1);
+    const g = await start("Theirs", s2);
+    const w = await start("Worker", s1, { parent_task_id: f });
+    const marks = async (actor: object) => json(await call("status", { actor })).tasks.map((v: View) => [v.task.id, v.mine]);
+    expect(await marks(s1)).toEqual([[f, true], [g, false], [w, true]]);
+    expect(await marks(s2)).toEqual([[f, false], [g, true], [w, false]]);
+    expect(await marks({ session_id: "s1", agent_id: "A" })).toEqual([[f, true], [g, false], [w, true]]);
+    expect(json(await call("status", { task_id: w, actor: s1 })).mine).toBe(true);
+    expect(json(await call("status", { task_id: w, actor: s2 })).mine).toBe(false);
+  });
+
+  test("task_started carries feature_key and workspace", async () => {
+    const { ws, a, b } = workspace();
+    const started = (dir: string) => rows(dir, "SELECT task_id, payload_json FROM events WHERE kind = 'task_started' ORDER BY id")
+      .map((r) => ({ task_id: r.task_id, ...JSON.parse(String(r.payload_json)) }));
+    const hq = await connect(ws);
+    const f = json(await hq.call("start_task", feature(ws, "a", "Totals")));
+    expect(started(a)).toEqual([{ task_id: f.task.id, type: "feature", title: "Totals", branch: `feat/${f.task.id}-totals`, feature_key: f.feature_key, workspace: ws }]);
+    // A session started in a member is not HQ, so workspace is null; a task without a worktree logs the same fields.
+    const inB = await connect(b);
+    const t = json(await inB.call("start_task", { title: "Here", type: "feature", goal: "g", done_check: "d", feature_key: "here-key", cwd: b, actor: A }));
+    expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "main", feature_key: "here-key", workspace: null }]);
+  });
+
+  test("an HQ session with no set-up member gets NOT_SET_UP from start_task", async () => {
+    const ws = tempDir("estack-ws-");
+    const c = member(ws, "c", false);
+    initWorkspace(ws);
+    const { call } = await connect(ws);
+    expect((await call("start_task", feature(ws, "c", "T"))).text).toBe(`NOT_SET_UP: ${notSetUpReason(c)}`);
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+    expect(json(await call("status", { actor: HQ }))).toEqual({ workspace: ws, repos: [{ repo: "c", path: c, set_up: false }] });
   });
 });

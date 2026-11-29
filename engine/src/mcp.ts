@@ -1,3 +1,4 @@
+import { dirname, isAbsolute, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -9,9 +10,11 @@ import type { Exec } from "./exec";
 import { consumeHandover, saveSessionHandover, saveTaskHandover, type SessionHandoverBody } from "./handover";
 import { dismissDuplicate } from "./duplicates";
 import { runCodeQuery, taskContext, type CodeTool } from "./codemap";
-import { bindWorker, completeStep, ownsTask, getTask, listOpen, startTask } from "./tasks";
+import { bindWorker, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
 import { acceptOverlap, planTasks, withdrawTask, type PlanTaskInput } from "./plan";
+import { placeOf, withEngine, workspaceStatus } from "./place";
 import { EngineError, actorId, type Actor } from "./types";
+import { resolveRepo, targetOf, type Member, type Workspace } from "./workspace";
 
 type Result = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -25,19 +28,61 @@ const evidenceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("merged") }),
 ]);
 
+const repoSchema = z.string().optional()
+  .describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, resume and a session handover excepted); a repository session leaves it out or names its own");
+
 const text = (t: string, isError = false): Result => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
+
+/** An HQ session's call: the workspace and the member it works in. Null in any other session. */
+type InMember = { workspace: Workspace; member: Member } | null;
+
+/** A call an HQ session makes on the whole workspace rather than one member, so it takes no repo. */
+interface WholeWorkspace<A> { when: (a: A) => boolean; run: (ws: Workspace, a: A, actor: Actor) => unknown }
+
+/** The main checkout a repository session's `repo` names: a path, absolute or from the folder holding the repository, so a bare name is a sibling folder. */
+function namedRoot(own: string, repo: string): string | null {
+  const t = targetOf(isAbsolute(repo) ? repo : join(dirname(own), repo));
+  return t.kind === "repo" ? t.root : null;
+}
+
+/** In HQ, the checkout a code-map call reads: the stamped cwd when it is inside the member (a feature worktree), else the member's main checkout. */
+function memberCwd(member: Member, cwd: string | undefined): string {
+  if (cwd === undefined) return member.root;
+  const t = targetOf(cwd);
+  return t.kind === "repo" && t.root === member.root ? cwd : member.root;
+}
+
+const workspaceHandover = (): never => {
+  throw new EngineError("BAD_INPUT", "workspace handover is not built yet");
+};
 
 export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date } = {}): McpServer {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
 
-  /** Open the engine for one call, run fn, always close the database, and turn every failure into an isError result. */
-  function tool<A extends { actor?: Actor }>(fn: (e: Engine, args: A, actor: Actor) => unknown) {
+  /**
+   * Open the engine for one call, run fn, always close the database, and turn every failure into an isError result.
+   * The server's place is looked up on every call. In HQ the call runs in the member `repo` names and its result carries
+   * `repo`, unless `whole` takes it for the whole workspace. A repository session's `repo` must name its own repository.
+   */
+  function tool<A extends { actor?: Actor; repo?: string }>(fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>) {
     return (args: A): Result => {
       let e: Engine | undefined;
       try {
-        e = openEngine(cwd, deps);
         const actor = args.actor ?? { session_id: "unknown" };
-        const out = fn(e, args, actor);
+        const place = placeOf(cwd);
+        let hq: InMember = null;
+        if (place.kind === "hq") {
+          const ws = place.workspace;
+          if (whole?.when(args)) return text(JSON.stringify(whole.run(ws, args, actor), null, 2));
+          if (args.repo === undefined) {
+            throw new EngineError("NO_REPO", `this is a workspace session; pass repo (one of: ${ws.members.map((m) => m.name).join(", ") || "none"})`);
+          }
+          hq = { workspace: ws, member: resolveRepo(ws, args.repo) };
+        } else if (place.kind === "repo" && args.repo !== undefined && namedRoot(place.root, args.repo) !== place.root) {
+          throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
+        }
+        e = openEngine(hq ? hq.member.root : cwd, deps);
+        const out = fn(e, args, actor, hq);
         // An agent is on a worker task from its first successful task tool call, if its session is already on that task.
         const task_id = (args as { task_id?: unknown }).task_id;
         if (typeof task_id === "number" && actor.agent_id) {
@@ -45,7 +90,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
             || ownsTask(e, actor.session_id, task_id);
           if (related) bindWorker(e, task_id, actor);
         }
-        return text(JSON.stringify(out, null, 2));
+        return text(JSON.stringify(hq ? { ...(out as object), repo: hq.member.name } : out, null, 2));
       } catch (x) {
         if (x instanceof EngineError) return text(`${x.code}: ${x.message}`, true);
         return text(`internal error: ${x instanceof Error ? x.message : String(x)}`, true);
@@ -53,6 +98,17 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
         try { e?.db.close(); } catch { /* nothing useful to do */ }
       }
     };
+  }
+
+  /** KEY_TAKEN when another session's feature uses the key: in any set-up member from HQ, else in this repository. */
+  function refuseTakenKey(e: Engine, key: string, actor: Actor, hq: InMember): void {
+    const roots = hq ? hq.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [e.repo.root];
+    for (const root of roots) {
+      const holders = root === e.repo.root ? keyHolders(e, key) : withEngine(root, deps, (x) => keyHolders(x, key));
+      if (holders.some((s) => s !== actor.session_id)) {
+        throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
+      }
+    }
   }
 
   server.registerTool("start_task", {
@@ -64,19 +120,23 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       worktree: z.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag"),
       parent_task_id: z.number().int().optional().describe("the feature this task is a worker of"),
       group: z.string().optional(), task_id: z.number().int().optional().describe("start this planned task instead of making a new one"),
+      feature_key: z.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
       cwd: z.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
-      actor: actorSchema,
+      repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; actor?: Actor }, actor) => {
+  }, tool((e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
+    if (a.feature_key !== undefined) refuseTakenKey(e, a.feature_key, actor, hq);
+    // From HQ the caller's checkout is the member's main checkout, and the task always gets its own worktree.
     const v = startTask(e, {
-      title: a.title, type: a.type, goal: a.goal, done_check: a.done_check, branch: a.branch, cwd: a.cwd, actor,
-      worktree: a.worktree, parent_task_id: a.parent_task_id, area, group: a.group, task_id: a.task_id,
+      title: a.title, type: a.type, goal: a.goal, done_check: a.done_check, branch: a.branch, cwd: hq ? hq.member.root : a.cwd, actor,
+      worktree: hq ? true : a.worktree, parent_task_id: a.parent_task_id, area, group: a.group, task_id: a.task_id,
+      feature_key: a.feature_key, workspace: hq ? hq.workspace.root : null,
     });
     // A planned task started by id alone gets the context of the first area it was planned with.
     const stored = e.db.prepare("SELECT path FROM task_areas WHERE task_id = ? ORDER BY rowid LIMIT 1").get(v.task.id) as { path: string } | undefined;
     const first = area?.[0] ?? (stored ? stored.path || "." : undefined);
-    return { ...v, ...taskContext(e, v, first, actor) };
+    return { ...v, feature_key: v.task.feature_key, ...taskContext(e, v, first, actor) };
   }));
 
   const codeTool = (name: CodeTool, argName: string, description: string, argHelp: string) =>
@@ -85,17 +145,17 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       inputSchema: {
         [argName]: z.string().describe(argHelp),
         task_id: z.number().int().optional(), cwd: z.string().optional().describe("the caller's working directory (stamped by the hook)"),
-        actor: actorSchema,
+        repo: repoSchema, actor: actorSchema,
       },
-    }, tool((e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor) =>
-      runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: a.cwd, task_id: a.task_id })));
+    }, tool((e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor, hq) =>
+      runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id })));
   codeTool("context_for", "area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute");
   codeTool("find_existing", "description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words");
   codeTool("who_uses", "symbol", "Code map: who calls or imports a symbol (name, or path::name).", "symbol name, or path::name");
 
   server.registerTool("dismiss_duplicate", {
     description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
-    inputSchema: { duplicate_id: z.number().int(), reason: z.string(), actor: actorSchema },
+    inputSchema: { duplicate_id: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { duplicate_id: number; reason: string; actor?: Actor }, actor) =>
     dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })));
 
@@ -110,14 +170,14 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
         depends_on: z.array(z.union([z.number().int(), z.string()])).optional().describe('task ids, or "#2" for the second task in this batch'),
         group: z.string().optional().describe("tasks in one group are one piece of work and never overlap each other"),
       })),
-      actor: actorSchema,
+      repo: repoSchema, actor: actorSchema,
     },
   }, tool((e, a: { parent_task_id: number; tasks: PlanTaskInput[]; actor?: Actor }, actor) =>
     planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })));
 
   server.registerTool("accept_overlap", {
     description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
-    inputSchema: { a: z.number().int(), b: z.number().int(), reason: z.string(), actor: actorSchema },
+    inputSchema: { a: z.number().int(), b: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { a: number; b: number; reason: string; actor?: Actor }, actor) => {
     acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
     return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
@@ -125,28 +185,30 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
 
   server.registerTool("withdraw_task", {
     description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
-    inputSchema: { task_id: z.number().int(), actor: actorSchema },
+    inputSchema: { task_id: z.number().int(), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; actor?: Actor }, actor) => {
     const { worktree } = withdrawTask(e, a.task_id, actor);
     return { ...getTask(e, a.task_id), worktree };
   }));
 
   server.registerTool("status", {
-    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for).",
-    inputSchema: { task_id: z.number().int().optional(), actor: actorSchema },
-  }, tool((e, a: { task_id?: number; actor?: Actor }) => {
+    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
+    inputSchema: { task_id: z.number().int().optional(), repo: repoSchema, actor: actorSchema },
+  }, tool((e, a: { task_id?: number; repo?: string; actor?: Actor }, actor) => {
     refreshStatus(e);
-    return a.task_id !== undefined ? getTask(e, a.task_id) : { tasks: listOpen(e), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
-  }));
+    const mark = (v: TaskView) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
+    return a.task_id !== undefined ? mark(getTask(e, a.task_id))
+      : { tasks: listOpen(e).map(mark), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
+  }, { when: (a) => a.repo === undefined && a.task_id === undefined, run: (ws, _a, actor) => workspaceStatus(ws, deps, actor.session_id) }));
 
   server.registerTool("claim_status", {
     description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
-    inputSchema: { path: z.string().describe("the file, relative to the checkout root"), actor: actorSchema },
+    inputSchema: { path: z.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { path: string; actor?: Actor }) => claimStatus(e, a.path)));
 
   server.registerTool("allow_edit", {
     description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
-    inputSchema: { task_id: z.number().int().describe("the task that may edit"), path: z.string(), reason: z.string(), actor: actorSchema },
+    inputSchema: { task_id: z.number().int().describe("the task that may edit"), path: z.string(), reason: z.string(), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; path: string; reason: string; actor?: Actor }, actor) => {
     allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
     return { allowed: { task_id: a.task_id, path: a.path } };
@@ -154,19 +216,19 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
 
   server.registerTool("claim_symbol", {
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
-    inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), actor: actorSchema },
+    inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
     claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor })));
 
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
-    inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, actor: actorSchema },
+    inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
     completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })));
 
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
-    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), actor: actorSchema },
+    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
     const check = runCheck(e, {
       task_id: a.task_id, step: a.step, actor,
@@ -186,13 +248,13 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       files: z.array(z.string()).optional().describe("files to re-read that git cannot see"),
       workers_done: z.boolean().optional().describe("override the check that no worker is mid-task"),
       cwd: z.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
-      actor: actorSchema,
+      repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { task_id?: number; goal?: string; plan?: string[]; decisions?: { what: string; why: string }[]; open_questions?: string[]; files?: string[]; workers_done?: boolean; cwd?: string; actor?: Actor }, actor) => {
-    const { task_id, actor: _actor, cwd, ...input } = a;
+  }, tool((e, a: { task_id?: number; goal?: string; plan?: string[]; decisions?: { what: string; why: string }[]; open_questions?: string[]; files?: string[]; workers_done?: boolean; cwd?: string; repo?: string; actor?: Actor }, actor) => {
+    const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
     const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
     return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }));
+  }, { when: (a) => a.task_id === undefined, run: workspaceHandover }));
 
   server.registerTool("resume", {
     description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
@@ -200,7 +262,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       task_id: z.number().int().optional(),
       handover_id: z.number().int().optional().describe("the handover the owner chose, from the start-of-session list"),
       cwd: z.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
-      actor: actorSchema,
+      repo: repoSchema, actor: actorSchema,
     },
   }, tool((e, a: { task_id?: number; handover_id?: number; cwd?: string; actor?: Actor }, actor) => {
     const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
@@ -209,7 +271,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
     const next = views.map((v) => (v.next ? `#${v.task.id} ${v.next.name}` : `#${v.task.id} done`)).join(", ");
     const instructions = `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
     return { handover, views, instructions };
-  }));
+  }, { when: () => true, run: workspaceHandover }));
 
   return server;
 }

@@ -14594,7 +14594,7 @@ var require_dist2 = __commonJS({
 
 // engine/src/cli.ts
 import { readFileSync as readFileSync5, realpathSync as realpathSync7, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join11, resolve as resolve7 } from "node:path";
+import { join as join12, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
@@ -34832,6 +34832,9 @@ import { join as join6 } from "node:path";
 import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename, join as join5 } from "node:path";
 
+// engine/src/tasks.ts
+import { randomBytes } from "node:crypto";
+
 // engine/src/outcomes.ts
 import { existsSync as existsSync5 } from "node:fs";
 
@@ -35059,8 +35062,8 @@ function planTasks(e, input2) {
     const made = [];
     for (const [i, t] of input2.tasks.entries()) {
       const id = Number(e.db.prepare(
-        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?)"
-      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null).lastInsertRowid);
+        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?, ?)"
+      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null, parent.feature_key).lastInsertRowid);
       made.push(id);
       for (const p of areas[i]) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, p);
       for (const n of t.adds ?? []) e.db.prepare("INSERT OR IGNORE INTO plan_items (task_id, adds) VALUES (?, ?)").run(id, n);
@@ -35503,6 +35506,17 @@ function ownsTask(e, session_id, task_id) {
        AND b.task_id IN (?, (SELECT parent_id FROM tasks WHERE id = ?)) LIMIT 1`
   ).get(session_id, task_id, task_id) !== void 0;
 }
+var FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+function makeFeatureKey(title, random = () => randomBytes(3).toString("hex")) {
+  const s = slug(title);
+  return s ? `${s}-${random()}` : random();
+}
+function keyHolders(e, key) {
+  return e.db.prepare(
+    `SELECT DISTINCT b.session_id FROM task_bindings b JOIN tasks t ON t.id = b.task_id
+     WHERE b.role = 'cto' AND t.feature_key = ? ORDER BY b.session_id`
+  ).all(key).map((r) => r.session_id);
+}
 function insertAreas(e, id, area) {
   for (const path of area ?? []) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, path);
 }
@@ -35583,6 +35597,19 @@ function startTask(e, input2) {
       throw new EngineError("OWNER_ONLY", `task #${parentRow.id} belongs to another CTO; only its CTO can start a task under it`);
     }
   }
+  let feature_key;
+  if (parentRow) {
+    feature_key = planned ? planned.feature_key : parentRow.feature_key;
+    if (input2.feature_key !== void 0 && input2.feature_key !== feature_key) {
+      throw new EngineError("BAD_INPUT", `a worker takes its feature's key (${feature_key ?? "none"}); leave feature_key out`);
+    }
+  } else {
+    if (input2.feature_key !== void 0 && !FEATURE_KEY_RE.test(input2.feature_key)) {
+      throw new EngineError("BAD_INPUT", `feature_key "${input2.feature_key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+    }
+    feature_key = input2.feature_key ?? makeFeatureKey(title);
+  }
+  const started = (branch2) => ({ type, title, branch: branch2, feature_key, workspace: input2.workspace ?? null });
   if (parentRow && worktree) {
     parent = parentRow;
     if (parent.status !== "open") throw new EngineError("TASK_CLOSED", `parent task ${parent.id} is ${parent.status}`);
@@ -35622,13 +35649,13 @@ function startTask(e, input2) {
       } else {
         gate();
         id2 = Number(e.db.prepare(
-          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)"
-        ).run(title, type, goal, done_check, branch2, checkout, base_sha, by, now, parentId, group).lastInsertRowid);
+          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(title, type, goal, done_check, branch2, checkout, base_sha, by, now, parentId, group, feature_key).lastInsertRowid);
         insertAreas(e, id2, areas);
       }
       insertSteps(e, id2, typeSteps);
       insertBinding(e, id2, input2.actor);
-      logEvent(e, input2.actor, "task_started", id2, { type, title, branch: branch2 });
+      logEvent(e, input2.actor, "task_started", id2, started(branch2));
       return { ...view(e, id2), held_in_area };
     });
   }
@@ -35644,8 +35671,8 @@ function startTask(e, input2) {
     }
     gate();
     const made = Number(e.db.prepare(
-      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?)"
-    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group).lastInsertRowid);
+      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?, ?)"
+    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group, feature_key).lastInsertRowid);
     insertAreas(e, made, areas);
     logEvent(e, input2.actor, "task_claimed", made, { from: "new" });
     return made;
@@ -35664,7 +35691,7 @@ function startTask(e, input2) {
       if (r.changes !== 1) throw new EngineError("TASK_CLOSED", `task #${id} was released while it was starting`);
       insertSteps(e, id, parent ? workerSteps(typeSteps) : typeSteps);
       insertBinding(e, id, input2.actor);
-      logEvent(e, input2.actor, "task_started", id, { type, title, branch });
+      logEvent(e, input2.actor, "task_started", id, started(branch));
       return { ...view(e, id), worktree_path: path, ...setup ? { setup } : {}, held_in_area };
     });
   } catch (x) {
@@ -37477,6 +37504,9 @@ function runCheck(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
+
+// engine/src/mcp.ts
+import { dirname as dirname5, isAbsolute as isAbsolute6, join as join10 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47376,22 +47406,47 @@ var evidenceSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("review"), verdict: external_exports.enum(["approve", "changes"]), findings: external_exports.string() }),
   external_exports.object({ kind: external_exports.literal("merged") })
 ]);
+var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, resume and a session handover excepted); a repository session leaves it out or names its own");
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
+function namedRoot(own2, repo) {
+  const t = targetOf(isAbsolute6(repo) ? repo : join10(dirname5(own2), repo));
+  return t.kind === "repo" ? t.root : null;
+}
+function memberCwd(member, cwd) {
+  if (cwd === void 0) return member.root;
+  const t = targetOf(cwd);
+  return t.kind === "repo" && t.root === member.root ? cwd : member.root;
+}
+var workspaceHandover = () => {
+  throw new EngineError("BAD_INPUT", "workspace handover is not built yet");
+};
 function createServer(cwd, deps = {}) {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
-  function tool(fn) {
+  function tool(fn, whole) {
     return (args) => {
       let e;
       try {
-        e = openEngine(cwd, deps);
         const actor = args.actor ?? { session_id: "unknown" };
-        const out = fn(e, args, actor);
+        const place = placeOf(cwd);
+        let hq = null;
+        if (place.kind === "hq") {
+          const ws = place.workspace;
+          if (whole?.when(args)) return text(JSON.stringify(whole.run(ws, args, actor), null, 2));
+          if (args.repo === void 0) {
+            throw new EngineError("NO_REPO", `this is a workspace session; pass repo (one of: ${ws.members.map((m) => m.name).join(", ") || "none"})`);
+          }
+          hq = { workspace: ws, member: resolveRepo(ws, args.repo) };
+        } else if (place.kind === "repo" && args.repo !== void 0 && namedRoot(place.root, args.repo) !== place.root) {
+          throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
+        }
+        e = openEngine(hq ? hq.member.root : cwd, deps);
+        const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
           const related = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ?").get(task_id, actor.session_id) || ownsTask(e, actor.session_id, task_id);
           if (related) bindWorker(e, task_id, actor);
         }
-        return text(JSON.stringify(out, null, 2));
+        return text(JSON.stringify(hq ? { ...out, repo: hq.member.name } : out, null, 2));
       } catch (x) {
         if (x instanceof EngineError) return text(`${x.code}: ${x.message}`, true);
         return text(`internal error: ${x instanceof Error ? x.message : String(x)}`, true);
@@ -47402,6 +47457,15 @@ function createServer(cwd, deps = {}) {
         }
       }
     };
+  }
+  function refuseTakenKey(e, key, actor, hq) {
+    const roots = hq ? hq.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [e.repo.root];
+    for (const root of roots) {
+      const holders = root === e.repo.root ? keyHolders(e, key) : withEngine(root, deps, (x) => keyHolders(x, key));
+      if (holders.some((s) => s !== actor.session_id)) {
+        throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
+      }
+    }
   }
   server.registerTool("start_task", {
     description: "Start a task of a policy-defined type; its steps are created in order.",
@@ -47416,28 +47480,33 @@ function createServer(cwd, deps = {}) {
       parent_task_id: external_exports.number().int().optional().describe("the feature this task is a worker of"),
       group: external_exports.string().optional(),
       task_id: external_exports.number().int().optional().describe("start this planned task instead of making a new one"),
+      feature_key: external_exports.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
       cwd: external_exports.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
-  }, tool((e, a, actor) => {
+  }, tool((e, a, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
+    if (a.feature_key !== void 0) refuseTakenKey(e, a.feature_key, actor, hq);
     const v = startTask(e, {
       title: a.title,
       type: a.type,
       goal: a.goal,
       done_check: a.done_check,
       branch: a.branch,
-      cwd: a.cwd,
+      cwd: hq ? hq.member.root : a.cwd,
       actor,
-      worktree: a.worktree,
+      worktree: hq ? true : a.worktree,
       parent_task_id: a.parent_task_id,
       area,
       group: a.group,
-      task_id: a.task_id
+      task_id: a.task_id,
+      feature_key: a.feature_key,
+      workspace: hq ? hq.workspace.root : null
     });
     const stored = e.db.prepare("SELECT path FROM task_areas WHERE task_id = ? ORDER BY rowid LIMIT 1").get(v.task.id);
     const first = area?.[0] ?? (stored ? stored.path || "." : void 0);
-    return { ...v, ...taskContext(e, v, first, actor) };
+    return { ...v, feature_key: v.task.feature_key, ...taskContext(e, v, first, actor) };
   }));
   const codeTool = (name, argName, description, argHelp) => server.registerTool(name, {
     description,
@@ -47445,15 +47514,16 @@ function createServer(cwd, deps = {}) {
       [argName]: external_exports.string().describe(argHelp),
       task_id: external_exports.number().int().optional(),
       cwd: external_exports.string().optional().describe("the caller's working directory (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
-  }, tool((e, a, actor) => runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: a.cwd, task_id: a.task_id })));
+  }, tool((e, a, actor, hq) => runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id })));
   codeTool("context_for", "area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute");
   codeTool("find_existing", "description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words");
   codeTool("who_uses", "symbol", "Code map: who calls or imports a symbol (name, or path::name).", "symbol name, or path::name");
   server.registerTool("dismiss_duplicate", {
     description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
-    inputSchema: { duplicate_id: external_exports.number().int(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { duplicate_id: external_exports.number().int(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })));
   server.registerTool("plan_tasks", {
     description: "Record the worker tasks of a feature you own before starting them: each task's areas, the helpers it will add, and what it depends on. Returns the overlaps between tasks and with existing helpers.",
@@ -47469,52 +47539,54 @@ function createServer(cwd, deps = {}) {
         depends_on: external_exports.array(external_exports.union([external_exports.number().int(), external_exports.string()])).optional().describe('task ids, or "#2" for the second task in this batch'),
         group: external_exports.string().optional().describe("tasks in one group are one piece of work and never overlap each other")
       })),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })));
   server.registerTool("accept_overlap", {
     description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
-    inputSchema: { a: external_exports.number().int(), b: external_exports.number().int(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { a: external_exports.number().int(), b: external_exports.number().int(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
     return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
   }));
   server.registerTool("withdraw_task", {
     description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
-    inputSchema: { task_id: external_exports.number().int(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     const { worktree } = withdrawTask(e, a.task_id, actor);
     return { ...getTask(e, a.task_id), worktree };
   }));
   server.registerTool("status", {
-    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for).",
-    inputSchema: { task_id: external_exports.number().int().optional(), actor: actorSchema }
-  }, tool((e, a) => {
+    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
+    inputSchema: { task_id: external_exports.number().int().optional(), repo: repoSchema, actor: actorSchema }
+  }, tool((e, a, actor) => {
     refreshStatus(e);
-    return a.task_id !== void 0 ? getTask(e, a.task_id) : { tasks: listOpen(e), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
-  }));
+    const mark = (v) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
+    return a.task_id !== void 0 ? mark(getTask(e, a.task_id)) : { tasks: listOpen(e).map(mark), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
+  }, { when: (a) => a.repo === void 0 && a.task_id === void 0, run: (ws, _a3, actor) => workspaceStatus(ws, deps, actor.session_id) }));
   server.registerTool("claim_status", {
     description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
-    inputSchema: { path: external_exports.string().describe("the file, relative to the checkout root"), actor: actorSchema }
+    inputSchema: { path: external_exports.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema }
   }, tool((e, a) => claimStatus(e, a.path)));
   server.registerTool("allow_edit", {
     description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
-    inputSchema: { task_id: external_exports.number().int().describe("the task that may edit"), path: external_exports.string(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int().describe("the task that may edit"), path: external_exports.string(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
     return { allowed: { task_id: a.task_id, path: a.path } };
   }));
   server.registerTool("claim_symbol", {
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
-    inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor })));
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
-    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })));
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
-    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     const check2 = runCheck(e, {
       task_id: a.task_id,
@@ -47535,19 +47607,21 @@ function createServer(cwd, deps = {}) {
       files: external_exports.array(external_exports.string()).optional().describe("files to re-read that git cannot see"),
       workers_done: external_exports.boolean().optional().describe("override the check that no worker is mid-task"),
       cwd: external_exports.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => {
-    const { task_id, actor: _actor, cwd: cwd2, ...input2 } = a;
+    const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
     const h = task_id !== void 0 ? saveTaskHandover(e, task_id, input2, actor) : saveSessionHandover(e, input2, actor, false, cwd2);
     return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }));
+  }, { when: (a) => a.task_id === void 0, run: workspaceHandover }));
   server.registerTool("resume", {
     description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
     inputSchema: {
       task_id: external_exports.number().int().optional(),
       handover_id: external_exports.number().int().optional().describe("the handover the owner chose, from the start-of-session list"),
       cwd: external_exports.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => {
@@ -47557,7 +47631,7 @@ function createServer(cwd, deps = {}) {
     const next = views.map((v) => v.next ? `#${v.task.id} ${v.next.name}` : `#${v.task.id} done`).join(", ");
     const instructions = `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
     return { handover, views, instructions };
-  }));
+  }, { when: () => true, run: workspaceHandover }));
   return server;
 }
 async function serveStdio(cwd) {
@@ -47654,7 +47728,7 @@ function ownerReleaseTask(e, input2, env) {
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join10, resolve as resolve6 } from "node:path";
+import { join as join11, resolve as resolve6 } from "node:path";
 var MANAGED_MARK = "# estack-managed-hook";
 var MAP_HOOKS = ["post-commit", "post-checkout", "post-merge", "post-rewrite"];
 var HOOKS = ["pre-commit", "pre-push", ...MAP_HOOKS];
@@ -47715,7 +47789,7 @@ function installGitHooks(repoRoot, enginePath) {
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join10(dir, name);
+    const p = join11(dir, name);
     if (existsSync12(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
       for (let n = 2; existsSync12(dest); n++) dest = `${p}.estack-prev.${n}`;
@@ -47997,7 +48071,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync5(join11(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join12(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {

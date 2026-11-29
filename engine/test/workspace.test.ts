@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync, realpathSync } fro
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { initRepo } from "../src/policy";
+import { FEATURE_KEY_RE, makeFeatureKey } from "../src/tasks";
 import { EngineError } from "../src/types";
 import {
   findWorkspace, initWorkspace, listMembers, needsTaskReason, notSetUpReason, resolveRepo, suggestedDenyRules, targetOf, WORKSPACE_MARKER,
@@ -133,4 +134,13 @@ test("initWorkspace writes the marker once, refuses inside a repository, and lis
 test("suggestedDenyRules names each member without estack", () => {
   const { ws } = makeWorkspace();
   expect(suggestedDenyRules(findWorkspace(ws)!)).toEqual(["Read(./b/**)"]);
+});
+
+test("makeFeatureKey is the title's slug plus six hex digits, and FEATURE_KEY_RE takes what it makes", () => {
+  expect(makeFeatureKey("Shop Cart!", () => "a1b2c3")).toBe("shop-cart-a1b2c3");
+  expect(makeFeatureKey("!!!", () => "a1b2c3")).toBe("a1b2c3");
+  expect(makeFeatureKey("Shop")).toMatch(/^shop-[0-9a-f]{6}$/);
+  for (const title of ["Shop", "x".repeat(200), "--Ünïcode title--", "???"]) expect(makeFeatureKey(title), title).toMatch(FEATURE_KEY_RE);
+  for (const ok of ["abc", "shop-cart", "0ab", "a".repeat(64)]) expect(FEATURE_KEY_RE.test(ok), ok).toBe(true);
+  for (const bad of ["ab", "-abc", "Abc", "a_b_c", "a b c", "a".repeat(65), ""]) expect(FEATURE_KEY_RE.test(bad), bad).toBe(false);
 });

@@ -186,8 +186,8 @@ export function planTasks(e: Engine, input: { parent_task_id: number; tasks: Pla
     const made: number[] = [];
     for (const [i, t] of input.tasks.entries()) {
       const id = Number(e.db.prepare(
-        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?)",
-      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null).lastInsertRowid);
+        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?, ?)",
+      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null, parent.feature_key).lastInsertRowid);
       made.push(id);
       for (const p of areas[i]) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, p);
       for (const n of t.adds ?? []) e.db.prepare("INSERT OR IGNORE INTO plan_items (task_id, adds) VALUES (?, ?)").run(id, n);
