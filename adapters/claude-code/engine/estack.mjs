@@ -36699,6 +36699,11 @@ var isDir = (p) => {
     return false;
   }
 };
+var GitInterrupted = class extends EngineError {
+  constructor(message) {
+    super("NOT_A_REPO", message);
+  }
+};
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -36710,10 +36715,12 @@ function strictCommonRoot(dir) {
   const stderr = (r.stderr ?? "").trim();
   if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
   const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (!common) {
-    throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status ?? r.signal}`)}`);
+  if (common) return realpathSync3(dirname3(common));
+  const timedOut = r.error?.code === "ETIMEDOUT";
+  if (timedOut || r.signal !== null) {
+    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
   }
-  return realpathSync3(dirname3(common));
+  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
 }
 function commonRoot(dir) {
   try {
@@ -36810,7 +36817,7 @@ function placeOf(start) {
   try {
     t = targetOf(start);
   } catch (x) {
-    if (!(x instanceof EngineError)) throw x;
+    if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
     t = { kind: "outside" };
   }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };

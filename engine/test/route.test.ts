@@ -66,6 +66,23 @@ function task(dir: string, o: { session?: string; goal?: string; worktree?: bool
 
 const HOOKS = ["pre-tool-use", "post-tool-use", "session-start", "user-prompt-submit", "pre-compact", "stop", "subagent-stop"];
 
+/**
+ * Run `fn` with a `git` on PATH that dies by SIGKILL, as a git call that hits its timeout does, whenever it looks up the
+ * common dir from inside `dir`. Every other git call goes to the real git.
+ */
+function withKilledGit<T>(dir: string, fn: () => T): T {
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const bin = tempDir("estack-bin-");
+  writeFileSync(join(bin, "git"), [
+    "#!/bin/sh",
+    `case "$*" in *--git-common-dir*) case "$(pwd -P)/" in "${dir}"/*) kill -KILL $$ ;; esac ;; esac`,
+    `exec "${real}" "$@"`,
+  ].join("\n") + "\n", { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try { return fn(); } finally { process.env.PATH = saved; }
+}
+
 describe("file tools follow the repository they touch", () => {
   test("an HQ edit in a set-up member with no task is denied by that member's rules", () => {
     const { ws, a, b } = workspace();
@@ -233,6 +250,19 @@ describe("the session's place", () => {
     // A cwd in a repository without estack leaves the session dormant.
     const bare = realpathSync(makeRepo());
     expect(hook("pre-tool-use", start, { cwd: bare, tool_name: "Edit", tool_input: { file_path: "x.ts" } })).toBeNull();
+  });
+
+  test("a git call killed or timed out on the start folder fails the gate closed; a Read and the other hooks pass", () => {
+    const { a } = workspace(false);
+    withKilledGit(a, () => {
+      const r = edit(a, join(a, "src/x.ts"));
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toBe(`estack: git failed in ${a}: killed by SIGKILL`);
+      expect(read(a, join(a, "src/x.ts"))).toBeNull();
+      expect(hook("session-start", a, { hook_event_name: "SessionStart", source: "startup" })).toBeNull();
+    });
+    // Outside the shim, the same session is a repository session again.
+    expect(reason(edit(a, join(a, "src/x.ts")))).toBe(noTask(a, "src/x.ts"));
   });
 
   test("an HQ session's estack tool calls are stamped as a repository session's are", () => {

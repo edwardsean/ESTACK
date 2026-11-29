@@ -14,9 +14,17 @@ export type Target = { kind: "repo"; root: string; set_up: boolean } | { kind: "
 
 const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
+/** A git call that timed out or was killed. It may pass next time, so it never counts as "not a repository". */
+export class GitInterrupted extends EngineError {
+  constructor(message: string) {
+    super("NOT_A_REPO", message);
+  }
+}
+
 /**
  * The realpath of the main checkout that `dir` belongs to, or null when git says `dir` is not inside a git repository.
- * Any other git failure (a timeout, a broken config, dubious ownership) throws NOT_A_REPO with git's message.
+ * Any other git failure (a broken config, dubious ownership) throws NOT_A_REPO with git's message; a timeout or a kill
+ * throws GitInterrupted.
  */
 function strictCommonRoot(dir: string): string | null {
   const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
@@ -25,10 +33,12 @@ function strictCommonRoot(dir: string): string | null {
   const stderr = (r.stderr ?? "").trim();
   if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
   const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (!common) {
-    throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status ?? r.signal}`)}`);
+  if (common) return realpathSync(dirname(common));
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  if (timedOut || r.signal !== null) {
+    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
   }
-  return realpathSync(dirname(common));
+  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
 }
 
 /** As strictCommonRoot, but null on any failure: the workspace scans skip a folder git can't place. */

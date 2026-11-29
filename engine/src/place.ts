@@ -6,7 +6,7 @@ import type { Exec } from "./exec";
 import { refreshStatus } from "./outcomes";
 import { listOpen, ownsTask, type TaskView } from "./tasks";
 import { EngineError } from "./types";
-import { findWorkspace, targetOf, type Target, type Workspace } from "./workspace";
+import { GitInterrupted, findWorkspace, targetOf, type Target, type Workspace } from "./workspace";
 
 /** Where a session sits: in a repository, at the workspace folder itself (HQ), or somewhere estack doesn't act. */
 export type Place =
@@ -20,8 +20,9 @@ export function placeOf(start: string): Place {
   try {
     t = targetOf(start);
   } catch (x) {
-    // A start folder git can't read leaves the session where it was before workspaces: outside any repository.
-    if (!(x instanceof EngineError)) throw x;
+    // A start folder git always fails in is outside any repository, as it was before workspaces. A git call that timed
+    // out or was killed is passed on, so the gate fails closed rather than taking it for "not a repository".
+    if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
     t = { kind: "outside" };
   }
   if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
