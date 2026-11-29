@@ -326,6 +326,14 @@ describe("Bash follows its named folder", () => {
     expect(bash(c, "git commit -m x")).toBeNull();
   });
 
+  test("from the workspace folder, a member whose estack can't be opened fails the command closed, named", () => {
+    const { ws, b } = workspace();
+    editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    const r = bash(ws, "ls");
+    expect(decision(r)).toBe("deny");
+    expect(reason(r)).toMatch(/^estack: b: .*dance/);
+  });
+
   test("a pattern two members ask for records one ask in each, with the same tool_use_id, and PostToolUse approves both", () => {
     const { ws, a, b, c } = workspace();
     const r = bash(ws, "npm run deploy", { tool_use_id: "tu-2" });

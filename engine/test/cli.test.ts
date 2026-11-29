@@ -560,4 +560,17 @@ describe("cli in a workspace", () => {
     expect(j.repos[0].tasks).toHaveLength(1);
     expect(j.repos[1].path).toBe(b);
   });
+
+  test("estack status in a workspace root names a member whose estack it can't open", () => {
+    const { ws, a, b } = workspace();
+    for (const d of [a, b]) run(d, ["init"]);
+    run(ws, ["workspace", "init"]);
+    const p = join(b, ".estack", "policy.yaml");
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    for (const args of [["status"], ["status", "--json"]]) {
+      const r = run(ws, args);
+      expect(r.status, args.join(" ")).toBe(1);
+      expect(r.err, args.join(" ")).toMatch(/^estack: b: .*dance/);
+    }
+  });
 });

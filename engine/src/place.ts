@@ -79,12 +79,12 @@ export type RepoStatus =
 export function workspaceStatus(ws: Workspace, deps: EngineDeps, session_id?: string): { workspace: string; repos: RepoStatus[] } {
   const repos = ws.members.map((m): RepoStatus => {
     if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
-    return withEngine(m.root, deps, (e) => {
+    return withMember(m, deps, (e) => {
       refreshStatus(e);   // merges are learned during status
       return {
-      repo: m.name, path: m.root, set_up: true as const,
-      tasks: listOpen(e).map((t) => (session_id === undefined ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) })),
-      claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e),
+        repo: m.name, path: m.root, set_up: true as const,
+        tasks: listOpen(e).map((t) => (session_id === undefined ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) })),
+        claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e),
       };
     });
   });

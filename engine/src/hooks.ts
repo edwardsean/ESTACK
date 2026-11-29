@@ -15,7 +15,7 @@ import {
   SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
   segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
 } from "./match";
-import { placeOf, startFolder, withRoot, type EngineDeps, type Place } from "./place";
+import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
@@ -372,16 +372,16 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
  */
 function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withRoot(m.root, deps, (e) => ({
-    root: m.root, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
+    member: m, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
   })));
   const v = strictest(verdicts.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
   if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
-  for (const { root, v: own } of verdicts) {
-    if (own.kind === "ask" && own.action === v.action) withRoot(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
+  for (const { member, v: own } of verdicts) {
+    if (own.kind === "ask" && own.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }

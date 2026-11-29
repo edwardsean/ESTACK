@@ -36859,7 +36859,7 @@ function withMember(m, deps, fn) {
 function workspaceStatus(ws, deps, session_id) {
   const repos = ws.members.map((m) => {
     if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
-    return withEngine(m.root, deps, (e) => {
+    return withMember(m, deps, (e) => {
       refreshStatus(e);
       return {
         repo: m.name,
@@ -37643,8 +37643,8 @@ function bashTarget(place, ev) {
 }
 function preBashMembers(ws, ev, deps) {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withRoot(m.root, deps, (e) => ({
-    root: m.root,
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
+    member: m,
     v: classifyCommand(command, e.policy),
     push: matchesAny(command, e.policy.patterns.git_push ?? [])
   })));
@@ -37653,8 +37653,8 @@ function preBashMembers(ws, ev, deps) {
   if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
-  for (const { root, v: own2 } of verdicts) {
-    if (own2.kind === "ask" && own2.action === v.action) withRoot(root, deps, (e) => recordAsk(e, ev, null, v.action, command));
+  for (const { member, v: own2 } of verdicts) {
+    if (own2.kind === "ask" && own2.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
@@ -48608,7 +48608,7 @@ function dispatch(cmd, rest, io) {
           }
           io.out(`${m.name}:
 `);
-          withEngine(m.root, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
+          withMember(m, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
         }
         return 0;
       }

@@ -22,7 +22,7 @@ import { refreshStatus } from "./outcomes";
 import { listOpen } from "./tasks";
 import { plannedTasks, startingTasks } from "./plan";
 import { EngineError } from "./types";
-import { placeOf, withEngine, workspaceStatus } from "./place";
+import { placeOf, withEngine, withMember, workspaceStatus } from "./place";
 import { findWorkspace, initWorkspace, resolveRepo, suggestedDenyRules } from "./workspace";
 
 export interface Io { cwd: string; env: NodeJS.ProcessEnv; out: (s: string) => void; err: (s: string) => void; stdin?: string; exec?: Exec }
@@ -295,7 +295,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
         for (const m of place.workspace.members) {
           if (!m.set_up) { io.out(`${m.name}: not set up\n`); continue; }
           io.out(`${m.name}:\n`);
-          withEngine(m.root, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
+          withMember(m, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
         }
         return 0;
       }

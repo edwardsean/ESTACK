@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { openEngine } from "../src/engine";
@@ -100,6 +100,14 @@ test("workspaceStatus covers set-up members with tasks and marks not-set-up ones
   if (!mine.set_up || !other.set_up) throw new Error("unreachable");
   expect((mine.tasks[0] as { mine: boolean }).mine).toBe(true);
   expect((other.tasks[0] as { mine: boolean }).mine).toBe(false);
+});
+
+test("workspaceStatus names a member whose estack it can't open", () => {
+  const { ws, b } = makeWorkspace();
+  initRepo(b);
+  const p = join(b, ".estack", "policy.yaml");
+  writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+  expect(() => workspaceStatus(findWorkspace(ws)!, {})).toThrow(/^b: .*dance/);
 });
 
 test("workspaceStatus learns merges first: a done feature whose PR is merged gives up its claims", () => {
