@@ -11,7 +11,7 @@ import {
 import { openEngine } from "./engine";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
-  classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, positionals, setupTarget, shellSegments, strictest,
+  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, positionals, setupTarget, shellSegments, strictest,
   type CommandVerdict, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withEngine, type EngineDeps, type Place } from "./place";
@@ -335,11 +335,13 @@ function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOut
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
 
-/** Bash follows the folder its command names. */
+/** Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). */
 function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const command = bashCommand(ev);
   const s = setupTarget(ev.cwd, command);
   if (s !== null && !setupAllowed(place, s, ev, deps)) return deny(ownersCall(s.folder));
+  const builtin = builtinDeny(command);
+  if (builtin) return deny(blocked(builtin));
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));

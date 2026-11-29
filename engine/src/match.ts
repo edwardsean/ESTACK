@@ -77,18 +77,29 @@ export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> 
 ];
 
 /**
- * Hard-coded denials (case-insensitive), then policy deny, then policy ask (case-sensitive).
- * Each is checked against the raw command and its normalised form; either matching counts.
+ * estack's own denials, which need no policy: the engine's state, owner commands and hooks (case-insensitive). Checked
+ * against the raw command and its normalised form; either matching counts.
  */
-export function classifyCommand(command: string, policy: Policy): CommandVerdict {
+export function builtinDeny(command: string): Extract<CommandVerdict, { kind: "deny" }> | null {
   const forms = [command, normaliseCommand(command)];
-  const any = (pattern: string, ignoreCase = false) => forms.some((c) => commandMatches(c, pattern, ignoreCase));
   for (const h of HARDCODED_DENY) {
-    if (any(h.pattern, true)) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+    if (forms.some((c) => commandMatches(c, h.pattern, true))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
+  return null;
+}
+
+/**
+ * The built-in denials, then policy deny, then policy ask (case-sensitive).
+ * Each is checked against the raw command and its normalised form; either matching counts.
+ */
+export function classifyCommand(command: string, policy: Policy): CommandVerdict {
+  const builtin = builtinDeny(command);
+  if (builtin) return builtin;
+  const forms = [command, normaliseCommand(command)];
+  const any = (pattern: string) => forms.some((c) => commandMatches(c, pattern));
   for (const action of policy.actions.deny) {
     for (const pattern of policy.patterns[action] ?? []) {
       if (any(pattern)) return { kind: "deny", action, pattern, hardcoded: false };

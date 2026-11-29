@@ -313,6 +313,26 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(ws, "sqlite3 a/.estack/state.db 'delete from tasks'"))).toBe("engine_state: blocked by estack (pattern *.estack/state.db*)");
   });
 
+  test("the built-in denies hold whatever folder a command names", () => {
+    const { ws, a, c } = workspace();
+    const loose = realpathSync(makeRepo());
+    const wipe = `sqlite3 ${a}/.estack/state.db 'delete from tasks'`;
+    const engineState = "engine_state: blocked by estack (pattern *.estack/state.db*)";
+    // From a set-up member's session: into another member without estack, and into a repository outside the workspace.
+    expect(reason(bash(a, `cd ${c} && ${wipe}`))).toBe(engineState);
+    expect(reason(bash(a, `cd ${loose} && estack override git_push --reason x`))).toBe("owner_only: blocked by estack (pattern estack override*)");
+    // From the HQ workspace folder: into a member without estack, and in a workspace with no set-up member at all.
+    expect(reason(bash(ws, `cd ${c} && ${wipe}`))).toBe(engineState);
+    const bare = tempDir("estack-ws-");
+    member(bare, "c", false);
+    initWorkspace(bare);
+    expect(reason(bash(bare, "estack allow --repo c --task 1 --path x --reason y"))).toBe("owner_only: blocked by estack (pattern estack allow*)");
+    // In the session's own repository without estack, inside a workspace.
+    expect(reason(bash(c, wipe))).toBe(engineState);
+    expect(reason(bash(c, "git commit -n -m x"))).toBe("disable_hooks: blocked by estack (pattern git commit -n)");
+    expect(bash(c, "git commit -m x")).toBeNull();
+  });
+
   test("a pattern two members ask for records one ask in each, with the same tool_use_id, and PostToolUse approves both", () => {
     const { ws, a, b, c } = workspace();
     const r = bash(ws, "npm run deploy", { tool_use_id: "tu-2" });

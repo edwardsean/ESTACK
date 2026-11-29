@@ -34692,15 +34692,21 @@ var HARDCODED_DENY = [
   { action: "disable_hooks", pattern: "git config*hooks*" },
   { action: "disable_hooks", pattern: "*CLAUDECODE*" }
 ];
-function classifyCommand(command, policy) {
+function builtinDeny(command) {
   const forms = [command, normaliseCommand(command)];
-  const any2 = (pattern, ignoreCase = false) => forms.some((c) => commandMatches(c, pattern, ignoreCase));
   for (const h of HARDCODED_DENY) {
-    if (any2(h.pattern, true)) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+    if (forms.some((c) => commandMatches(c, h.pattern, true))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
+  return null;
+}
+function classifyCommand(command, policy) {
+  const builtin = builtinDeny(command);
+  if (builtin) return builtin;
+  const forms = [command, normaliseCommand(command)];
+  const any2 = (pattern) => forms.some((c) => commandMatches(c, pattern));
   for (const action of policy.actions.deny) {
     for (const pattern of policy.patterns[action] ?? []) {
       if (any2(pattern)) return { kind: "deny", action, pattern, hardcoded: false };
@@ -37163,6 +37169,8 @@ function routeBash(place, ev, deps) {
   const command = bashCommand(ev);
   const s = setupTarget(ev.cwd, command);
   if (s !== null && !setupAllowed(place, s, ev, deps)) return deny(ownersCall(s.folder));
+  const builtin = builtinDeny(command);
+  if (builtin) return deny(blocked(builtin));
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));
