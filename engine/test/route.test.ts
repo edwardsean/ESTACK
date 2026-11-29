@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
 import { saveWorkspaceHandover } from "../src/handover";
@@ -427,6 +428,58 @@ describe("Bash follows its named folder", () => {
     // Without the marker, too.
     const unmarked = workspace(false);
     expect(reason(bash(unmarked.a, `cd ${unmarked.c} && estack init`))).toBe(ownersCall(unmarked.c));
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("the setup guard and the not-set-up deny follow ~, $HOME, $PWD, pushd, escapes, env -C and every segment, and deny what they can't follow", () => {
+    const { ws, a, c } = workspace();
+    // ~ and $HOME are the real home folder, so a path from there reaches the temp workspace.
+    const viaHome = (dir: string) => relative(homedir(), dir);
+    const denied: [string, string, string][] = [
+      [a, `cd ~/${viaHome(c)} && estack init`, ownersCall(c)],
+      [a, `cd $HOME/${viaHome(c)} && estack init`, ownersCall(c)],
+      [a, `cd \${HOME}/${viaHome(c)} && estack init`, ownersCall(c)],
+      [a, "pushd ../c && estack init", ownersCall(c)],
+      [a, "env -C ../c estack init", ownersCall(c)],
+      [a, "echo don\\'t && cd ../c && estack init", ownersCall(c)],
+      [a, "estack init; cd ../c && estack init", ownersCall(c)],
+      [a, "builtin cd ../c && estack init", ownersCall(c)],
+      [a, "cd -P ../c && estack init", ownersCall(c)],
+      [a, "cd ../c && estack init 'never closed", ownersCall(c)],
+      [a, "echo 'never closed && cd ../c && estack init", ownersCall(c)],
+      // What the parser can't follow is denied, naming the command's folder.
+      [a, "bash -c 'cd ../c && estack init'", ownersCall(a)],
+      [a, `sh -c "estack init"`, ownersCall(a)],
+      [a, `echo "cd ../c && estack init" | sh`, ownersCall(a)],
+      [a, `eval "cd ../c && estack init"`, ownersCall(a)],
+      [a, `echo "$(cd ../c && estack init)"`, ownersCall(a)],
+      [a, "env -C . estack init", ownersCall(a)],
+      [a, "cd $SOMEWHERE && estack init", ownersCall(join(a, "$SOMEWHERE"))],
+      // From HQ, a commit into the member without estack, however its folder is named.
+      [ws, `cd ~/${viaHome(c)} && git commit -m x`, notSetUpReason(c)],
+      [ws, `cd "$PWD/c" && git commit -m x`, notSetUpReason(c)],
+      [ws, "pushd c && git commit -m x", notSetUpReason(c)],
+      [ws, "echo don\\'t && cd c && git commit -m x", notSetUpReason(c)],
+      [ws, "env -C c git commit -m x", notSetUpReason(c)],
+      // A mention the parser can't place is the owner's call unless everything runs where the session may set up.
+      [ws, `grep -r "estack init" docs/`, ownersCall(ws)],
+      [a, `cd ../c && grep -r "estack init" .`, ownersCall(c)],
+    ];
+    // Soft, so a failure lists every row that fails.
+    for (const [start, command, why] of denied) expect.soft(reason(bash(start, command)), command).toBe(why);
+    for (const command of [
+      "estack init --code-map off", `grep -r "estack init" docs/`, "pushd ../c && popd && estack init", `cd ~/${viaHome(a)} && estack init`,
+      `cd "$PWD" && estack init`, `git commit -m "docs: when to run estack init"`, "(cd ../c && ls); estack init",
+    ]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    expect(bash(ws, `grep -r "estack workspace init" docs/`)).toBeNull();
+    // gh pr create's --head still names the branch, past a quoted title with a parenthesis.
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    const r = bash(a, `gh pr create --title "feat(api): x" --head ${f.branch}`);
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toContain(`for task #${f.id}`);
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
 

@@ -1,5 +1,8 @@
+import { homedir } from "node:os";
 import { describe, expect, test } from "vitest";
-import { classifyCommand, commandFolder, isExempt, isProtected, pathMatches, setupTarget, strictest, type CommandVerdict } from "../src/match";
+import {
+  classifyCommand, commandFolder, isExempt, isProtected, parseCommand, pathMatches, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
+} from "../src/match";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy";
 
 const policy = parsePolicy(DEFAULT_POLICY_YAML);
@@ -198,6 +201,74 @@ describe("a command's folder", () => {
     for (const command of ["estack status", "node /p/estack.mjs map update", "git init", "npm init -y", `grep -rn "estack init" docs`, "estack workspace", "myestack init", `git commit -m "(cd a && estack init)"`]) {
       expect(setupTarget("/w", command), command).toBeNull();
     }
+  });
+
+  test("commandFolder expands ~, $HOME and $PWD, follows pushd, popd, env -C and cd's options, and honours backslash escapes", () => {
+    const home = homedir();
+    const cases: [string, string][] = [
+      ["cd ~ && ls", home],
+      ["cd ~/x && ls", `${home}/x`],
+      ["cd $HOME/x && ls", `${home}/x`],
+      ["cd ${HOME}/x && ls", `${home}/x`],
+      [`cd "$HOME/a b" && ls`, `${home}/a b`],
+      ["cd '$HOME/x' && ls", "/w/$HOME/x"],          // single quotes keep it literal
+      ["cd a && cd $PWD/b && ls", "/w/a/b"],
+      [`cd "\${PWD}/b" && ls`, "/w/b"],
+      ["cd $HOMEX && ls", "/w/$HOMEX"],
+      ["cd && ls", home],
+      ["git -C ~/x push", `${home}/x`],
+      ["pushd a && ls", "/w/a"],
+      ["pushd a && pushd b && popd && ls", "/w/a"],
+      ["pushd a && cd b && popd && ls", "/w"],
+      ["popd; ls", "/w"],
+      ["env -C a git push", "/w/a"],
+      ["env FOO=1 --chdir=a git push", "/w/a"],
+      ["env FOO=1 git push", "/w"],
+      ["cd -P a && ls", "/w/a"],
+      ["builtin cd a && ls", "/w/a"],
+      ["X=1 cd a && ls", "/w/a"],
+      ["cd my\\ dir && ls", "/w/my dir"],
+      ["echo don\\'t && cd a && ls", "/w"],
+      ["cd a\\;b && ls", "/w/a;b"],
+      [`cd "a \\" b; cd c"`, `/w/a " b; cd c`],
+    ];
+    for (const [command, folder] of cases) expect(commandFolder("/w", command), command).toBe(folder);
+  });
+
+  test("parseCommand names what it can't follow", () => {
+    const opaque = (command: string) => parseCommand("/w", command).opaque;
+    for (const command of ["ls", "cd a && git -C b push", "cd ~/x", `grep "estack init" docs`, "echo don\\'t", "(cd a && ls)", "pushd a && popd"]) {
+      expect(opaque(command), command).toBeNull();
+    }
+    const cases: [string, string][] = [
+      ["bash -c 'cd a && ls'", "bash"],
+      [`echo x | /bin/sh`, "/bin/sh"],
+      [`eval "cd a"`, "eval"],
+      ["env -C a ls", "env -C"],
+      [`echo "$(pwd)"`, "a command substitution"],
+      ["echo `pwd`", "a command substitution"],
+      ["diff <(ls a) <(ls b)", "a command substitution"],
+      ["cd $X && ls", "cd $X"],
+      ["cd ~bob/x", "cd ~bob/x"],
+      ["git -C $X push", "git -C $X"],
+      ["pushd +1", "pushd +1"],
+      ["popd -n", "popd -n"],
+      ["echo 'oops", "an unterminated quote"],
+    ];
+    for (const [command, why] of cases) expect(opaque(command), command).toBe(why);
+    // Words as the shell reads them.
+    expect(shellSegments("/w", `git commit -m "a \\"b\\" c" -c k='x y' don\\'t`)[0].words).toEqual(["git", "commit", "-m", 'a "b" c', "-c", "k=x y", "don't"]);
+  });
+
+  test("setupTargets finds every setup command in a line, not only the first", () => {
+    expect(setupTargets(shellSegments("/w", "estack init; cd a && estack init && estack workspace init ../b"))).toEqual([
+      { kind: "init", folder: "/w" }, { kind: "init", folder: "/w/a" }, { kind: "workspace_init", folder: "/w/b" },
+    ]);
+    expect(setupTarget("/w", "pushd a && estack init")).toEqual({ kind: "init", folder: "/w/a" });
+    expect(setupTarget("/w", "env -C a estack init")).toEqual({ kind: "init", folder: "/w/a" });
+    expect(setupTarget("/w", "echo don\\'t && cd a && estack init")).toEqual({ kind: "init", folder: "/w/a" });
+    // An unterminated quote: cut everywhere, as the plain split did.
+    expect(setupTarget("/w", "echo 'oops; cd a && estack init")).toEqual({ kind: "init", folder: "/w/a" });
   });
 
   test("strictest: deny, then ask, then none; the first of a kind wins", () => {

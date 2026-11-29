@@ -12,8 +12,8 @@ import { openEngine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
-  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, positionals, setupTarget, shellSegments, strictest,
-  type CommandVerdict, type SetupTarget,
+  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
+  segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withEngine, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
@@ -299,6 +299,54 @@ function setupAllowed(place: ActivePlace, s: SetupTarget, ev: HookEvent, deps: H
   return t.kind === "repo" && t.root === place.root;
 }
 
+/** Whether a folder is in the session's own repository. */
+function inOwnRepo(place: ActivePlace, dir: string): boolean {
+  if (place.kind !== "repo") return false;
+  const t = targetOf(dir);
+  return t.kind === "repo" && t.root === place.root;
+}
+
+/**
+ * The folder to name when a Bash command's setup is the owner's call, or null when it may run (section 16). Each
+ * `estack init` and `estack workspace init` the parser finds must be one the session may run (setupAllowed). A command
+ * whose text mentions either anywhere, even in quotes or in a string a shell runs, is scanned too, failing closed: the
+ * parser must have met nothing it can't follow (else the named folder, or the command's), and a mention it didn't find
+ * as a setup command of its own is allowed only when every part of the command runs, git included, in the session's
+ * own repository (init) or its start folder (workspace init).
+ */
+function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segments, opaque }: ParsedCommand): string | null {
+  const command = bashCommand(ev);
+  const targets = setupTargets(segments);
+  const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
+  if (refused) return refused.folder;
+  const mentions = [...command.matchAll(SETUP_MENTION)];
+  if (mentions.length === 0) return null;
+  const folder = segmentsFolder(segments, ev.cwd);
+  if (opaque !== null) return targets[0]?.folder ?? folder;
+  const unplaced = (ws: boolean) =>
+    mentions.filter((m) => (m[2] !== undefined) === ws).length > targets.filter((t) => (t.kind === "workspace_init") === ws).length;
+  const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return folder;
+  const start = resolveReal(ev.cwd, startFolder(ev, deps));
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return folder;
+  return null;
+}
+
+/**
+ * The first member of the session's workspace without estack, other than the session's own repository, that a part of
+ * the command commits, pushes or opens a PR in, wherever that part sits in the command; null when there is none.
+ */
+function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | null {
+  if (!place.workspace) return null;
+  for (const s of segments) {
+    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    const t = targetOf(s.git);
+    if (t.kind !== "repo" || t.set_up || (place.kind === "repo" && place.root === t.root)) continue;
+    if (memberOf(place.workspace, t.root)) return t.root;
+  }
+  return null;
+}
+
 /** Where a Bash command is checked: a set-up repository, another member without estack, or every set-up member. */
 type BashTarget = { kind: "repo"; root: string } | { kind: "no_estack"; root: string } | { kind: "members"; workspace: Workspace } | null;
 
@@ -343,10 +391,13 @@ function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOut
 /** Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). */
 function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const command = bashCommand(ev);
-  const s = setupTarget(ev.cwd, command);
-  if (s !== null && !setupAllowed(place, s, ev, deps)) return deny(ownersCall(s.folder));
+  const parsed = parseCommand(ev.cwd, command);
+  const owners = setupDenial(place, ev, deps, parsed);
+  if (owners !== null) return deny(ownersCall(owners));
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
+  const bare = bareMemberChanged(place, parsed.segments);
+  if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));

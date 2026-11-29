@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Policy } from "./policy";
 
@@ -119,23 +120,38 @@ export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
 }
 
 /**
- * One part of a command between unquoted `;`, `&`, `|`, newlines or parentheses. `words` are its words, with whole-word
- * quotes removed. `dir` is the folder it runs in: a `cd` moves it for the later parts, until the subshell it is in closes, and
- * `cd -` returns to the folder before the last cd (the starting folder when there was none). `git` is the folder its git
- * runs in, after git's `-C` options. A `cd` part is kept, flagged, with `dir` the folder it moved to.
+ * One part of a command between unquoted `;`, `&`, `|`, newlines or parentheses. `words` are its words as the shell reads
+ * them (wordsOf). `dir` is the folder it runs in: a `cd` or `pushd` moves it for the later parts, until the subshell it is
+ * in closes; `cd -` returns to the folder before the last move, `popd` to the folder its pushd left, and `env -C <dir>`
+ * runs its command in <dir>. `git` is the folder its git runs in, after git's `-C` options. A `cd`, `pushd` or `popd`
+ * part is kept, flagged `cd`, with `dir` the folder it moved to.
  */
 export interface Segment { words: string[]; dir: string; git: string; cd: boolean }
+
+/**
+ * A command as the parser read it. `opaque` names the first thing in it the parser can't follow, or is null: a shell or
+ * `eval` (they run a string), `env -C`, a command or process substitution, a folder that still holds `$`, a backtick or
+ * `~` after expansion, a `pushd`/`popd` form it doesn't track, or an unterminated quote.
+ */
+export interface ParsedCommand { segments: Segment[]; opaque: string | null }
 
 /** git options that take the next word as their value. */
 const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 
-/** A command cut at its unquoted `;`, `&`, `|` and newlines, with each unquoted parenthesis a part of its own. */
-function cut(command: string): string[] {
+/**
+ * A command cut at its unquoted `;`, `&`, `|` and newlines, with each unquoted parenthesis a part of its own. A backslash
+ * outside single quotes keeps the next character from ending a part or a quote. With a quote left open, `open` is set and
+ * the command is cut at every one of those characters, quoted or not, as the plain split before quotes were followed.
+ */
+function cut(command: string): { parts: string[]; open: boolean } {
   const parts: string[] = [];
   let part = "";
   let quote: string | null = null;
-  for (const ch of command) {
-    if (quote !== null) {
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+      part += ch + command[++i];
+    } else if (quote !== null) {
       part += ch;
       if (ch === quote) quote = null;
     } else if (ch === '"' || ch === "'") {
@@ -150,36 +166,167 @@ function cut(command: string): string[] {
     } else part += ch;
   }
   parts.push(part);
-  return parts;
+  if (quote === null) return { parts, open: false };
+  return { parts: command.split(/([()])|[;&|\n]/).filter((p): p is string => p !== undefined), open: true };
+}
+
+/** `$HOME`, `${HOME}`, `$PWD` or `${PWD}` at `s[i]`, as its value and length; any other `$` is kept as it is. */
+function expand(s: string, i: number, here: string): [string, number] {
+  const m = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![A-Za-z0-9_]))/.exec(s.slice(i));
+  if (!m) return ["$", 1];
+  return [(m[1] ?? m[2]) === "HOME" ? homedir() : here, m[0].length];
+}
+
+/**
+ * A part's words as the shell reads them: quotes removed and backslash escapes applied, with `~` (alone or before `/`) at
+ * the start of a word, `$HOME`, `${HOME}`, `$PWD` and `${PWD}` expanded outside single quotes. `here` is $PWD. A quote
+ * left open runs to the end of the part.
+ */
+function wordsOf(part: string, here: string): string[] {
+  const out: string[] = [];
+  let w: string | null = null;
+  let i = 0;
+  while (i < part.length) {
+    const ch = part[i];
+    if (ch === "\\" && part[i + 1] === "\n") { i += 2; continue; }   // a line continuation joins, and starts no word
+    if (/\s/.test(ch)) {
+      if (w !== null) out.push(w);
+      w = null;
+      i++;
+      continue;
+    }
+    const first = w === null;
+    w ??= "";
+    if (ch === "\\") {
+      w += i + 1 < part.length ? part[i + 1] : ch;
+      i += 2;
+    } else if (ch === "'") {
+      const end = part.indexOf("'", i + 1);
+      w += part.slice(i + 1, end < 0 ? part.length : end);
+      i = end < 0 ? part.length : end + 1;
+    } else if (ch === '"') {
+      for (i++; i < part.length && part[i] !== '"';) {
+        if (part[i] === "\\" && i + 1 < part.length && '$`"\\\n'.includes(part[i + 1])) {
+          if (part[i + 1] !== "\n") w += part[i + 1];
+          i += 2;
+        } else if (part[i] === "$") {
+          const [v, n] = expand(part, i, here);
+          w += v;
+          i += n;
+        } else w += part[i++];
+      }
+      i++;
+    } else if (ch === "$") {
+      const [v, n] = expand(part, i, here);
+      w += v;
+      i += n;
+    } else if (ch === "~" && first && (i + 1 === part.length || part[i + 1] === "/" || /\s/.test(part[i + 1]))) {
+      w += homedir();
+      i++;
+    } else {
+      w += ch;
+      i++;
+    }
+  }
+  if (w !== null) out.push(w);
+  return out;
+}
+
+const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** Where a part's program is: past leading variable assignments, `builtin` and `command`. */
+function programAt(words: string[]): number {
+  let i = 0;
+  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  return i;
+}
+
+/** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */
+function envDir(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-C" || a === "--chdir") return args[i + 1];
+    const joined = /^(?:-C|--chdir=)(.+)$/.exec(a)?.[1];
+    if (joined !== undefined) return joined;
+    if (["-u", "--unset", "-S", "--split-string"].includes(a)) i++;
+    else if (!a.startsWith("-") && !ASSIGNMENT.test(a)) return undefined;   // the program env runs
+  }
+  return undefined;
+}
+
+/** Read a command into its parts, each with the folder it runs in, and say what in it the parser can't follow. */
+export function parseCommand(cwd: string, command: string): ParsedCommand {
+  const segments: Segment[] = [];
+  let opaque: string | null = null;
+  const note = (why: string) => { opaque ??= why; };
+  const { parts, open } = cut(command);
+  if (open) note("an unterminated quote");
+  if (/\$\(|`|[<>]\(/.test(command)) note("a command substitution");
+  let here = cwd;
+  let previous = cwd;
+  let pushed: string[] = [];   // the folders each pushd left, for popd
+  const outer: [string, string, string[]][] = [];   // where each open subshell started, to return there when it closes
+  /** A folder named relative to `from`; one still holding `$`, a backtick or `~` can't be followed. */
+  const folder = (from: string, dir: string, what: string): string => {
+    if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
+    return resolve(from, dir);
+  };
+  for (const part of parts) {
+    if (part === "(") { outer.push([here, previous, pushed]); pushed = [...pushed]; continue; }
+    if (part === ")") { [here, previous, pushed] = outer.pop() ?? [here, previous, pushed]; continue; }
+    const words = wordsOf(part, here);
+    if (words.length === 0) continue;
+    const at = programAt(words);
+    const program = words[at];
+    if (program === "cd" || program === "pushd" || program === "popd") {
+      const args = words.slice(at + 1);
+      let next = here;
+      if (program === "popd") {
+        if (args.length > 0) note(`popd ${args.join(" ")}`);
+        else next = pushed.pop() ?? here;   // with nothing pushed, popd fails and stays
+      } else {
+        let k = 0;
+        if (program === "cd") while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
+        if (args[k] === "--") k++;
+        const target = args[k];
+        if (target === undefined) {
+          if (program === "cd") next = homedir();
+          else note("pushd with no folder");
+        } else if (program === "cd" && target === "-") next = previous;
+        else if (program === "pushd" && /^[-+]/.test(target)) note(`pushd ${target}`);
+        else {
+          next = folder(here, target, program);
+          if (program === "pushd") pushed.push(here);
+        }
+      }
+      previous = here;
+      here = next;
+      segments.push({ words, dir: here, git: here, cd: true });
+      continue;
+    }
+    const runs = words.find((w) => SHELL.test(w) || w === "eval");
+    if (runs !== undefined) note(runs);
+    let dir = here;
+    const named = program === "env" ? envDir(words.slice(at + 1)) : undefined;
+    if (named !== undefined) {
+      note("env -C");
+      dir = folder(here, named, "env -C");
+    }
+    let git = dir;
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
+      if (words[i] === "-C" && words[i + 1] !== undefined) git = folder(git, words[i + 1], "git -C");
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    segments.push({ words, dir, git, cd: false });
+  }
+  return { segments, opaque };
 }
 
 /** Split a command into its parts, each with the folder it runs in. */
 export function shellSegments(cwd: string, command: string): Segment[] {
-  const out: Segment[] = [];
-  let here = cwd;
-  let previous = cwd;
-  const outer: [string, string][] = [];   // where each open subshell started, to return there when it closes
-  for (const part of cut(command)) {
-    if (part === "(") { outer.push([here, previous]); continue; }
-    if (part === ")") { [here, previous] = outer.pop() ?? [here, previous]; continue; }
-    const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
-    if (words.length === 0) continue;
-    if (words[0] === "cd" && words[1] !== undefined) {
-      const next = words[1] === "-" ? previous : resolve(here, words[1]);
-      previous = here;
-      here = next;
-      out.push({ words, dir: here, git: here, cd: true });
-      continue;
-    }
-    let git = here;
-    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
-    for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
-      if (words[i] === "-C" && words[i + 1] !== undefined) git = resolve(git, words[i + 1]);
-      if (GIT_VALUE_OPTS.has(words[i])) i++;
-    }
-    out.push({ words, dir: here, git, cd: false });
-  }
-  return out;
+  return parseCommand(cwd, command).segments;
 }
 
 /** The words that aren't options or redirections. A bare redirection operator takes the next word with it. */
@@ -195,35 +342,46 @@ export function positionals(words: string[]): string[] {
   return out;
 }
 
+/** commandFolder of a command already read into segments. */
+export const segmentsFolder = (segments: Segment[], cwd: string): string => (segments.find((s) => !s.cd) ?? segments.at(-1))?.git ?? cwd;
+
 /**
  * The folder a command acts in (section 16): that of its first part that isn't a `cd`, after the cd's before it, with
  * that part's `git -C` winning. A command of cd's alone acts in the folder they end in.
  */
 export function commandFolder(cwd: string, command: string): string {
-  const parts = shellSegments(cwd, command);
-  return (parts.find((s) => !s.cd) ?? parts.at(-1))?.git ?? cwd;
+  return segmentsFolder(shellSegments(cwd, command), cwd);
 }
 
 const ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
 
+/** `estack init` or `estack workspace init` anywhere in a command's text, even inside quotes; group 2 is set for the workspace one. */
+export const SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
+
 export type SetupTarget = { kind: "init" | "workspace_init"; folder: string };
 
 /**
- * An `estack init` or `estack workspace init [folder]` in the command (the program named `estack` or a path ending in
- * `estack.mjs`), with the folder it sets up: the folder its part runs in, or for a workspace the folder it names,
- * resolved against that.
+ * Every `estack init` and `estack workspace init [folder]` among the segments (the program named `estack` or a path ending
+ * in `estack.mjs`), in order, each with the folder it sets up: the folder its part runs in, or for a workspace the folder
+ * it names, resolved against that.
  */
-export function setupTarget(cwd: string, command: string): SetupTarget | null {
-  for (const { words, dir, cd } of shellSegments(cwd, command)) {
+export function setupTargets(segments: Segment[]): SetupTarget[] {
+  const out: SetupTarget[] = [];
+  for (const { words, dir, cd } of segments) {
     const i = words.findIndex((w) => ESTACK_BIN.test(w));
     if (cd || i < 0) continue;
-    if (words[i + 1] === "init") return { kind: "init", folder: dir };
-    if (words[i + 1] === "workspace" && words[i + 2] === "init") {
+    if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
+    else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
       const named = positionals(words.slice(i + 3))[0];
-      return { kind: "workspace_init", folder: named === undefined ? dir : resolve(dir, named) };
+      out.push({ kind: "workspace_init", folder: named === undefined ? dir : resolve(dir, named) });
     }
   }
-  return null;
+  return out;
+}
+
+/** The first of setupTargets in a command, or null. */
+export function setupTarget(cwd: string, command: string): SetupTarget | null {
+  return setupTargets(shellSegments(cwd, command))[0] ?? null;
 }
 
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */

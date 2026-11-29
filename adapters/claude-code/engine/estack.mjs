@@ -34638,6 +34638,7 @@ import { existsSync as existsSync7 } from "node:fs";
 import { basename as basename2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 
 // engine/src/match.ts
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
@@ -34727,8 +34728,11 @@ function cut(command) {
   const parts = [];
   let part = "";
   let quote = null;
-  for (const ch of command) {
-    if (quote !== null) {
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+      part += ch + command[++i];
+    } else if (quote !== null) {
       part += ch;
       if (ch === quote) quote = null;
     } else if (ch === '"' || ch === "'") {
@@ -34743,40 +34747,161 @@ function cut(command) {
     } else part += ch;
   }
   parts.push(part);
-  return parts;
+  if (quote === null) return { parts, open: false };
+  return { parts: command.split(/([()])|[;&|\n]/).filter((p) => p !== void 0), open: true };
 }
-function shellSegments(cwd, command) {
+function expand(s, i, here) {
+  const m = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![A-Za-z0-9_]))/.exec(s.slice(i));
+  if (!m) return ["$", 1];
+  return [(m[1] ?? m[2]) === "HOME" ? homedir() : here, m[0].length];
+}
+function wordsOf(part, here) {
   const out = [];
+  let w = null;
+  let i = 0;
+  while (i < part.length) {
+    const ch = part[i];
+    if (ch === "\\" && part[i + 1] === "\n") {
+      i += 2;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (w !== null) out.push(w);
+      w = null;
+      i++;
+      continue;
+    }
+    const first = w === null;
+    w ??= "";
+    if (ch === "\\") {
+      w += i + 1 < part.length ? part[i + 1] : ch;
+      i += 2;
+    } else if (ch === "'") {
+      const end = part.indexOf("'", i + 1);
+      w += part.slice(i + 1, end < 0 ? part.length : end);
+      i = end < 0 ? part.length : end + 1;
+    } else if (ch === '"') {
+      for (i++; i < part.length && part[i] !== '"'; ) {
+        if (part[i] === "\\" && i + 1 < part.length && '$`"\\\n'.includes(part[i + 1])) {
+          if (part[i + 1] !== "\n") w += part[i + 1];
+          i += 2;
+        } else if (part[i] === "$") {
+          const [v, n] = expand(part, i, here);
+          w += v;
+          i += n;
+        } else w += part[i++];
+      }
+      i++;
+    } else if (ch === "$") {
+      const [v, n] = expand(part, i, here);
+      w += v;
+      i += n;
+    } else if (ch === "~" && first && (i + 1 === part.length || part[i + 1] === "/" || /\s/.test(part[i + 1]))) {
+      w += homedir();
+      i++;
+    } else {
+      w += ch;
+      i++;
+    }
+  }
+  if (w !== null) out.push(w);
+  return out;
+}
+var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function programAt(words) {
+  let i = 0;
+  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  return i;
+}
+function envDir(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-C" || a === "--chdir") return args[i + 1];
+    const joined = /^(?:-C|--chdir=)(.+)$/.exec(a)?.[1];
+    if (joined !== void 0) return joined;
+    if (["-u", "--unset", "-S", "--split-string"].includes(a)) i++;
+    else if (!a.startsWith("-") && !ASSIGNMENT.test(a)) return void 0;
+  }
+  return void 0;
+}
+function parseCommand(cwd, command) {
+  const segments = [];
+  let opaque = null;
+  const note = (why) => {
+    opaque ??= why;
+  };
+  const { parts, open: open2 } = cut(command);
+  if (open2) note("an unterminated quote");
+  if (/\$\(|`|[<>]\(/.test(command)) note("a command substitution");
   let here = cwd;
   let previous = cwd;
+  let pushed = [];
   const outer = [];
-  for (const part of cut(command)) {
+  const folder = (from, dir, what) => {
+    if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
+    return resolve(from, dir);
+  };
+  for (const part of parts) {
     if (part === "(") {
-      outer.push([here, previous]);
+      outer.push([here, previous, pushed]);
+      pushed = [...pushed];
       continue;
     }
     if (part === ")") {
-      [here, previous] = outer.pop() ?? [here, previous];
+      [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
       continue;
     }
-    const words = (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+    const words = wordsOf(part, here);
     if (words.length === 0) continue;
-    if (words[0] === "cd" && words[1] !== void 0) {
-      const next = words[1] === "-" ? previous : resolve(here, words[1]);
+    const at = programAt(words);
+    const program = words[at];
+    if (program === "cd" || program === "pushd" || program === "popd") {
+      const args = words.slice(at + 1);
+      let next = here;
+      if (program === "popd") {
+        if (args.length > 0) note(`popd ${args.join(" ")}`);
+        else next = pushed.pop() ?? here;
+      } else {
+        let k = 0;
+        if (program === "cd") while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
+        if (args[k] === "--") k++;
+        const target = args[k];
+        if (target === void 0) {
+          if (program === "cd") next = homedir();
+          else note("pushd with no folder");
+        } else if (program === "cd" && target === "-") next = previous;
+        else if (program === "pushd" && /^[-+]/.test(target)) note(`pushd ${target}`);
+        else {
+          next = folder(here, target, program);
+          if (program === "pushd") pushed.push(here);
+        }
+      }
       previous = here;
       here = next;
-      out.push({ words, dir: here, git: here, cd: true });
+      segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    let git2 = here;
+    const runs = words.find((w) => SHELL.test(w) || w === "eval");
+    if (runs !== void 0) note(runs);
+    let dir = here;
+    const named = program === "env" ? envDir(words.slice(at + 1)) : void 0;
+    if (named !== void 0) {
+      note("env -C");
+      dir = folder(here, named, "env -C");
+    }
+    let git2 = dir;
     const g = words.findIndex((w) => /(^|\/)git$/.test(w));
     for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
-      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = resolve(git2, words[i + 1]);
+      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    out.push({ words, dir: here, git: git2, cd: false });
+    segments.push({ words, dir, git: git2, cd: false });
   }
-  return out;
+  return { segments, opaque };
+}
+function shellSegments(cwd, command) {
+  return parseCommand(cwd, command).segments;
 }
 function positionals(words) {
   const out = [];
@@ -34795,22 +34920,24 @@ function positionals(words) {
   }
   return out;
 }
+var segmentsFolder = (segments, cwd) => (segments.find((s) => !s.cd) ?? segments.at(-1))?.git ?? cwd;
 function commandFolder(cwd, command) {
-  const parts = shellSegments(cwd, command);
-  return (parts.find((s) => !s.cd) ?? parts.at(-1))?.git ?? cwd;
+  return segmentsFolder(shellSegments(cwd, command), cwd);
 }
 var ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
-function setupTarget(cwd, command) {
-  for (const { words, dir, cd } of shellSegments(cwd, command)) {
+var SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
+function setupTargets(segments) {
+  const out = [];
+  for (const { words, dir, cd } of segments) {
     const i = words.findIndex((w) => ESTACK_BIN.test(w));
     if (cd || i < 0) continue;
-    if (words[i + 1] === "init") return { kind: "init", folder: dir };
-    if (words[i + 1] === "workspace" && words[i + 2] === "init") {
+    if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
+    else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
       const named = positionals(words.slice(i + 3))[0];
-      return { kind: "workspace_init", folder: named === void 0 ? dir : resolve(dir, named) };
+      out.push({ kind: "workspace_init", folder: named === void 0 ? dir : resolve(dir, named) });
     }
   }
-  return null;
+  return out;
 }
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
@@ -37460,6 +37587,37 @@ function setupAllowed(place, s, ev, deps) {
   const t = targetOf(s.folder);
   return t.kind === "repo" && t.root === place.root;
 }
+function inOwnRepo(place, dir) {
+  if (place.kind !== "repo") return false;
+  const t = targetOf(dir);
+  return t.kind === "repo" && t.root === place.root;
+}
+function setupDenial(place, ev, deps, { segments, opaque }) {
+  const command = bashCommand(ev);
+  const targets = setupTargets(segments);
+  const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
+  if (refused) return refused.folder;
+  const mentions = [...command.matchAll(SETUP_MENTION)];
+  if (mentions.length === 0) return null;
+  const folder = segmentsFolder(segments, ev.cwd);
+  if (opaque !== null) return targets[0]?.folder ?? folder;
+  const unplaced = (ws) => mentions.filter((m) => m[2] !== void 0 === ws).length > targets.filter((t) => t.kind === "workspace_init" === ws).length;
+  const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return folder;
+  const start = resolveReal(ev.cwd, startFolder(ev, deps));
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return folder;
+  return null;
+}
+function bareMemberChanged(place, segments) {
+  if (!place.workspace) return null;
+  for (const s of segments) {
+    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    const t = targetOf(s.git);
+    if (t.kind !== "repo" || t.set_up || place.kind === "repo" && place.root === t.root) continue;
+    if (memberOf(place.workspace, t.root)) return t.root;
+  }
+  return null;
+}
 function bashTarget(place, ev) {
   const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
   if (t.kind === "repo") {
@@ -37489,10 +37647,13 @@ function preBashMembers(ws, ev, deps) {
 }
 function routeBash(place, ev, deps) {
   const command = bashCommand(ev);
-  const s = setupTarget(ev.cwd, command);
-  if (s !== null && !setupAllowed(place, s, ev, deps)) return deny(ownersCall(s.folder));
+  const parsed = parseCommand(ev.cwd, command);
+  const owners = setupDenial(place, ev, deps, parsed);
+  if (owners !== null) return deny(ownersCall(owners));
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
+  const bare = bareMemberChanged(place, parsed.segments);
+  if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") return withEngine(to.root, deps, (e) => preBash(e, ev));
