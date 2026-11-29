@@ -9,7 +9,8 @@ import { runHook } from "../src/hooks";
 import { createServer } from "../src/mcp";
 import { openEngine } from "../src/engine";
 import { initRepo, parsePolicy } from "../src/policy";
-import { keyHolders } from "../src/tasks";
+import { cancelTask, skipStep } from "../src/owner";
+import { keyHolders, startTask } from "../src/tasks";
 import { initWorkspace, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeRepo, writeFakeGraph, tempDir } from "./helpers";
 
@@ -678,5 +679,85 @@ describe("in a workspace", () => {
     expect((await call("start_task", feature(ws, "c", "T"))).text).toBe(`NOT_SET_UP: ${notSetUpReason(c)}`);
     expect(existsSync(join(c, ".estack"))).toBe(false);
     expect(json(await call("status", { actor: HQ }))).toEqual({ workspace: ws, repos: [{ repo: "c", path: c, set_up: false }] });
+  });
+
+  describe("only a task's own session changes it", () => {
+    const S2 = { session_id: "hq2" };
+    const notYours = (id: number, repo: string) => `NOT_YOURS: task #${id} in ${repo} belongs to another session; check the repo and task id`;
+    const calls = (id: number) => [
+      ["complete_step", { task_id: id, step: "plan", evidence: { kind: "note", text: "p" } }],
+      ["run_check", { task_id: id, step: "plan" }],
+      ["claim_symbol", { task_id: id, name: "parseMoney", file: "src/m.ts" }],
+      ["handover", { task_id: id, goal: "g" }],
+    ] as const;
+
+    test("complete_step, run_check, claim_symbol and a task handover refuse another session's task with NOT_YOURS", async () => {
+      const { ws, a, b } = workspace();
+      const { call } = await connect(ws);
+      // Ids repeat across members: both features are task #1, in a and in b.
+      const fa = json(await call("start_task", feature(ws, "a", "One"))).task.id;
+      const fb = json(await call("start_task", feature(ws, "b", "Two", { actor: S2 }))).task.id;
+      expect(fa).toBe(fb);
+      for (const [name, args] of calls(fa)) {
+        // hq2 owns #1 in b, but a mistyped repo names a's #1.
+        expect((await call(name, { ...args, repo: "a", actor: S2 })).text, name).toBe(notYours(fa, "a"));
+        expect((await call(name, { ...args, repo: "b", actor: { session_id: "hq1" } })).text, name).toBe(notYours(fb, "b"));
+      }
+      for (const dir of [a, b]) {
+        expect(rows(dir, "SELECT id FROM evidence"), dir).toEqual([]);
+        expect(rows(dir, "SELECT id FROM claims"), dir).toEqual([]);
+        expect(rows(dir, "SELECT id FROM handovers"), dir).toEqual([]);
+      }
+      // The right session, in the right member, gets through.
+      expect((await call("complete_step", { task_id: fa, step: "plan", evidence: { kind: "note", text: "p" }, repo: "a", actor: HQ })).isError).toBe(false);
+      expect((await call("claim_symbol", { task_id: fb, name: "parseMoney", file: "src/m.ts", repo: "b", actor: S2 })).isError).toBe(false);
+    });
+
+    test("in a repository session the refusal names the repository's folder", async () => {
+      const dir = initedRepo();
+      const { call } = await connect(dir);
+      const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s1" } })).text).task.id;
+      for (const [name, args] of calls(id)) {
+        expect((await call(name, { ...args, actor: { session_id: "s2" } })).text, name).toBe(notYours(id, basename(dir)));
+      }
+      expect(rows(dir, "SELECT id FROM evidence")).toEqual([]);
+    });
+
+    test("the CTO's workers and verifier, and a resumed session, still pass", async () => {
+      const { ws, a } = workspace();
+      const { call } = await connect(ws);
+      const f = json(await call("start_task", feature(ws, "a", "One"))).task.id;
+      const w = json(await call("start_task", feature(ws, "a", "Part", { parent_task_id: f, cwd: join(a, ".estack", "worktrees", `${f}-one`) }))).task.id;
+      const passes = async (name: string, args: Record<string, unknown>, actor: Record<string, unknown>) => {
+        const r = await call(name, { ...args, repo: "a", actor });
+        expect(r.text, `${name} ${JSON.stringify(actor)}`).not.toMatch(/^NOT_YOURS/);
+      };
+      for (const actor of [{ session_id: "hq1", agent_id: "W" }, { session_id: "hq1", agent_id: "V" }]) {
+        for (const [name, args] of calls(w)) await passes(name, args, actor);
+        for (const [name, args] of calls(f)) await passes(name, args, actor);
+      }
+      // A session bound to the feature (as resume does) passes.
+      exec(a, "INSERT INTO task_bindings (task_id, session_id, agent_id, role, bound_at) VALUES (?, 'hq3', NULL, 'cto', 'now')", f);
+      for (const [name, args] of calls(f)) await passes(name, args, { session_id: "hq3" });
+    });
+
+    test("a session that took a task over through resume passes", async () => {
+      const { call } = await connect(initedRepo());
+      const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s1" } })).text).task.id;
+      expect((await call("handover", { task_id: id, goal: "g", actor: { session_id: "s1" } })).isError).toBe(false);
+      expect((await call("claim_symbol", { task_id: id, name: "parseMoney", file: "src/m.ts", actor: { session_id: "s2" } })).text).toMatch(/^NOT_YOURS/);
+      expect((await call("resume", { task_id: id, actor: { session_id: "s2" } })).isError).toBe(false);
+      expect((await call("claim_symbol", { task_id: id, name: "parseMoney", file: "src/m.ts", actor: { session_id: "s2" } })).isError).toBe(false);
+    });
+
+    test("the owner's CLI skip and cancel are unaffected", () => {
+      const { a } = workspace();
+      const e = openEngine(a, { exec: fakeExec({}) });
+      const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "hq1" }, cwd: a });
+      skipStep(e, { task_id: t.task.id, step: "plan", reason: "r" }, {});
+      cancelTask(e, { task_id: t.task.id, reason: "r" }, {});
+      expect(e.db.prepare("SELECT status FROM tasks WHERE id = ?").get(t.task.id)).toEqual({ status: "cancelled" });
+      e.db.close();
+    });
   });
 });

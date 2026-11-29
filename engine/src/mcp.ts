@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -10,7 +10,7 @@ import type { Exec } from "./exec";
 import { consumeHandover, saveSessionHandover, saveTaskHandover, type SessionHandoverBody } from "./handover";
 import { dismissDuplicate } from "./duplicates";
 import { runCodeQuery, taskContext, type CodeTool } from "./codemap";
-import { bindWorker, checkFeatureKey, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
+import { assertMayChange, bindWorker, checkFeatureKey, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
 import { acceptOverlap, planTasks, withdrawTask, type PlanTaskInput } from "./plan";
 import { placeOf, withEngine, workspaceStatus } from "./place";
 import { EngineError, actorId, type Actor } from "./types";
@@ -62,9 +62,10 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   /**
    * Open the engine for one call, run fn, always close the database, and turn every failure into an isError result.
    * The server's place is looked up on every call. In HQ the call runs in the member `repo` names and its result carries
-   * `repo`, unless `whole` takes it for the whole workspace. A repository session's `repo` must name its own repository.
+   * `repo`, unless `whole` takes it for the whole workspace. `mine` names the task the call changes, if any: the caller's
+   * session must own or be bound to it (NOT_YOURS), checked before the tool runs. A repository session's `repo` must name its own repository.
    */
-  function tool<A extends { actor?: Actor; repo?: string }>(fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>) {
+  function tool<A extends { actor?: Actor; repo?: string }>(fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>, mine?: (a: A) => number | undefined) {
     return (args: A): Result => {
       let e: Engine | undefined;
       try {
@@ -82,6 +83,8 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
           throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
+        const own = mine?.(args);
+        if (own !== undefined) assertMayChange(e, actor.session_id, own, hq ? hq.member.name : basename(e.repo.root));
         const out = fn(e, args, actor, hq);
         // An agent is on a worker task from its first successful task tool call, if its session is already on that task.
         const task_id = (args as { task_id?: unknown }).task_id;
@@ -232,13 +235,13 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
     inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
-    claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor })));
+    claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), undefined, (a) => a.task_id));
 
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
     inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
   }, tool((e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
-    completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })));
+    completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), undefined, (a) => a.task_id));
 
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
@@ -249,7 +252,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
     });
     return { check, task: getTask(e, a.task_id) };
-  }));
+  }, undefined, (a) => a.task_id));
 
   server.registerTool("handover", {
     description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session.",
@@ -268,7 +271,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
     const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
     const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
     return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }, { when: (a) => a.task_id === undefined, run: workspaceHandover }));
+  }, { when: (a) => a.task_id === undefined, run: workspaceHandover }, (a) => a.task_id));
 
   server.registerTool("resume", {
     description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",

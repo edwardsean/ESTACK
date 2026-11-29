@@ -5,7 +5,7 @@ import { isExempt, pathMatches } from "./match";
 import { normaliseName, topLevelFunctions } from "./duplicates";
 import { loadGraph } from "./graph";
 import { OutOfBudget, areaPath, mergeCheck, mergedIntoMain, prState, type MergeCheck } from "./plan";
-import { HOOK_GIT_TIMEOUT_MS, logEvent, ownsTask, runBounded, tx } from "./tasks";
+import { HOOK_GIT_TIMEOUT_MS, defaultBranch, logEvent, ownsTask, runBounded, tx } from "./tasks";
 import { EngineError, actorId, type Actor, type Task } from "./types";
 import { WORKTREES_DIR, removeWorktree } from "./worktree";
 
@@ -48,13 +48,16 @@ function mayEdit(e: Engine, task: Task, holder: Task, path: string): boolean {
 }
 
 /** Take a free file for the task (unless `take` is false), or say who holds it. A lost insert race (UNIQUE) re-reads the holder. */
-export function checkEdit(e: Engine, task: Task, path: string, actor: Actor = ENGINE, take = true): EditVerdict {
+export function checkEdit(e: Engine, task: Task, path: string, actor: Actor = ENGINE, take = true, tool_use_id: string | null = null): EditVerdict {
   if (isClaimExempt(e, path)) return { ok: true };
   for (let attempt = 0; attempt < 3; attempt++) {
     const held = holderOf(e, path);
     if (held) {
       if (mayEdit(e, task, held.task, path)) return { ok: true };
-      logEvent(e, actor, "claim_denied", task.id, { path, holder: held.task.id, claim_id: held.claim_id });
+      logEvent(e, actor, "claim_denied", task.id, {
+        path, holder: held.task.id, claim_id: held.claim_id,
+        holder_feature_key: held.task.feature_key, requester_feature_key: task.feature_key, tool_use_id,
+      });
       return { ok: false, holder: held.task, claim_id: held.claim_id };
     }
     if (!take) return { ok: true };
@@ -169,6 +172,7 @@ export function syncMerged(e: Engine, opts: { budget_ms?: number; check?: MergeC
     if (Date.now() >= check.deadline) return;
     try {
       if (mergedIntoMain(e, task, check)) {
+        logMerged(e, task);
         if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE));
         if (hasTree) removeWorktree(e, task);
       } else if (hasClaims && task.branch && prState(e, check, task.branch) === "CLOSED") {
@@ -180,6 +184,12 @@ export function syncMerged(e: Engine, opts: { budget_ms?: number; check?: MergeC
       if (!(x instanceof EngineError)) throw x;
     }
   }
+}
+
+/** A feature found merged into the default branch is logged once as task_merged, like a merged worker. */
+function logMerged(e: Engine, task: Task): void {
+  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+  logEvent(e, ENGINE, "task_merged", task.id, { into: defaultBranch(e, task.cwd || e.repo.root) });
 }
 
 export interface ClaimStatus {
@@ -291,10 +301,18 @@ export function claimSymbol(e: Engine, input: { task_id: number; name: string; f
   if (hit) return { status: "exists", file: hit.file, line: hit.line };
   // Read and insert in one transaction, so two tasks claiming the same name cannot both win.
   return tx(e, () => {
-    const rows = e.db.prepare("SELECT task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'")
-      .all() as { task_id: number; target: string }[];
+    const rows = e.db.prepare("SELECT id, task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'")
+      .all() as { id: number; task_id: number; target: string }[];
     const mine = rows.find((r) => normaliseName(r.target) === want);
-    if (mine) return mine.task_id === task.id ? { status: "claimed" as const } : { status: "claimed_by" as const, task_id: mine.task_id };
+    if (mine) {
+      if (mine.task_id === task.id) return { status: "claimed" as const };
+      const holder = e.db.prepare("SELECT feature_key FROM tasks WHERE id = ?").get(mine.task_id) as { feature_key: string | null };
+      logEvent(e, input.actor, "claim_denied", task.id, {
+        symbol: input.name, file: input.file, holder: mine.task_id, claim_id: mine.id,
+        holder_feature_key: holder.feature_key, requester_feature_key: task.feature_key, tool_use_id: null,
+      });
+      return { status: "claimed_by" as const, task_id: mine.task_id };
+    }
     const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'new_symbol', ?, 'active', ?)")
       .run(task.id, input.name, iso(e));
     logEvent(e, input.actor, "symbol_claimed", task.id, { name: input.name, file: input.file, claim_id: Number(r.lastInsertRowid) });

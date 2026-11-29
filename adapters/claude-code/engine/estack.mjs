@@ -35506,6 +35506,11 @@ function ownsTask(e, session_id, task_id) {
        AND b.task_id IN (?, (SELECT parent_id FROM tasks WHERE id = ?)) LIMIT 1`
   ).get(session_id, task_id, task_id) !== void 0;
 }
+function assertMayChange(e, session_id, task_id, repo) {
+  const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== void 0;
+  if (bound || ownsTask(e, session_id, task_id)) return;
+  throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);
+}
 var FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 function checkFeatureKey(key) {
   if (!FEATURE_KEY_RE.test(key)) {
@@ -36250,13 +36255,20 @@ function hasGrant(e, task_id, path) {
 function mayEdit(e, task, holder, path) {
   return holder.id === task.id || holder.cwd === task.cwd || holder.id === task.parent_id || holder.parent_id === task.id || task.task_group !== null && holder.task_group === task.task_group && holder.parent_id === task.parent_id || hasGrant(e, task.id, path);
 }
-function checkEdit(e, task, path, actor = ENGINE3, take = true) {
+function checkEdit(e, task, path, actor = ENGINE3, take = true, tool_use_id = null) {
   if (isClaimExempt(e, path)) return { ok: true };
   for (let attempt = 0; attempt < 3; attempt++) {
     const held2 = holderOf(e, path);
     if (held2) {
       if (mayEdit(e, task, held2.task, path)) return { ok: true };
-      logEvent(e, actor, "claim_denied", task.id, { path, holder: held2.task.id, claim_id: held2.claim_id });
+      logEvent(e, actor, "claim_denied", task.id, {
+        path,
+        holder: held2.task.id,
+        claim_id: held2.claim_id,
+        holder_feature_key: held2.task.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id
+      });
       return { ok: false, holder: held2.task, claim_id: held2.claim_id };
     }
     if (!take) return { ok: true };
@@ -36334,6 +36346,7 @@ function syncMerged(e, opts = {}) {
     if (Date.now() >= check2.deadline) return;
     try {
       if (mergedIntoMain(e, task, check2)) {
+        logMerged(e, task);
         if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE3));
         if (hasTree) removeWorktree(e, task);
       } else if (hasClaims && task.branch && prState(e, check2, task.branch) === "CLOSED") {
@@ -36344,6 +36357,10 @@ function syncMerged(e, opts = {}) {
       if (!(x instanceof EngineError)) throw x;
     }
   }
+}
+function logMerged(e, task) {
+  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+  logEvent(e, ENGINE3, "task_merged", task.id, { into: defaultBranch(e, task.cwd || e.repo.root) });
 }
 var MAX_CLAIM_DIFF = 8e3;
 function claimStatus(e, rawPath) {
@@ -36430,9 +36447,22 @@ function claimSymbol(e, input2) {
   const hit = g ? topLevelFunctions(g).find((n) => normaliseName(n.name) === want) : void 0;
   if (hit) return { status: "exists", file: hit.file, line: hit.line };
   return tx(e, () => {
-    const rows = e.db.prepare("SELECT task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
+    const rows = e.db.prepare("SELECT id, task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
     const mine = rows.find((r2) => normaliseName(r2.target) === want);
-    if (mine) return mine.task_id === task.id ? { status: "claimed" } : { status: "claimed_by", task_id: mine.task_id };
+    if (mine) {
+      if (mine.task_id === task.id) return { status: "claimed" };
+      const holder = e.db.prepare("SELECT feature_key FROM tasks WHERE id = ?").get(mine.task_id);
+      logEvent(e, input2.actor, "claim_denied", task.id, {
+        symbol: input2.name,
+        file: input2.file,
+        holder: mine.task_id,
+        claim_id: mine.id,
+        holder_feature_key: holder.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id: null
+      });
+      return { status: "claimed_by", task_id: mine.task_id };
+    }
     const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'new_symbol', ?, 'active', ?)").run(task.id, input2.name, iso2(e));
     logEvent(e, input2.actor, "symbol_claimed", task.id, { name: input2.name, file: input2.file, claim_id: Number(r.lastInsertRowid) });
     return { status: "claimed" };
@@ -37089,7 +37119,7 @@ function preEdit(e, ev, noTask = startTaskHint) {
   if (bound) {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id));
-    const verdict = checkEdit(e, task, rel, actorOf(ev));
+    const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
     return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
   }
   return deny(noTask(worktree, rel));
@@ -37508,7 +37538,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { dirname as dirname5, isAbsolute as isAbsolute6, join as join10 } from "node:path";
+import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute6, join as join10 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47424,7 +47454,7 @@ var workspaceHandover = () => {
 };
 function createServer(cwd, deps = {}) {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
-  function tool(fn, whole) {
+  function tool(fn, whole, mine) {
     return (args) => {
       let e;
       try {
@@ -47442,6 +47472,8 @@ function createServer(cwd, deps = {}) {
           throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
+        const own2 = mine?.(args);
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename3(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
@@ -47589,11 +47621,11 @@ function createServer(cwd, deps = {}) {
   server.registerTool("claim_symbol", {
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
     inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema }
-  }, tool((e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor })));
+  }, tool((e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id));
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
     inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
-  }, tool((e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })));
+  }, tool((e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), void 0, (a) => a.task_id));
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
     inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
@@ -47605,7 +47637,7 @@ function createServer(cwd, deps = {}) {
       timeout_ms: a.timeout_sec !== void 0 ? a.timeout_sec * 1e3 : void 0
     });
     return { check: check2, task: getTask(e, a.task_id) };
-  }));
+  }, void 0, (a) => a.task_id));
   server.registerTool("handover", {
     description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session.",
     inputSchema: {
@@ -47624,7 +47656,7 @@ function createServer(cwd, deps = {}) {
     const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
     const h = task_id !== void 0 ? saveTaskHandover(e, task_id, input2, actor) : saveSessionHandover(e, input2, actor, false, cwd2);
     return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }, { when: (a) => a.task_id === void 0, run: workspaceHandover }));
+  }, { when: (a) => a.task_id === void 0, run: workspaceHandover }, (a) => a.task_id));
   server.registerTool("resume", {
     description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
     inputSchema: {

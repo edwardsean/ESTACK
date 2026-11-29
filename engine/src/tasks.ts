@@ -117,6 +117,16 @@ export function ownsTask(e: Engine, session_id: string, task_id: number): boolea
   ).get(session_id, task_id, task_id) !== undefined;
 }
 
+/**
+ * NOT_YOURS unless the session has a binding to the task or owns it (or its parent). `repo` is only for the message:
+ * a task id alone is ambiguous across repositories, so the refusal names the repository the call went to.
+ */
+export function assertMayChange(e: Engine, session_id: string, task_id: number, repo: string): void {
+  const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== undefined;
+  if (bound || ownsTask(e, session_id, task_id)) return;
+  throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);
+}
+
 /** A feature key links one feature's tasks across repositories (section 16). */
 export const FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 

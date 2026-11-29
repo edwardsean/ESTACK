@@ -139,7 +139,7 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask = startTaskHint): Hook
   if (bound) {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id)) as unknown as Task;
-    const verdict = checkEdit(e, task, rel, actorOf(ev));
+    const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
     return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
   }
   return deny(noTask(worktree, rel));
