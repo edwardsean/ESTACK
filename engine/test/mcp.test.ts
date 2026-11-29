@@ -741,6 +741,13 @@ describe("in a workspace", () => {
       for (const [name, args] of calls(f)) await passes(name, args, { session_id: "hq3" });
     });
 
+    test("a task id that does not exist is NO_TASK, not NOT_YOURS", async () => {
+      const { call } = await connect(initedRepo());
+      for (const [name, args] of calls(99)) {
+        expect((await call(name, { ...args, actor: { session_id: "s2" } })).text, name).toBe("NO_TASK: no task with id 99");
+      }
+    });
+
     test("a session that took a task over through resume passes", async () => {
       const { call } = await connect(initedRepo());
       const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s1" } })).text).task.id;

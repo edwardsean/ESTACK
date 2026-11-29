@@ -35507,6 +35507,7 @@ function ownsTask(e, session_id, task_id) {
   ).get(session_id, task_id, task_id) !== void 0;
 }
 function assertMayChange(e, session_id, task_id, repo) {
+  if (!e.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task_id)) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
   const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== void 0;
   if (bound || ownsTask(e, session_id, task_id)) return;
   throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);

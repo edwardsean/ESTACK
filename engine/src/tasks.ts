@@ -118,10 +118,11 @@ export function ownsTask(e: Engine, session_id: string, task_id: number): boolea
 }
 
 /**
- * NOT_YOURS unless the session has a binding to the task or owns it (or its parent). `repo` is only for the message:
+ * NO_TASK when there is no such task, else NOT_YOURS unless the session has a binding to the task or owns it (or its parent). `repo` is only for the message:
  * a task id alone is ambiguous across repositories, so the refusal names the repository the call went to.
  */
 export function assertMayChange(e: Engine, session_id: string, task_id: number, repo: string): void {
+  if (!e.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task_id)) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
   const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== undefined;
   if (bound || ownsTask(e, session_id, task_id)) return;
   throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);
