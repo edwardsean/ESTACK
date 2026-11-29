@@ -1,42 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
+import { saveWorkspaceHandover } from "../src/handover";
 import { runHook, type HookEvent } from "../src/hooks";
 import { initRepo } from "../src/policy";
 import { startTask } from "../src/tasks";
-import { initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
-import { fakeExec, makeRepo, tempDir, writeFakeGraph } from "./helpers";
+import type { Task } from "../src/types";
+import { findWorkspace, initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
+import { fakeExec, makeMember as member, makeRepo, makeWorkspace as workspace, tempDir, writeFakeGraph } from "./helpers";
 
 const S = "sess-route";
 const deps = { exec: fakeExec({}) };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
-
-function member(ws: string, name: string, setUp: boolean): string {
-  const dir = join(ws, name);
-  mkdirSync(dir);
-  git(dir, "init", "-b", "main");
-  git(dir, "config", "user.name", "T");
-  git(dir, "config", "user.email", "t@example.com");
-  git(dir, "commit", "--allow-empty", "-m", "init");
-  if (setUp) {
-    initRepo(dir);
-    git(dir, "add", "-A");
-    git(dir, "commit", "-m", "estack");
-  }
-  return dir;
-}
-
-/** A workspace folder with set-up members a and b, member c without estack, and the marker unless `marker` is false. */
-function workspace(marker = true): { ws: string; a: string; b: string; c: string } {
-  const ws = tempDir("estack-ws-");
-  const a = member(ws, "a", true);
-  const b = member(ws, "b", true);
-  const c = member(ws, "c", false);
-  if (marker) initWorkspace(ws);
-  return { ws, a, b, c };
-}
 
 /** A hook call from a session started in `start`; the event's cwd is the start folder unless given. */
 const hook = (name: string, start: string, o: Partial<HookEvent> = {}) =>
@@ -83,11 +60,12 @@ const noVerify = (id: number) => `task #${id} has no verify evidence; run run_ch
 const noTask = (worktree: string, rel: string) =>
   `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
 
-function task(dir: string, o: { session?: string; goal?: string; worktree?: boolean } = {}) {
+function task(dir: string, o: { session?: string; agent?: string; goal?: string; worktree?: boolean; title?: string; feature_key?: string; parent?: Task } = {}) {
   const e = openEngine(dir, deps);
   try {
     return startTask(e, {
-      title: "t", type: "feature", goal: o.goal ?? "g", done_check: "d", actor: { session_id: o.session ?? S }, cwd: dir, worktree: o.worktree,
+      title: o.title ?? "t", type: "feature", goal: o.goal ?? "g", done_check: "d", actor: { session_id: o.session ?? S, ...(o.agent ? { agent_id: o.agent } : {}) },
+      cwd: o.parent?.cwd ?? dir, worktree: o.worktree, feature_key: o.feature_key, parent_task_id: o.parent?.id,
     }).task;
   } finally { e.db.close(); }
 }
@@ -522,10 +500,127 @@ describe("the session's place", () => {
     expect(s.hookSpecificOutput.updatedInput).toEqual({ actor: { session_id: S } });
   });
 
-  test("an HQ session's context and stop hooks return nothing until they learn HQ", () => {
-    const { ws } = workspace();
-    for (const n of HOOKS.filter((h) => h !== "pre-tool-use" && h !== "post-tool-use")) {
+  test("an HQ session bound to nothing gets nothing from its prompt, compact and stop hooks", () => {
+    const { ws, a, b } = workspace();
+    task(a, { session: "other", worktree: true });
+    for (const n of HOOKS.filter((h) => !["pre-tool-use", "post-tool-use", "session-start"].includes(h))) {
       expect(hook(n, ws, { tool_name: "Bash", tool_use_id: "t1" }), n).toBeNull();
     }
+    for (const dir of [a, b]) expect(rows(dir, "SELECT id FROM handovers"), dir).toEqual([]);
+  });
+});
+
+describe("the session hooks in an HQ session", () => {
+  const ctx = (r: any) => r?.hookSpecificOutput?.additionalContext as string;
+  const commit = (dir: string) => git(dir, "commit", "--allow-empty", "-m", "work");
+  const setDone = (dir: string, id: number, step: string) => {
+    const e = openEngine(dir, deps);
+    try { e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = ?").run(id, step); } finally { e.db.close(); }
+  };
+  const noEvidence = (repo: string, t: Task) =>
+    `task ${repo} #${t.id} has 1 new commit(s) on ${t.branch} but its implement step has no evidence; record it with complete_step (kind commit) or say why not.`;
+
+  test("HQ SessionStart lists members, not-set-up members, features with keys marked yours or another session's, and waiting handovers", () => {
+    const { ws, a, b } = workspace();
+    rmSync(join(b, ".estack", "brief.md"));
+    const mine = task(a, { title: "Cart", feature_key: "shop-cart", worktree: true });
+    task(a, { title: "Cart part", parent: mine });   // a worker: counted, not listed
+    const theirs = task(b, { session: "hq2-session", title: "Search", feature_key: "search-box", worktree: true });
+    const [h] = saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "find things" }, { session_id: "hq2-session" }, false);
+    const r = hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" });
+    expect(r.hookSpecificOutput.hookEventName).toBe("SessionStart");
+    expect(ctx(r).split("\n")).toEqual([
+      `estack: workspace ${ws}. Rules follow the repository each action touches; pass repo to estack tools.`,
+      `a: 2 open (feature #${mine.id} Cart [shop-cart] (yours))`,
+      `b: 1 open (feature #${theirs.id} Search [search-box] (another session))`,
+      "not set up (agents can't change these here): c",
+      expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: find things; b #${h.handover.id}\\)\\. Call the resume tool now, then re-read the files it lists and continue\\.$`)),
+      `brief: ${join(a, ".estack", "brief.md")}`,
+    ]);
+    // Another session's view of the same workspace: nothing is its own.
+    const other = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup", session_id: "hq3" })).split("\n");
+    expect(other[1]).toBe(`a: 2 open (feature #${mine.id} Cart [shop-cart] (another session))`);
+  });
+
+  test("HQ SessionStart names a member whose estack it can't read, and still lists the others", () => {
+    const { ws, b } = workspace();
+    editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
+    expect(lines[1]).toBe("a: 0 open");
+    expect(lines[2]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
+    expect(lines[3]).toBe("not set up (agents can't change these here): c");
+  });
+
+  test("HQ Stop blocks on a member task with commits and no implement evidence", () => {
+    const { ws, a, b } = workspace();
+    const fa = task(a, { worktree: true });
+    const fb = task(b, { worktree: true });
+    const theirs = task(a, { session: "other", worktree: true });
+    const stop = (o: Partial<HookEvent> = {}) => hook("stop", ws, { hook_event_name: "Stop", ...o });
+    expect(stop()).toBeNull();
+    commit(fa.cwd);
+    commit(theirs.cwd);   // another session's task is not this session's to answer for
+    expect(stop()).toEqual({ decision: "block", reason: noEvidence("a", fa) });
+    commit(fb.cwd);
+    expect(stop()).toEqual({ decision: "block", reason: `${noEvidence("a", fa)}\n${noEvidence("b", fb)}` });
+    expect(stop({ stop_hook_active: true })).toBeNull();
+    setDone(a, fa.id, "implement");
+    setDone(b, fb.id, "implement");
+    expect(stop()).toBeNull();
+  });
+
+  test("HQ prompt submit and subagent stop run in each member the session or the agent is bound in", () => {
+    const { ws, a, b } = workspace();
+    const fa = task(a, { worktree: true });
+    const fb = task(b, { worktree: true });
+    const prompt = (o: Partial<HookEvent> = {}) => hook("user-prompt-submit", ws, { hook_event_name: "UserPromptSubmit", ...o });
+    const r = prompt();
+    expect(r.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+    expect(ctx(r)).toBe(`estack: task a #${fa.id} next step: plan\nestack: task b #${fb.id} next step: plan`);
+    expect(prompt({ session_id: "other" })).toBeNull();
+    // A worker in b that implemented but never ran test: its own stop names b's task; the agent has nothing in a.
+    const w = task(b, { title: "part", agent: "W", parent: fb });
+    setDone(b, w.id, "implement");
+    expect(hook("subagent-stop", ws, { hook_event_name: "SubagentStop", agent_id: "W" }))
+      .toEqual({ decision: "block", reason: `task b #${w.id}: run run_check with step test before finishing.` });
+    expect(hook("subagent-stop", ws, { hook_event_name: "SubagentStop", agent_id: "V" })).toBeNull();
+  });
+
+  test("HQ PreCompact saves an automatic workspace handover", () => {
+    const { ws, a, b } = workspace();
+    const compact = (o: Partial<HookEvent> = {}) => hook("pre-compact", ws, { hook_event_name: "PreCompact", trigger: "auto", ...o });
+    const saved = (dir: string) => rows(dir, "SELECT kind, auto, checkout, from_session, body_json FROM handovers ORDER BY id");
+    expect(compact()).toBeNull();
+    for (const dir of [a, b]) expect(saved(dir), dir).toEqual([]);
+    const fa = task(a, { worktree: true });
+    // Workers write no session handover.
+    expect(compact({ agent_id: "W" })).toBeNull();
+    expect(saved(a)).toEqual([]);
+    expect(compact()).toBeNull();
+    const [h, ...more] = saved(a);
+    expect(more).toEqual([]);
+    expect(h).toMatchObject({ kind: "session", auto: 1, checkout: ws, from_session: S });
+    expect(JSON.parse(h.body_json).tasks.map((t: { task: { id: number } }) => t.task.id)).toEqual([fa.id]);
+    // The session holds nothing in b, so b gets no row.
+    expect(saved(b)).toEqual([]);
+    expect(rows(a, "SELECT payload_json FROM events WHERE kind = 'handover_saved'").map((x) => JSON.parse(x.payload_json)))
+      .toEqual([{ id: 1, kind: "session", auto: true }]);
+  });
+
+  test("after compaction, HQ SessionStart shows the recorded state instead of offering the handover", () => {
+    const { ws, a, b } = workspace();
+    const fa = task(a, { worktree: true });
+    const fb = task(b, { worktree: true });
+    saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "ship the cart", plan: ["docs later"], files: ["notes.md"] }, { session_id: S }, false);
+    writeFileSync(join(fb.cwd, "new.ts"), "x");
+    hook("pre-compact", ws, { hook_event_name: "PreCompact", trigger: "auto" });
+    const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "compact" })).split("\n");
+    expect(lines).toContain("goal: ship the cart");
+    expect(lines).toContain("plan: docs later");
+    expect(lines).toContain(`a #${fa.id} next: plan`);
+    expect(lines).toContain(`b #${fb.id} next: plan`);
+    expect(lines.find((l) => l.startsWith("files: "))).toBe(`files: notes.md, ${join(fb.cwd, "new.ts")}`);
+    expect(lines).toContain("estack: context was compacted; this is the recorded state of your work. Re-read the listed files before changing anything.");
+    expect(lines.join("\n")).not.toContain("handover is waiting");
   });
 });

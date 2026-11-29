@@ -6,7 +6,7 @@ import type { Exec } from "./exec";
 import { refreshStatus } from "./outcomes";
 import { listOpen, ownsTask, type TaskView } from "./tasks";
 import { EngineError } from "./types";
-import { GitInterrupted, findWorkspace, targetOf, type Target, type Workspace } from "./workspace";
+import { GitInterrupted, findWorkspace, targetOf, type Member, type Target, type Workspace } from "./workspace";
 
 /** Where a session sits: in a repository, at the workspace folder itself (HQ), or somewhere estack doesn't act. */
 export type Place =
@@ -48,6 +48,16 @@ export function withEngine<T>(root: string, deps: EngineDeps, fn: (e: Engine) =>
     return fn(e);
   } finally {
     e.db.close();
+  }
+}
+
+/** As withEngine on a workspace member, with the member's name leading any error, so a failure across members names it. */
+export function withMember<T>(m: Member, deps: EngineDeps, fn: (e: Engine) => T): T {
+  try {
+    return withEngine(m.root, deps, fn);
+  } catch (x) {
+    const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
+    throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
   }
 }
 

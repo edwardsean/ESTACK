@@ -1,19 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, test } from "vitest";
 import { MIGRATION_1, SCHEMA_VERSION, openDb } from "../src/db";
 import { openEngine, type Engine } from "../src/engine";
 import {
-  MAX_COMMITS, MAX_FILES, busyWorkerTasks, consumeHandover, latestSessionHandover, pendingHandovers,
-  saveSessionHandover, saveTaskHandover, sessionTasks,
-  type SessionHandoverBody, type TaskHandoverBody,
+  MAX_COMMITS, MAX_FILES, busyWorkerTasks, consumeHandover, consumeWorkspaceHandover, latestSessionHandover, pendingHandovers,
+  saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, sessionTasks, workspaceHandovers,
+  type MemberHandover, type SessionHandoverBody, type TaskHandoverBody,
 } from "../src/handover";
+import { runHook } from "../src/hooks";
+import { createServer } from "../src/mcp";
 import { initRepo } from "../src/policy";
 import { completeStep, logEvent, startTask, type EvidenceInput } from "../src/tasks";
 import { EngineError, type Actor } from "../src/types";
-import { makeRepo, fakeExec, tempDir } from "./helpers";
+import { findWorkspace } from "../src/workspace";
+import { makeMember, makeRepo, makeWorkspace, fakeExec, tempDir } from "./helpers";
 
 const cto: Actor = { session_id: "s1" };
 const worker: Actor = { session_id: "s1", agent_id: "w1" };
@@ -406,5 +411,190 @@ describe("handover scoping by checkout", () => {
     e.db.prepare("UPDATE handovers SET checkout = NULL").run();
     expect(pendingHandovers(e, dir).map((h) => h.kind)).toEqual(["session"]);
     expect(pendingHandovers(e, wt).map((h) => h.kind)).toEqual(["task"]);
+  });
+});
+
+describe("HQ handover and resume", () => {
+  const deps = { exec: fakeExec({}) };
+  const HQ1: Actor = { session_id: "hq1-session" };
+  const HQ2: Actor = { session_id: "hq2-session" };
+  const NEW: Actor = { session_id: "hq-new" };
+  const inRepo = <T,>(dir: string, fn: (e: Engine) => T): T => {
+    const e = openEngine(dir, deps);
+    try { return fn(e); } finally { e.db.close(); }
+  };
+  const rows = (dir: string, sql: string, ...p: string[]) => inRepo(dir, (e) => e.db.prepare(sql).all(...p) as Record<string, any>[]);
+  const handovers = (dir: string) => rows(dir, "SELECT * FROM handovers ORDER BY id");
+  const savedEvents = (dir: string) =>
+    rows(dir, "SELECT payload_json FROM events WHERE kind = 'handover_saved' ORDER BY id").map((r) => JSON.parse(r.payload_json));
+  /** A feature an HQ session starts in a member: in its own worktree, as start_task from HQ makes it. */
+  const feature = (ws: string, dir: string, actor: Actor, title = "t") =>
+    inRepo(dir, (e) => startTask(e, { title, type: "feature", goal: "g", done_check: "d", actor, cwd: dir, worktree: true, workspace: ws }).task);
+  const labels = (xs: MemberHandover[]) => xs.map((x) => `${x.repo} #${x.handover.id}`);
+  const message = (fn: () => unknown) => { try { fn(); } catch (x) { return (x as Error).message; } throw new Error("did not throw"); };
+  const sessionStart = (start: string, session_id: string) => {
+    const r = runHook("session-start", { hook_event_name: "SessionStart", session_id, cwd: start, source: "clear" }, { ...deps, projectDir: start }) as any;
+    return r.hookSpecificOutput.additionalContext as string;
+  };
+
+  test("an HQ session handover is written into each member it works in, with handover_saved in each", () => {
+    const { ws, a, b, c } = makeWorkspace();
+    const d = makeMember(ws, "d", true);
+    const w = findWorkspace(ws)!;
+    const fa = feature(ws, a, HQ1, "Cart");
+    const fb = feature(ws, b, HQ1, "Cart API");
+    feature(ws, b, HQ2, "Theirs");
+    const input = { goal: "ship the cart", plan: ["write the docs"], decisions: [{ what: "one key", why: "the studio links them" }], open_questions: ["which port?"] };
+    const out = saveWorkspaceHandover(w, deps, input, HQ1, false);
+    expect(out.map((x) => x.repo)).toEqual(["a", "b"]);
+    for (const [dir, f, x] of [[a, fa, out[0]], [b, fb, out[1]]] as const) {
+      const all = handovers(dir);
+      expect(all).toHaveLength(1);
+      expect(all[0]).toMatchObject({ id: x.handover.id, kind: "session", task_id: null, from_session: HQ1.session_id, checkout: ws, auto: 0, consumed_at: null });
+      const body = JSON.parse(all[0].body_json) as SessionHandoverBody;
+      expect(body).toMatchObject(input);
+      expect(body.tasks.map((t) => t.task.id)).toEqual([f.id]);
+      expect(x.handover.body).toEqual(body);
+      expect(savedEvents(dir)).toEqual([{ id: all[0].id, kind: "session", auto: false }]);
+    }
+    // d is set up, but the session holds nothing there; c has no estack.
+    expect(handovers(d)).toEqual([]);
+    expect(savedEvents(d)).toEqual([]);
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("with no tasks, an HQ handover goes into every set-up member", () => {
+    const { ws, a, b, c } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    feature(ws, a, HQ2);   // another session's task is not this one's
+    const input = { goal: "plan the cart", plan: ["start it in a"] };
+    const out = saveWorkspaceHandover(w, deps, input, HQ1, false);
+    expect(out.map((x) => x.repo)).toEqual(["a", "b"]);
+    for (const [dir, x] of [[a, out[0]], [b, out[1]]] as const) {
+      const [row] = handovers(dir);
+      expect(row).toMatchObject({ id: x.handover.id, kind: "session", from_session: HQ1.session_id, checkout: ws });
+      expect(JSON.parse(row.body_json)).toMatchObject({ ...input, tasks: [] });
+      expect(savedEvents(dir)).toEqual([{ id: row.id, kind: "session", auto: false }]);
+    }
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+    // Both rows wait as one session's handover.
+    expect(labels(workspaceHandovers(w, deps))).toEqual(labels(out));
+  });
+
+  test("an HQ handover is refused while a worker is mid-task in any member, and nothing is written anywhere", () => {
+    const { ws, a, b } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    feature(ws, a, HQ1);
+    const busy = inRepo(b, (e) => startTask(e, { title: "w", type: "feature", goal: "g", done_check: "d", actor: { ...HQ1, agent_id: "w1" }, cwd: b }).task);
+    const refuse = () => saveWorkspaceHandover(w, deps, { goal: "g" }, HQ1, false);
+    expect(code(refuse)).toBe("BAD_EVIDENCE");
+    expect(message(refuse)).toBe(`workers are still mid-task: b #${busy.id} next: plan; wait for them or pass workers_done`);
+    for (const dir of [a, b]) expect(handovers(dir), dir).toEqual([]);
+    expect(saveWorkspaceHandover(w, deps, { goal: "g", workers_done: true }, HQ1, false).map((x) => x.repo)).toEqual(["a", "b"]);
+  });
+
+  test("when one member's write fails after another's succeeded, the error names where the handover was saved", () => {
+    const { ws, a, b } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    feature(ws, a, HQ1);
+    feature(ws, b, HQ1);
+    inRepo(b, (e) => e.db.exec("CREATE TRIGGER no_room BEFORE INSERT ON handovers BEGIN SELECT RAISE(ABORT, 'disk is full'); END"));
+    expect(message(() => saveWorkspaceHandover(w, deps, { goal: "g" }, HQ1, false)))
+      .toBe("b: disk is full (the handover was saved in a, and stays there)");
+    expect(handovers(a)).toHaveLength(1);
+    expect(handovers(b)).toEqual([]);
+  });
+
+  test("resume with one member's handover id picks up the whole session's tasks in both members", async () => {
+    const { ws, a, b } = makeWorkspace();
+    const server = createServer(ws, deps);
+    const client = new Client({ name: "test", version: "0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+      return { isError: r.isError === true, text: r.content[0].text };
+    };
+    const json = async (name: string, args: Record<string, unknown>) => {
+      const r = await call(name, args);
+      expect(r.isError, r.text).toBe(false);
+      return JSON.parse(r.text);
+    };
+    const start = (repo: string, title: string) => json("start_task", { repo, title, type: "feature", goal: "g", done_check: "d", cwd: ws, actor: HQ1 });
+    const fa = await start("a", "Cart");
+    const fb = await start("b", "Cart API");
+    const saved = await json("handover", { goal: "ship the cart", plan: ["docs"], cwd: ws, actor: HQ1 });
+    expect(saved.handovers.map((h: any) => [h.repo, h.kind, h.checkout])).toEqual([["a", "session", ws], ["b", "session", ws]]);
+    expect(saved.next).toBe("Handover saved. Tell the owner: run /clear; the new session will load this automatically.");
+    const [ha, hb] = saved.handovers;
+
+    const r = await json("resume", { repo: "b", handover_id: hb.id, cwd: ws, actor: NEW });
+    expect(r.handovers.map((h: any) => [h.repo, h.id, h.consumed_by])).toEqual([["a", ha.id, "hq-new/main"], ["b", hb.id, "hq-new/main"]]);
+    expect(r.views.map((v: any) => [v.repo, v.task.id])).toEqual([["a", fa.task.id], ["b", fb.task.id]]);
+    expect(r.instructions).toBe(
+      `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ship the cart. Next: a #${fa.task.id} plan, b #${fb.task.id} plan.`);
+    for (const [dir, f] of [[a, fa], [b, fb]] as const) {
+      expect(rows(dir, "SELECT task_id, role FROM task_bindings WHERE session_id = ?", NEW.session_id), dir).toEqual([{ task_id: f.task.id, role: "cto" }]);
+      expect(rows(dir, "SELECT consumed_by FROM handovers")).toEqual([{ consumed_by: "hq-new/main" }]);
+      expect(rows(dir, "SELECT payload_json FROM events WHERE kind = 'resumed'").map((x) => JSON.parse(x.payload_json)))
+        .toEqual([{ handover: dir === a ? ha.id : hb.id, tasks: [f.task.id] }]);
+    }
+    // The new session holds the work now: it may change the tasks, and nothing is left to resume.
+    await json("complete_step", { repo: "b", task_id: fb.task.id, step: "plan", evidence: { kind: "note", text: "the plan" }, actor: NEW });
+    expect((await call("resume", { cwd: ws, actor: { session_id: "later" } })).text).toBe(`NO_TASK: no workspace handover waiting in ${ws}`);
+  });
+
+  test("two HQ sessions' handovers are listed, never auto-resumed", () => {
+    const { ws, a, b } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    const f1a = feature(ws, a, HQ1);
+    const f1b = feature(ws, b, HQ1);
+    feature(ws, b, HQ2);
+    const one = saveWorkspaceHandover(w, deps, { goal: "cart" }, HQ1, false);
+    const two = saveWorkspaceHandover(w, deps, { goal: "search" }, HQ2, false);
+    expect(labels(one)).toEqual(["a #1", "b #1"]);
+    expect(labels(two)).toEqual(["b #2"]);
+    expect(labels(workspaceHandovers(w, deps))).toEqual(["a #1", "b #1", "b #2"]);
+    const refuse = () => consumeWorkspaceHandover(w, deps, NEW, {});
+    expect(code(refuse)).toBe("BAD_INPUT");
+    expect(message(refuse)).toBe(
+      "several sessions' handovers are waiting: a #1, b #1 (from hq1-sess, goal: cart); b #2 (from hq2-sess, goal: search); pass repo and handover_id (ask the owner which)");
+    const text = sessionStart(ws, NEW.session_id);
+    expect(text).not.toContain("Call the resume tool now");
+    expect(text).toContain("estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id.");
+    expect(text.split("\n").filter((l) => / from hq[12]-sess \d+s ago goal: /.test(l))).toEqual([
+      expect.stringMatching(/^a #1, b #1 from hq1-sess \d+s ago goal: cart$/),
+      expect.stringMatching(/^b #2 from hq2-sess \d+s ago goal: search$/),
+    ]);
+    // The owner picks HQ 1's: both its rows are taken, and HQ 2's is untouched.
+    const r = consumeWorkspaceHandover(w, deps, NEW, { repo: "b", handover_id: one[1].handover.id });
+    expect(labels(r.handovers)).toEqual(["a #1", "b #1"]);
+    expect(r.views.map((v) => [v.repo, v.view.task.id])).toEqual([["a", f1a.id], ["b", f1b.id]]);
+    expect(rows(b, "SELECT id, consumed_at FROM handovers WHERE from_session = ?", HQ2.session_id)).toEqual([{ id: two[0].handover.id, consumed_at: null }]);
+    expect(rows(b, "SELECT task_id FROM task_bindings WHERE session_id = ?", NEW.session_id)).toEqual([{ task_id: f1b.id }]);
+    expect(labels(workspaceHandovers(w, deps))).toEqual(["b #2"]);
+    // A handover id names one repository's row, so it comes with repo; a row that isn't waiting is NO_TASK.
+    expect(code(() => consumeWorkspaceHandover(w, deps, NEW, { handover_id: 2 }))).toBe("BAD_INPUT");
+    expect(message(() => consumeWorkspaceHandover(w, deps, NEW, { repo: "a", handover_id: 1 }))).toBe("no workspace handover #1 waiting in a");
+  });
+
+  test("a repository session in a member is not offered an HQ handover", () => {
+    const { ws, a } = makeWorkspace();
+    const w = findWorkspace(ws)!;
+    feature(ws, a, HQ1);
+    saveWorkspaceHandover(w, deps, { goal: "cart" }, HQ1, false);
+    const inA = sessionStart(a, "in-a");
+    expect(inA).toContain("estack: this repository is opted in");
+    expect(inA).not.toContain("handover");
+    expect(code(() => inRepo(a, (e) => consumeHandover(e, { session_id: "in-a" }, {}, a)))).toBe("NO_TASK");
+    // Nor is an HQ session offered a repository session's.
+    inRepo(a, (e) => {
+      startTask(e, { title: "solo", type: "feature", goal: "g", done_check: "d", actor: { session_id: "solo" }, cwd: a });
+      saveSessionHandover(e, { goal: "solo work" }, { session_id: "solo" }, false, a);
+    });
+    expect(workspaceHandovers(w, deps).map((x) => x.handover.from_session)).toEqual([HQ1.session_id]);
+    const hq = sessionStart(ws, NEW.session_id);
+    expect(hq).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: cart; a #1\)\. Call the resume tool now/);
+    expect(hq).not.toContain("solo work");
   });
 });

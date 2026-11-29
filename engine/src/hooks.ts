@@ -5,10 +5,11 @@ import { contextRatio } from "./context";
 import { checkoutOf } from "./graph";
 import type { Engine } from "./engine";
 import {
-  activityAfter, buildTaskBody, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
+  activityAfter, buildTaskBody, handoverGoal, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
   type Handover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
 import { openEngine } from "./engine";
+import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
   builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, positionals, setupTarget, shellSegments, strictest,
@@ -17,7 +18,7 @@ import {
 import { placeOf, startFolder, withEngine, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
-import { memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
+import { WORKSPACE_MARKER, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
 
 export interface HookEvent {
   hook_event_name: string; session_id: string; cwd: string; agent_id?: string; agent_type?: string;
@@ -391,24 +392,25 @@ export function postToolUse(e: Engine, ev: HookEvent): HookOutput {
   return null;
 }
 
-const MAX_CONTEXT_TASKS = 20;
+export const MAX_CONTEXT_TASKS = 20;
 
-function ctxOut(eventName: string, additionalContext: string): HookOutput {
+export function ctxOut(eventName: string, additionalContext: string): HookOutput {
   return { hookSpecificOutput: { hookEventName: eventName, additionalContext } };
 }
 
-const MAX_LISTED_HANDOVERS = 10;
+export const MAX_LISTED_HANDOVERS = 10;
 /** A handover's session that logged anything within this long may still be running. */
 const LIVE_SESSION_MS = 10 * 60 * 1000;
 /** A PreCompact handover younger than this was written for the compaction now being restored. */
-const FRESH_COMPACT_MS = 10 * 60 * 1000;
+export const FRESH_COMPACT_MS = 10 * 60 * 1000;
 
-function compactState(b: { goal?: string; plan?: string[]; decisions: { what: string; why: string }[]; open_questions: string[]; files?: string[] },
-  tasks: TaskHandoverBody[]): string[] {
+/** The recorded state after a compaction. `ref` names a task (from HQ, with its repository). */
+export function compactState(b: { goal?: string; plan?: string[]; decisions: { what: string; why: string }[]; open_questions: string[]; files?: string[] },
+  tasks: TaskHandoverBody[], ref: (t: TaskHandoverBody) => string = (t) => `#${t.task.id}`): string[] {
   const out: string[] = [];
   if (b.goal) out.push(`goal: ${b.goal}`);
   if (b.plan?.length) out.push(`plan: ${b.plan.join("; ")}`);
-  for (const t of tasks) out.push(`#${t.task.id} next: ${t.next_step ?? "none"}`);
+  for (const t of tasks) out.push(`${ref(t)} next: ${t.next_step ?? "none"}`);
   if (b.decisions.length) out.push(`decisions: ${b.decisions.map((d) => `${d.what} (${d.why})`).join("; ")}`);
   if (b.open_questions.length) out.push(`open questions: ${b.open_questions.join("; ")}`);
   const files = [...new Set([...(b.files ?? []), ...tasks.flatMap((t) => t.files)])];
@@ -417,7 +419,7 @@ function compactState(b: { goal?: string; plan?: string[]; decisions: { what: st
 }
 
 /** Elapsed time as "45s", "12m", "3h" or "2d". */
-function dur(ms: number): string {
+export function dur(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
@@ -427,11 +429,9 @@ function dur(ms: number): string {
 const since = (e: Engine, at: string) => dur(e.now().getTime() - Date.parse(at));
 
 const handoverKind = (h: Handover) => h.kind === "session" ? "session" : `task #${h.task_id}`;
-const handoverGoal = (h: Handover) =>
-  (h.body.kind === "session" ? (h.body as SessionHandoverBody).goal : (h.body as TaskHandoverBody).task.title).slice(0, 60) || "(none)";
 
 /** When the handover's session was active after saving it, and recently enough that it may still be running. */
-function stillRunning(e: Engine, h: Handover): string | null {
+export function stillRunning(e: Engine, h: Handover): string | null {
   const at = activityAfter(e, h);
   return at !== null && e.now().getTime() - Date.parse(at) < LIVE_SESSION_MS ? at : null;
 }
@@ -459,7 +459,8 @@ function handoverLines(e: Engine, ev: HookEvent): string[] {
         `estack: context was compacted; these are your open tasks as they are now. ${reread}`];
     }
     const pending = pendingHandovers(e, checkoutOf(e, ev.cwd));
-    const n = pendingHandovers(e).length - pending.length;
+    // An HQ session's rows, saved from its workspace folder, are for a session started there, not for another worktree.
+    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync(join(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
     const elsewhere = n > 0
       ? [`estack: ${n} handover${n === 1 ? " is" : "s are"} waiting in ${n === 1 ? "another worktree" : "other worktrees"} of this repository; this session is not told to take ${
         n === 1 ? "it" : "them"}. "estack handovers" lists them; resume one by handover_id only if the owner asks.`]
@@ -507,10 +508,19 @@ function boundTasks(e: Engine, ev: HookEvent, agentOnly: boolean): TaskView[] {
   return listOpen(e).filter((v) => ids.has(v.task.id));
 }
 
+/** A task as the hooks name it: from HQ, with its repository, since task ids repeat across members. */
+const taskRef = (id: number, repo?: string) => `task ${repo ? `${repo} ` : ""}#${id}`;
+
 export function userPromptSubmit(e: Engine, ev: HookEvent): HookOutput {
+  const lines = promptLines(e, ev);
+  return lines.length ? ctxOut("UserPromptSubmit", lines.join("\n")) : null;
+}
+
+/** The bound task's next step, and the handover nudge once the context is full enough. `repo` names the repository from HQ. */
+export function promptLines(e: Engine, ev: HookEvent, repo?: string): string[] {
   const v = boundTasks(e, ev, false).find((t) => t.next);
-  if (!v) return null;
-  const lines = [`estack: task #${v.task.id} next step: ${v.next!.name}`];
+  if (!v) return [];
+  const lines = [`estack: ${taskRef(v.task.id, repo)} next step: ${v.next!.name}`];
   try {
     const { threshold, window_tokens } = e.policy.handover;
     // Cheap check first: once this session was nudged on this step, the transcript need not be read.
@@ -524,11 +534,17 @@ export function userPromptSubmit(e: Engine, ev: HookEvent): HookOutput {
       lines.push(`estack: context is ${Math.round(ratio * 100)}% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.`);
     }
   } catch { /* fail open */ }
-  return ctxOut("UserPromptSubmit", lines.join("\n"));
+  return lines;
 }
 
 export function stop(e: Engine, ev: HookEvent): HookOutput {
-  if (ev.stop_hook_active) return null;
+  const reasons = stopReasons(e, ev);
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+
+/** Why the session (SubagentStop: the agent) may not stop yet. `repo` names the repository from HQ. */
+export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
+  if (ev.stop_hook_active) return [];
   const sub = ev.hook_event_name === "SubagentStop";
   const reasons: string[] = [];
   // The main session's stop skips tasks a worker agent is bound to: they run in the background and SubagentStop checks them.
@@ -546,13 +562,13 @@ export function stop(e: Engine, ev: HookEvent): HookOutput {
         if (r.code === 0) n = Number(r.stdout.trim()) || 0;
       } catch { continue; } // timeout: fail open for this task
       if (n > 0) {
-        reasons.push(`task #${t.id} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
       }
     } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
-      reasons.push(`task #${t.id}: run run_check with step test before finishing.`);
+      reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
     }
   }
-  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+  return reasons;
 }
 
 /**
@@ -575,8 +591,8 @@ export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookO
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    // The other hooks don't act from HQ yet; a repository session runs them in the event cwd's repository, as before.
-    if (place.kind === "hq") return null;
+    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's repository, as before.
+    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
         case "session-start": return sessionStart(e, ev);

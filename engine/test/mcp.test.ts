@@ -432,14 +432,17 @@ describe("in a workspace", () => {
       ["claim_status", { path: "src/a.ts" }], ["allow_edit", { task_id: 1, path: "src/a.ts", reason: "r" }],
       ["claim_symbol", { task_id: 1, name: "fmt", file: "src/a.ts" }],
       ["complete_step", { task_id: 1, step: "plan", evidence: { kind: "note", text: "p" } }], ["run_check", { task_id: 1, step: "test" }],
-      ["handover", { task_id: 1, cwd: ws }],
+      ["handover", { task_id: 1, cwd: ws }], ["resume", { task_id: 1, cwd: ws }],
     ];
     for (const [name, args] of needRepo) {
       expect((await call(name, { ...args, actor: HQ })).text, name).toBe("NO_REPO: this is a workspace session; pass repo (one of: a, b, c)");
     }
-    // A session handover and resume cover the whole workspace, so they take no repo; they are not built yet.
-    for (const [name, args] of [["handover", { goal: "g" }], ["handover", { repo: "a", goal: "g" }], ["resume", {}], ["resume", { repo: "a", handover_id: 1 }]] as const) {
-      expect((await call(name, { ...args, cwd: ws, actor: HQ })).text, name).toBe("BAD_INPUT: workspace handover is not built yet");
+    // A session handover and resume cover the whole workspace, so they take no repo; their results carry it per row.
+    expect((await call("resume", { cwd: ws, actor: HQ })).text).toBe(`NO_TASK: no workspace handover waiting in ${ws}`);
+    expect((await call("resume", { repo: "a", handover_id: 1, cwd: ws, actor: HQ })).text).toBe("NO_TASK: no workspace handover #1 waiting in a");
+    expect((await call("resume", { handover_id: 1, cwd: ws, actor: HQ })).text).toMatch(/^BAD_INPUT: pass repo and handover_id together/);
+    for (const args of [{ goal: "g" }, { repo: "a", goal: "g" }]) {
+      expect(json(await call("handover", { ...args, cwd: ws, actor: HQ })).handovers.map((h: { repo: string }) => h.repo)).toEqual(["a", "b"]);
     }
     expect((await call("start_task", feature(ws, "c", "T"))).text).toBe(`NOT_SET_UP: ${notSetUpReason(c)}`);
     expect((await call("claim_status", { repo: "nope", path: "x", actor: HQ })).text).toMatch(/^NO_REPO: no repository "nope"/);
@@ -546,9 +549,9 @@ describe("in a workspace", () => {
     const [h1, h2, h3] = ["h1", "h2", "h3"].map((session_id) => ({ session_id }));
     const f = json(await hq.call("start_task", feature(ws, "a", "Cart", { feature_key: "shop-cart", actor: h1 })));
     json(await hq.call("handover", { repo: "a", task_id: f.task.id, goal: "ship the cart", cwd: ws, actor: h1 }));
-    // HQ resume comes with Task 7, so h2 takes the task over through the real resume tool in a session started in a.
-    const inA = await connect(a);
-    expect(json(await inA.call("resume", { task_id: f.task.id, cwd: a, actor: h2 })).views.map((v: View) => v.task.id)).toEqual([f.task.id]);
+    // h2 takes the task over through HQ resume, which takes a task's handover in its repo.
+    const taken = json(await hq.call("resume", { repo: "a", task_id: f.task.id, cwd: ws, actor: h2 }));
+    expect([taken.repo, taken.handover.task_id, taken.views.map((v: View) => v.task.id)]).toEqual(["a", f.task.id, [f.task.id]]);
     expect(rows(a, "SELECT session_id, role FROM task_bindings WHERE task_id = ? ORDER BY rowid", f.task.id))
       .toEqual([{ session_id: "h1", role: "cto" }, { session_id: "h2", role: "cto" }]);
     expect(json(await hq.call("start_task", feature(ws, "b", "Cart API", { feature_key: "shop-cart", actor: h2 }))).feature_key).toBe("shop-cart");

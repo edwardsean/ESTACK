@@ -3,6 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { versionSupported } from "../src/graph";
+import { initRepo } from "../src/policy";
+import { initWorkspace } from "../src/workspace";
 import { tempDir } from "./temp";
 
 export { tempDir };
@@ -16,6 +18,33 @@ export function makeRepo(): string {
   git("config", "user.email", "test@example.com");
   git("commit", "--allow-empty", "-m", "init");
   return dir;
+}
+
+/** A member repository `name` in the workspace folder `ws`, with one commit on main; set up with estack's defaults (code map off) when asked. */
+export function makeMember(ws: string, name: string, setUp: boolean): string {
+  const dir = join(ws, name);
+  mkdirSync(dir);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+  git("init", "-b", "main");
+  git("config", "user.name", "T");
+  git("config", "user.email", "t@example.com");
+  git("commit", "--allow-empty", "-m", "init");
+  if (setUp) {
+    initRepo(dir);
+    git("add", "-A");
+    git("commit", "-m", "estack");
+  }
+  return dir;
+}
+
+/** A workspace folder with set-up members a and b, member c without estack, and the marker unless `marker` is false. */
+export function makeWorkspace(marker = true): { ws: string; a: string; b: string; c: string } {
+  const ws = tempDir("estack-ws-");
+  const a = makeMember(ws, "a", true);
+  const b = makeMember(ws, "b", true);
+  const c = makeMember(ws, "c", false);
+  if (marker) initWorkspace(ws);
+  return { ws, a, b, c };
 }
 
 import type { Exec, ExecResult } from "../src/exec";

@@ -7,12 +7,12 @@ import { activeClaims, allowEdit, claimStatus, claimSymbol, keptWorktrees, stray
 import { runCheck } from "./checks";
 import { openEngine, type Engine } from "./engine";
 import type { Exec } from "./exec";
-import { consumeHandover, saveSessionHandover, saveTaskHandover, type SessionHandoverBody } from "./handover";
+import { consumeHandover, consumeWorkspaceHandover, saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, type Handover, type MemberHandover } from "./handover";
 import { dismissDuplicate } from "./duplicates";
 import { runCodeQuery, taskContext, type CodeTool } from "./codemap";
 import { assertMayChange, bindWorker, checkFeatureKey, completeStep, ownsTask, getTask, keyHolders, listOpen, startTask, type TaskView } from "./tasks";
 import { acceptOverlap, planTasks, withdrawTask, type PlanTaskInput } from "./plan";
-import { placeOf, withEngine, workspaceStatus } from "./place";
+import { placeOf, withMember, workspaceStatus } from "./place";
 import { EngineError, actorId, type Actor } from "./types";
 import { resolveRepo, targetOf, type Member, type Workspace } from "./workspace";
 
@@ -29,7 +29,7 @@ const evidenceSchema = z.discriminatedUnion("kind", [
 ]);
 
 const repoSchema = z.string().optional()
-  .describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, resume and a session handover excepted); a repository session leaves it out or names its own");
+  .describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
 
 const text = (t: string, isError = false): Result => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 
@@ -52,9 +52,20 @@ function memberCwd(member: Member, cwd: string | undefined): string {
   return t.kind === "repo" && t.root === member.root ? cwd : member.root;
 }
 
-const workspaceHandover = (): never => {
-  throw new EngineError("BAD_INPUT", "workspace handover is not built yet");
+type HandoverArgs = {
+  task_id?: number; goal?: string; plan?: string[]; decisions?: { what: string; why: string }[]; open_questions?: string[];
+  files?: string[]; workers_done?: boolean; cwd?: string; repo?: string; actor?: Actor;
 };
+const HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
+const withRepo = ({ repo, handover }: MemberHandover) => ({ repo, ...handover });
+
+/** What the resuming agent does next. From HQ each task is named with its repository. */
+function resumeInstructions(handover: Handover | null, views: { repo?: string; view: TaskView }[]): string {
+  const body = handover?.body;
+  const goal = (body?.kind === "session" ? body.goal : "") || (views.length === 1 ? views[0].view.task.goal : "") || "(none recorded)";
+  const next = views.map(({ repo, view: v }) => `${repo ? `${repo} ` : ""}#${v.task.id} ${v.next ? v.next.name : "done"}`).join(", ");
+  return `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
+}
 
 export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date } = {}): McpServer {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
@@ -111,12 +122,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   function refuseTakenKey(e: Engine, key: string, actor: Actor, hq: InMember): void {
     const holders = new Set(keyHolders(e, key));
     for (const m of hq ? hq.workspace.members.filter((x) => x.set_up && x.root !== e.repo.root) : []) {
-      try {
-        for (const s of withEngine(m.root, deps, (x) => keyHolders(x, key))) holders.add(s);
-      } catch (x) {
-        const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
-        throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
-      }
+      for (const s of withMember(m, deps, (x) => keyHolders(x, key))) holders.add(s);
     }
     if (holders.size > 0 && !holders.has(actor.session_id)) {
       throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
@@ -255,7 +261,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   }, undefined, (a) => a.task_id));
 
   server.registerTool("handover", {
-    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session.",
+    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
     inputSchema: {
       task_id: z.number().int().optional(),
       goal: z.string().optional().describe("the owner's goal for the session"),
@@ -267,28 +273,41 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       cwd: z.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { task_id?: number; goal?: string; plan?: string[]; decisions?: { what: string; why: string }[]; open_questions?: string[]; files?: string[]; workers_done?: boolean; cwd?: string; repo?: string; actor?: Actor }, actor) => {
+  }, tool((e, a: HandoverArgs, actor) => {
     const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
     const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
-    return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }, { when: (a) => a.task_id === undefined, run: workspaceHandover }, (a) => a.task_id));
+    return { ...h, next: HANDOVER_SAVED };
+  }, {
+    // From HQ a session handover goes into the members the session works in (section 16).
+    when: (a) => a.task_id === undefined,
+    run: (ws, a, actor) => {
+      const { task_id: _t, actor: _actor, cwd: _cwd, repo: _repo, ...input } = a;
+      return { handovers: saveWorkspaceHandover(ws, deps, input, actor, false).map(withRepo), next: HANDOVER_SAVED };
+    },
+  }, (a) => a.task_id));
 
   server.registerTool("resume", {
-    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
+    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session. From a workspace folder it takes one session's handover in every repository; handover_id then comes with repo.",
     inputSchema: {
       task_id: z.number().int().optional(),
-      handover_id: z.number().int().optional().describe("the handover the owner chose, from the start-of-session list"),
+      handover_id: z.number().int().optional().describe("the handover the owner chose, from the start-of-session list (from a workspace folder, with its repo)"),
       cwd: z.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { task_id?: number; handover_id?: number; cwd?: string; actor?: Actor }, actor) => {
+  }, tool((e, a: { task_id?: number; handover_id?: number; cwd?: string; repo?: string; actor?: Actor }, actor) => {
     const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
-    const body = handover?.body;
-    const goal = (body?.kind === "session" ? (body as SessionHandoverBody).goal : "") || (views.length === 1 ? views[0].task.goal : "") || "(none recorded)";
-    const next = views.map((v) => (v.next ? `#${v.task.id} ${v.next.name}` : `#${v.task.id} done`)).join(", ");
-    const instructions = `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
-    return { handover, views, instructions };
-  }, { when: () => true, run: workspaceHandover }));
+    return { handover, views, instructions: resumeInstructions(handover, views.map((view) => ({ view }))) };
+  }, {
+    // From HQ, resume without task_id takes one session's handover across the members; a task's goes to its repo.
+    when: (a) => a.task_id === undefined,
+    run: (ws, a, actor) => {
+      const { handovers, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
+      return {
+        handovers: handovers.map(withRepo), views: views.map(({ repo, view }) => ({ repo, ...view })),
+        instructions: resumeInstructions(handovers[0]?.handover ?? null, views),
+      };
+    },
+  }));
 
   return server;
 }

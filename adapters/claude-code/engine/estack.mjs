@@ -14594,7 +14594,7 @@ var require_dist2 = __commonJS({
 
 // engine/src/cli.ts
 import { readFileSync as readFileSync5, realpathSync as realpathSync7, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join12, resolve as resolve7 } from "node:path";
+import { join as join13, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
@@ -34630,8 +34630,8 @@ function openEngine(cwd, deps = {}) {
 }
 
 // engine/src/hooks.ts
-import { existsSync as existsSync10, realpathSync as realpathSync5 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join9, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
+import { dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
@@ -36547,6 +36547,193 @@ function contextRatio(transcriptPath, windowTokens) {
   return t <= FALLBACK_WINDOW_TOKENS ? t / FALLBACK_WINDOW_TOKENS : null;
 }
 
+// engine/src/place.ts
+import { realpathSync as realpathSync4 } from "node:fs";
+
+// engine/src/workspace.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
+var WORKSPACE_MARKER = ".estack-workspace.yaml";
+var MARKER_LEVELS = 3;
+var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+var isDir = (p) => {
+  try {
+    return statSync2(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+var GitInterrupted = class extends EngineError {
+  constructor(message) {
+    super("NOT_A_REPO", message);
+  }
+};
+function strictCommonRoot(dir) {
+  const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: HOOK_GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, LC_ALL: "C" }
+  });
+  const stderr = (r.stderr ?? "").trim();
+  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
+  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
+  if (common) return realpathSync3(dirname3(common));
+  const timedOut = r.error?.code === "ETIMEDOUT";
+  if (timedOut || r.signal !== null) {
+    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
+  }
+  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
+}
+function commonRoot(dir) {
+  try {
+    return strictCommonRoot(dir);
+  } catch {
+    return null;
+  }
+}
+var setUp = (root) => existsSync8(join8(root, ".estack", "policy.yaml"));
+function nearestFolder(path) {
+  let p = resolve3(path);
+  while (!isDir(p)) {
+    const up = dirname3(p);
+    if (up === p) break;
+    p = up;
+  }
+  return realpathSync3(p);
+}
+function listMembers(root) {
+  const base = realpathSync3(root);
+  const members2 = [];
+  for (const name of readdirSync(base)) {
+    const folder = join8(base, name);
+    if (!isDir(folder)) continue;
+    let real2;
+    try {
+      real2 = realpathSync3(folder);
+    } catch {
+      continue;
+    }
+    if (dirname3(real2) !== base || commonRoot(real2) !== real2) continue;
+    members2.push({ name, root: real2, set_up: setUp(real2) });
+  }
+  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+function findWorkspace(start) {
+  let dir = nearestFolder(start);
+  for (let level = 0; level <= MARKER_LEVELS; level++) {
+    if (existsSync8(join8(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
+      return { root: dir, members: listMembers(dir) };
+    }
+    const up = dirname3(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+function targetOf(path) {
+  const root = strictCommonRoot(nearestFolder(path));
+  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
+}
+function memberOf(ws, root) {
+  let real2 = root;
+  try {
+    real2 = realpathSync3(root);
+  } catch {
+  }
+  return ws.members.find((m) => m.root === real2) ?? null;
+}
+var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
+var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
+function resolveRepo(ws, repo) {
+  let member = ws.members.find((m) => m.name === repo) ?? null;
+  if (!member) {
+    const t = targetOf(isAbsolute3(repo) ? repo : join8(ws.root, repo));
+    if (t.kind === "repo") member = memberOf(ws, t.root);
+  }
+  if (!member) {
+    const names = ws.members.map((m) => m.name).join(", ") || "none";
+    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
+  }
+  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
+  return member;
+}
+function initWorkspace(folder) {
+  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
+  const root = realpathSync3(folder);
+  if (commonRoot(root) !== null) {
+    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
+  }
+  const marker = join8(root, WORKSPACE_MARKER);
+  const created = !existsSync8(marker);
+  if (created) writeFileSync3(marker, MARKER_CONTENT);
+  return { workspace: root, created, members: listMembers(root) };
+}
+function suggestedDenyRules(ws) {
+  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
+}
+
+// engine/src/place.ts
+function placeOf(start) {
+  const ws = findWorkspace(start);
+  let t;
+  try {
+    t = targetOf(start);
+  } catch (x) {
+    if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
+    t = { kind: "outside" };
+  }
+  if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
+  if (ws !== null) {
+    let real2 = start;
+    try {
+      real2 = realpathSync4(start);
+    } catch {
+    }
+    if (real2 === ws.root) return { kind: "hq", workspace: ws };
+  }
+  return { kind: "dormant" };
+}
+function startFolder(ev, deps) {
+  return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
+}
+function withEngine(root, deps, fn) {
+  const e = openEngine(root, deps);
+  try {
+    return fn(e);
+  } finally {
+    e.db.close();
+  }
+}
+function withMember(m, deps, fn) {
+  try {
+    return withEngine(m.root, deps, fn);
+  } catch (x) {
+    const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
+    throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+  }
+}
+function workspaceStatus(ws, deps, session_id) {
+  const repos = ws.members.map((m) => {
+    if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
+    return withEngine(m.root, deps, (e) => {
+      refreshStatus(e);
+      return {
+        repo: m.name,
+        path: m.root,
+        set_up: true,
+        tasks: listOpen(e).map((t) => session_id === void 0 ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) }),
+        claims: activeClaims(e),
+        kept_worktrees: keptWorktrees(e),
+        stray_worktrees: strayWorktrees(e)
+      };
+    });
+  });
+  return { workspace: ws.root, repos };
+}
+
 // engine/src/handover.ts
 var MAX_COMMITS = 30;
 var MAX_FILES = 50;
@@ -36651,20 +36838,16 @@ function lastConsumedBy(e, session_id) {
   const row = e.db.prepare("SELECT * FROM handovers WHERE kind = 'session' AND consumed_by LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1").get(`${session_id.replace(/[\\%_]/g, "\\$&")}/%`);
   return row ? toHandover(row) : null;
 }
-function saveSessionHandover(e, input2, actor, auto = false, cwd) {
-  if (!input2.workers_done && !auto) {
-    const busy = busyWorkerTasks(e, actor.session_id);
-    if (busy.length > 0) {
-      const noTest = busy.some((v) => !v.steps.some((s) => s.name === "test"));
-      throw new EngineError(
-        "BAD_EVIDENCE",
-        `workers are still mid-task: ${busy.map((v) => `#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
-      );
-    }
-  }
-  const prev = auto ? latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id) : null;
+function busyRefusal(busy) {
+  const noTest = busy.some(({ v }) => !v.steps.some((s) => s.name === "test"));
+  return new EngineError(
+    "BAD_EVIDENCE",
+    `workers are still mid-task: ${busy.map(({ repo, v }) => `${repo ? `${repo} ` : ""}#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
+  );
+}
+function carriedInput(input2, prev) {
   const pb = prev?.body;
-  const merged = {
+  return {
     ...input2,
     goal: input2.goal ?? pb?.goal,
     plan: input2.plan ?? pb?.plan,
@@ -36672,8 +36855,10 @@ function saveSessionHandover(e, input2, actor, auto = false, cwd) {
     open_questions: input2.open_questions ?? pb?.open_questions,
     files: input2.files ?? pb?.files?.filter((f) => !/^\+\d+ more$/.test(f))
   };
+}
+function sessionBody(e, merged, actor, auto) {
   const tasks = sessionTasks(e, actor.session_id).map((v) => buildTaskBody(e, v, {}, actor, auto));
-  const body = {
+  return {
     kind: "session",
     auto,
     created_at: iso3(e),
@@ -36685,8 +36870,49 @@ function saveSessionHandover(e, input2, actor, auto = false, cwd) {
     files: cap([...new Set(merged.files ?? [])].sort(), MAX_FILES),
     tasks
   };
+}
+function saveSessionHandover(e, input2, actor, auto = false, cwd) {
+  if (!input2.workers_done && !auto) {
+    const busy = busyWorkerTasks(e, actor.session_id);
+    if (busy.length > 0) throw busyRefusal(busy.map((v) => ({ v })));
+  }
+  const prev = auto ? latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id) : null;
+  const body = sessionBody(e, carriedInput(input2, prev), actor, auto);
   const checkout = checkoutOf(e, cwd ?? e.cwd);
   return tx(e, () => insertHandover(e, "session", null, actor, auto, body, checkout));
+}
+var newest = (hs) => hs.reduce((best, h) => h && (!best || h.created_at > best.created_at) ? h : best, null);
+function eachMember(members2, deps, done, fn) {
+  const out = [];
+  for (const m of members2) {
+    try {
+      out.push(withMember(m, deps, (e) => fn(e, m)));
+    } catch (x) {
+      if (out.length === 0) throw x;
+      const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${members2.slice(0, out.length).map((d) => d.name).join(", ")}, and stays there)`;
+      throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+    }
+  }
+  return out;
+}
+function saveWorkspaceHandover(ws, deps, input2, actor, auto) {
+  const setUp3 = ws.members.filter((m) => m.set_up);
+  if (setUp3.length === 0) throw new EngineError("NOT_SET_UP", `no member of ${ws.root} is set up, so there is nowhere to save the handover`);
+  const seen = setUp3.map((m) => withMember(m, deps, (e) => ({
+    m,
+    holds: sessionTasks(e, actor.session_id).length > 0,
+    busy: input2.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
+    own: auto ? latestSessionHandover(e, actor.session_id) : null,
+    consumed: auto ? lastConsumedBy(e, actor.session_id) : null
+  })));
+  const busy = seen.flatMap((s) => s.busy);
+  if (busy.length > 0) throw busyRefusal(busy);
+  const merged = carriedInput(input2, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
+  const targets = seen.some((s) => s.holds) ? seen.filter((s) => s.holds).map((s) => s.m) : setUp3;
+  return eachMember(targets, deps, "the handover was saved", (e, m) => {
+    const body = sessionBody(e, merged, actor, auto);
+    return { repo: m.name, handover: tx(e, () => insertHandover(e, "session", null, actor, auto, body, ws.root)) };
+  });
 }
 function openBoundIds(e, session_id) {
   return e.db.prepare(
@@ -36722,6 +36948,41 @@ function pendingHandovers(e, checkout) {
 function savedIn(e, h) {
   if (h.checkout) return h.checkout;
   return h.kind === "task" ? h.body.task.cwd : e.repo.root;
+}
+function workspaceHandovers(ws, deps) {
+  return ws.members.filter((m) => m.set_up).flatMap((m) => withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover }))));
+}
+function groupBySession(rows) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of rows) groups.set(r.handover.from_session, [...groups.get(r.handover.from_session) ?? [], r]);
+  return [...groups.values()];
+}
+var groupRows = (g) => g.map((r) => `${r.repo} #${r.handover.id}`).join(", ");
+var handoverGoal = (h) => (h.body.kind === "session" ? h.body.goal : h.body.task.title).slice(0, 60) || "(none)";
+function pickGroup(ws, groups, sel) {
+  if (sel.repo === void 0 && sel.handover_id === void 0) {
+    if (groups.length === 0) throw new EngineError("NO_TASK", `no workspace handover waiting in ${ws.root}`);
+    if (groups.length > 1) {
+      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => `${groupRows(g)} (from ${g[0].handover.from_session.slice(0, 8)}, goal: ${handoverGoal(g[0].handover)})`).join("; ")}; pass repo and handover_id (ask the owner which)`);
+    }
+    return groups[0];
+  }
+  if (sel.repo === void 0 || sel.handover_id === void 0) {
+    throw new EngineError("BAD_INPUT", "pass repo and handover_id together; a handover id is one repository's");
+  }
+  const repo = resolveRepo(ws, sel.repo).name;
+  const group = groups.find((g) => g.some((r) => r.repo === repo && r.handover.id === sel.handover_id));
+  if (!group) throw new EngineError("NO_TASK", `no workspace handover #${sel.handover_id} waiting in ${repo}`);
+  return group;
+}
+function consumeWorkspaceHandover(ws, deps, actor, sel = {}) {
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps)), sel);
+  const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
+  const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) => ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name) }) }));
+  return {
+    handovers: results.map(({ repo, handover }) => ({ repo, handover })),
+    views: results.flatMap(({ repo, views }) => views.map((view2) => ({ repo, view: view2 })))
+  };
 }
 function consumeHandover(e, actor, sel = {}, cwd) {
   const { task_id, handover_id } = sel;
@@ -36787,8 +37048,127 @@ function consumeHandover(e, actor, sel = {}, cwd) {
   return result;
 }
 
+// engine/src/hqhooks.ts
+import { existsSync as existsSync9 } from "node:fs";
+import { join as join9 } from "node:path";
+function hqHook(name, ws, ev, deps) {
+  switch (name) {
+    case "session-start":
+      return sessionStart(ws, ev, deps);
+    case "pre-compact":
+      return preCompact(ws, ev, deps);
+    case "user-prompt-submit":
+      return promptSubmit(ws, ev, deps);
+    case "stop":
+      return stop(ws, { ...ev, hook_event_name: "Stop" }, deps);
+    case "subagent-stop":
+      return stop(ws, { ...ev, hook_event_name: "SubagentStop" }, deps);
+    default:
+      return null;
+  }
+}
+var setUp2 = (ws) => ws.members.filter((m) => m.set_up);
+function inBound(ws, ev, deps, agentOnly, fn) {
+  const out = [];
+  for (const m of setUp2(ws)) {
+    try {
+      withEngine(m.root, deps, (e) => {
+        const bound = agentOnly ? e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? AND agent_id IS ? LIMIT 1").get(ev.session_id, ev.agent_id ?? null) : e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? LIMIT 1").get(ev.session_id);
+        if (bound) out.push(fn(e, m));
+      });
+    } catch {
+    }
+  }
+  return out;
+}
+function promptSubmit(ws, ev, deps) {
+  const lines2 = [...new Set(inBound(ws, ev, deps, false, (e, m) => promptLines(e, ev, m.name)).flat())];
+  return lines2.length ? ctxOut("UserPromptSubmit", lines2.join("\n")) : null;
+}
+function stop(ws, ev, deps) {
+  const reasons = inBound(ws, ev, deps, ev.hook_event_name === "SubagentStop", (e, m) => stopReasons(e, ev, m.name)).flat();
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+function preCompact(ws, ev, deps) {
+  try {
+    const holds = !ev.agent_id && inBound(ws, ev, deps, false, (e) => sessionTasks(e, ev.session_id).length > 0).some(Boolean);
+    if (holds) saveWorkspaceHandover(ws, deps, {}, { session_id: ev.session_id }, true);
+  } catch {
+  }
+  return null;
+}
+function sessionStart(ws, ev, deps) {
+  const lines2 = [`estack: workspace ${ws.root}. Rules follow the repository each action touches; pass repo to estack tools.`];
+  const briefs = [];
+  for (const m of setUp2(ws)) {
+    try {
+      lines2.push(withEngine(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
+    } catch (x) {
+      lines2.push(`${m.name}: estack can't read it (${(x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ")})`);
+    }
+    const brief = join9(m.root, ".estack", "brief.md");
+    if (existsSync9(brief)) briefs.push(`brief: ${brief}`);
+  }
+  const bare = ws.members.filter((m) => !m.set_up).map((m) => m.name);
+  if (bare.length) lines2.push(`not set up (agents can't change these here): ${bare.join(", ")}`);
+  lines2.push(...ev.source === "compact" ? compactLines(ws, ev, deps) : waitingLines(ws, deps), ...briefs);
+  return ctxOut("SessionStart", lines2.join("\n"));
+}
+function memberLine(e, m, session_id) {
+  const open2 = listOpen(e);
+  const features = open2.filter((v) => v.task.parent_id === null);
+  const listed = features.slice(0, MAX_CONTEXT_TASKS).map(({ task: t }) => `feature #${t.id} ${t.title}${t.feature_key ? ` [${t.feature_key}]` : ""} (${ownsTask(e, session_id, t.id) ? "yours" : "another session"})`);
+  if (features.length > MAX_CONTEXT_TASKS) listed.push(`+${features.length - MAX_CONTEXT_TASKS} more`);
+  return `${m.name}: ${open2.length} open${listed.length ? ` (${listed.join(", ")})` : ""}`;
+}
+function waitingLines(ws, deps) {
+  try {
+    const groups = groupBySession(workspaceHandovers(ws, deps));
+    if (groups.length === 0) return [];
+    const now = (deps.now ?? (() => /* @__PURE__ */ new Date()))().getTime();
+    const ago = (at) => dur(now - Date.parse(at));
+    const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo), deps, (e) => stillRunning(e, r.handover))).reduce((latest, at) => at && (!latest || at > latest) ? at : latest, null));
+    if (groups.length === 1 && active[0] === null) {
+      const h = groups[0][0].handover;
+      return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
+    }
+    const extra = groups.length - MAX_LISTED_HANDOVERS;
+    return [
+      ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
+        const h = g[0].handover;
+        return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
+      }),
+      ...extra > 0 ? [`+${extra} more`] : [],
+      groups.length === 1 ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id." : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id."
+    ];
+  } catch {
+  }
+  return [];
+}
+function compactLines(ws, ev, deps) {
+  const repoOf = /* @__PURE__ */ new Map();
+  let shared = null;
+  const tasks = inBound(ws, ev, deps, false, (e, m) => {
+    const open2 = sessionTasks(e, ev.session_id);
+    if (open2.length === 0) return [];
+    const h = latestSessionHandover(e, ev.session_id);
+    const fresh = h?.auto && h.checkout === ws.root && e.now().getTime() - Date.parse(h.created_at) < FRESH_COMPACT_MS ? h.body : null;
+    if (fresh && (!shared || fresh.created_at > shared.created_at)) shared = fresh;
+    const bodies = fresh ? fresh.tasks : open2.map((v) => buildTaskBody(e, v, {}, { session_id: ev.session_id }, true));
+    return bodies.map((t) => {
+      const b = { ...t, files: t.files.map((f) => /^\+\d+ more$/.test(f) ? f : join9(t.task.cwd, f)) };
+      repoOf.set(b, m.name);
+      return b;
+    });
+  }).flat();
+  if (tasks.length === 0) return [];
+  const ref = (t) => `${repoOf.get(t)} #${t.task.id}`;
+  const reread = "Re-read the listed files before changing anything.";
+  return shared ? [...compactState(shared, tasks, ref), `estack: context was compacted; this is the recorded state of your work. ${reread}`] : [...compactState({ decisions: [], open_questions: [] }, tasks, ref), `estack: context was compacted; these are your open tasks as they are now. ${reread}`];
+}
+
 // engine/src/mapfirst.ts
-import { existsSync as existsSync8, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync10, statSync as statSync3 } from "node:fs";
 import { relative as relative2, sep as sep2 } from "node:path";
 var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep"]);
 function readPath(ev) {
@@ -36806,7 +37186,7 @@ function preRead(e, ev) {
     const isRead = ev.tool_name === "Read";
     const abs = readPath(ev);
     if (abs === null) return null;
-    const top = runBounded(e, existsSync8(abs) && statSync2(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
+    const top = runBounded(e, existsSync10(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();
     if (workerSession) {
@@ -36840,185 +37220,6 @@ function preRead(e, ev) {
   } catch {
     return null;
   }
-}
-
-// engine/src/place.ts
-import { realpathSync as realpathSync4 } from "node:fs";
-
-// engine/src/workspace.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync9, readdirSync, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
-var WORKSPACE_MARKER = ".estack-workspace.yaml";
-var MARKER_LEVELS = 3;
-var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
-var isDir = (p) => {
-  try {
-    return statSync3(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-var GitInterrupted = class extends EngineError {
-  constructor(message) {
-    super("NOT_A_REPO", message);
-  }
-};
-function strictCommonRoot(dir) {
-  const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: HOOK_GIT_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-    env: { ...process.env, LC_ALL: "C" }
-  });
-  const stderr = (r.stderr ?? "").trim();
-  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
-  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (common) return realpathSync3(dirname3(common));
-  const timedOut = r.error?.code === "ETIMEDOUT";
-  if (timedOut || r.signal !== null) {
-    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
-  }
-  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
-}
-function commonRoot(dir) {
-  try {
-    return strictCommonRoot(dir);
-  } catch {
-    return null;
-  }
-}
-var setUp = (root) => existsSync9(join8(root, ".estack", "policy.yaml"));
-function nearestFolder(path) {
-  let p = resolve3(path);
-  while (!isDir(p)) {
-    const up = dirname3(p);
-    if (up === p) break;
-    p = up;
-  }
-  return realpathSync3(p);
-}
-function listMembers(root) {
-  const base = realpathSync3(root);
-  const members2 = [];
-  for (const name of readdirSync(base)) {
-    const folder = join8(base, name);
-    if (!isDir(folder)) continue;
-    let real2;
-    try {
-      real2 = realpathSync3(folder);
-    } catch {
-      continue;
-    }
-    if (dirname3(real2) !== base || commonRoot(real2) !== real2) continue;
-    members2.push({ name, root: real2, set_up: setUp(real2) });
-  }
-  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-}
-function findWorkspace(start) {
-  let dir = nearestFolder(start);
-  for (let level = 0; level <= MARKER_LEVELS; level++) {
-    if (existsSync9(join8(dir, WORKSPACE_MARKER)) && commonRoot(dir) === null) {
-      return { root: dir, members: listMembers(dir) };
-    }
-    const up = dirname3(dir);
-    if (up === dir) break;
-    dir = up;
-  }
-  return null;
-}
-function targetOf(path) {
-  const root = strictCommonRoot(nearestFolder(path));
-  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
-}
-function memberOf(ws, root) {
-  let real2 = root;
-  try {
-    real2 = realpathSync3(root);
-  } catch {
-  }
-  return ws.members.find((m) => m.root === real2) ?? null;
-}
-var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
-var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
-function resolveRepo(ws, repo) {
-  let member = ws.members.find((m) => m.name === repo) ?? null;
-  if (!member) {
-    const t = targetOf(isAbsolute3(repo) ? repo : join8(ws.root, repo));
-    if (t.kind === "repo") member = memberOf(ws, t.root);
-  }
-  if (!member) {
-    const names = ws.members.map((m) => m.name).join(", ") || "none";
-    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
-  }
-  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
-  return member;
-}
-function initWorkspace(folder) {
-  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
-  const root = realpathSync3(folder);
-  if (commonRoot(root) !== null) {
-    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
-  }
-  const marker = join8(root, WORKSPACE_MARKER);
-  const created = !existsSync9(marker);
-  if (created) writeFileSync3(marker, MARKER_CONTENT);
-  return { workspace: root, created, members: listMembers(root) };
-}
-function suggestedDenyRules(ws) {
-  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
-}
-
-// engine/src/place.ts
-function placeOf(start) {
-  const ws = findWorkspace(start);
-  let t;
-  try {
-    t = targetOf(start);
-  } catch (x) {
-    if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
-    t = { kind: "outside" };
-  }
-  if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
-  if (ws !== null) {
-    let real2 = start;
-    try {
-      real2 = realpathSync4(start);
-    } catch {
-    }
-    if (real2 === ws.root) return { kind: "hq", workspace: ws };
-  }
-  return { kind: "dormant" };
-}
-function startFolder(ev, deps) {
-  return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
-}
-function withEngine(root, deps, fn) {
-  const e = openEngine(root, deps);
-  try {
-    return fn(e);
-  } finally {
-    e.db.close();
-  }
-}
-function workspaceStatus(ws, deps, session_id) {
-  const repos = ws.members.map((m) => {
-    if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
-    return withEngine(m.root, deps, (e) => {
-      refreshStatus(e);
-      return {
-        repo: m.name,
-        path: m.root,
-        set_up: true,
-        tasks: listOpen(e).map((t) => session_id === void 0 ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) }),
-        claims: activeClaims(e),
-        kept_worktrees: keptWorktrees(e),
-        stray_worktrees: strayWorktrees(e)
-      };
-    });
-  });
-  return { workspace: ws.root, repos };
 }
 
 // engine/src/hooks.ts
@@ -37058,17 +37259,17 @@ function resolveReal(cwd, p) {
   const abs = resolve4(cwd, p);
   let d = abs;
   const rest = [];
-  while (!existsSync10(d)) {
+  while (!existsSync11(d)) {
     const up = dirname4(d);
     if (up === d) return abs;
     rest.unshift(d.slice(up.length + 1));
     d = up;
   }
-  return join9(realpathSync5(d), ...rest);
+  return join10(realpathSync5(d), ...rest);
 }
 function nearestDir(p) {
   let d = dirname4(p);
-  while (!existsSync10(d)) {
+  while (!existsSync11(d)) {
     const up = dirname4(d);
     if (up === d) break;
     d = up;
@@ -37312,11 +37513,11 @@ function ctxOut(eventName, additionalContext) {
 var MAX_LISTED_HANDOVERS = 10;
 var LIVE_SESSION_MS = 10 * 60 * 1e3;
 var FRESH_COMPACT_MS = 10 * 60 * 1e3;
-function compactState(b, tasks) {
+function compactState(b, tasks, ref = (t) => `#${t.task.id}`) {
   const out = [];
   if (b.goal) out.push(`goal: ${b.goal}`);
   if (b.plan?.length) out.push(`plan: ${b.plan.join("; ")}`);
-  for (const t of tasks) out.push(`#${t.task.id} next: ${t.next_step ?? "none"}`);
+  for (const t of tasks) out.push(`${ref(t)} next: ${t.next_step ?? "none"}`);
   if (b.decisions.length) out.push(`decisions: ${b.decisions.map((d) => `${d.what} (${d.why})`).join("; ")}`);
   if (b.open_questions.length) out.push(`open questions: ${b.open_questions.join("; ")}`);
   const files = [.../* @__PURE__ */ new Set([...b.files ?? [], ...tasks.flatMap((t) => t.files)])];
@@ -37332,7 +37533,6 @@ function dur(ms) {
 }
 var since = (e, at) => dur(e.now().getTime() - Date.parse(at));
 var handoverKind = (h) => h.kind === "session" ? "session" : `task #${h.task_id}`;
-var handoverGoal = (h) => (h.body.kind === "session" ? h.body.goal : h.body.task.title).slice(0, 60) || "(none)";
 function stillRunning(e, h) {
   const at = activityAfter(e, h);
   return at !== null && e.now().getTime() - Date.parse(at) < LIVE_SESSION_MS ? at : null;
@@ -37359,7 +37559,7 @@ function handoverLines(e, ev) {
       ];
     }
     const pending = pendingHandovers(e, checkoutOf(e, ev.cwd));
-    const n = pendingHandovers(e).length - pending.length;
+    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync11(join10(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
     const elsewhere = n > 0 ? [`estack: ${n} handover${n === 1 ? " is" : "s are"} waiting in ${n === 1 ? "another worktree" : "other worktrees"} of this repository; this session is not told to take ${n === 1 ? "it" : "them"}. "estack handovers" lists them; resume one by handover_id only if the owner asks.`] : [];
     if (pending.length === 1 && stillRunning(e, pending[0]) === null) {
       const h = pending[0];
@@ -37379,13 +37579,13 @@ function handoverLines(e, ev) {
   }
   return [];
 }
-function sessionStart(e, ev) {
+function sessionStart2(e, ev) {
   const head = "estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.";
   const open2 = listOpen(e).slice(0, MAX_CONTEXT_TASKS);
   const lines2 = open2.length ? open2.map((v) => `#${v.task.id} [${v.task.type}] ${v.task.title} (${v.task.branch}) next: ${v.next?.name ?? "none"}`) : ["no open tasks"];
   return ctxOut("SessionStart", [head, ...lines2, ...handoverLines(e, ev)].join("\n"));
 }
-function preCompact(e, ev) {
+function preCompact2(e, ev) {
   try {
     if (!ev.agent_id && sessionTasks(e, ev.session_id).length > 0) saveSessionHandover(e, {}, { session_id: ev.session_id }, true, ev.cwd);
   } catch {
@@ -37396,10 +37596,15 @@ function boundTasks(e, ev, agentOnly) {
   const ids = new Set(e.db.prepare("SELECT task_id, agent_id FROM task_bindings WHERE session_id = ?").all(ev.session_id).filter((b) => !agentOnly || b.agent_id === (ev.agent_id ?? null)).map((b) => b.task_id));
   return listOpen(e).filter((v) => ids.has(v.task.id));
 }
+var taskRef = (id, repo) => `task ${repo ? `${repo} ` : ""}#${id}`;
 function userPromptSubmit(e, ev) {
+  const lines2 = promptLines(e, ev);
+  return lines2.length ? ctxOut("UserPromptSubmit", lines2.join("\n")) : null;
+}
+function promptLines(e, ev, repo) {
   const v = boundTasks(e, ev, false).find((t) => t.next);
-  if (!v) return null;
-  const lines2 = [`estack: task #${v.task.id} next step: ${v.next.name}`];
+  if (!v) return [];
+  const lines2 = [`estack: ${taskRef(v.task.id, repo)} next step: ${v.next.name}`];
   try {
     const { threshold, window_tokens } = e.policy.handover;
     const seen = e.db.prepare(
@@ -37413,10 +37618,14 @@ function userPromptSubmit(e, ev) {
     }
   } catch {
   }
-  return ctxOut("UserPromptSubmit", lines2.join("\n"));
+  return lines2;
 }
-function stop(e, ev) {
-  if (ev.stop_hook_active) return null;
+function stop2(e, ev) {
+  const reasons = stopReasons(e, ev);
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+function stopReasons(e, ev, repo) {
+  if (ev.stop_hook_active) return [];
   const sub = ev.hook_event_name === "SubagentStop";
   const reasons = [];
   const worked = sub ? /* @__PURE__ */ new Set() : new Set(e.db.prepare("SELECT DISTINCT task_id FROM task_bindings WHERE agent_id IS NOT NULL").all().map((r) => r.task_id));
@@ -37434,13 +37643,13 @@ function stop(e, ev) {
         continue;
       }
       if (n > 0) {
-        reasons.push(`task #${t.id} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
       }
     } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
-      reasons.push(`task #${t.id}: run run_check with step test before finishing.`);
+      reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
     }
   }
-  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+  return reasons;
 }
 function sessionPlace(ev, deps) {
   const start = startFolder(ev, deps);
@@ -37456,19 +37665,19 @@ function runHook(name, ev, deps = {}) {
     if (place.kind === "dormant") return null;
     if (name === "pre-tool-use") return preToolUse(place, ev, deps);
     if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    if (place.kind === "hq") return null;
+    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
         case "session-start":
-          return sessionStart(e, ev);
+          return sessionStart2(e, ev);
         case "pre-compact":
-          return preCompact(e, ev);
+          return preCompact2(e, ev);
         case "user-prompt-submit":
           return userPromptSubmit(e, ev);
         case "stop":
-          return stop(e, { ...ev, hook_event_name: "Stop" });
+          return stop2(e, { ...ev, hook_event_name: "Stop" });
         case "subagent-stop":
-          return stop(e, { ...ev, hook_event_name: "SubagentStop" });
+          return stop2(e, { ...ev, hook_event_name: "SubagentStop" });
         default:
           return null;
       }
@@ -37539,7 +37748,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute6, join as join10 } from "node:path";
+import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47224,7 +47433,7 @@ var StdioServerTransport = class {
 };
 
 // engine/src/codemap.ts
-import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
+import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
 import { isAbsolute as isAbsolute5, relative as relative4, resolve as resolve5, sep as sep4 } from "node:path";
 var MAX_LIST = 40;
 var MAX_MATCHES = 15;
@@ -47238,7 +47447,7 @@ function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
-var real = (p) => existsSync11(p) ? realpathSync6(p) : p;
+var real = (p) => existsSync12(p) ? realpathSync6(p) : p;
 function mapPath(g, path) {
   const root = real(g.checkout);
   const rel = relative4(root, real(resolve5(root, path))).split(sep4).join("/");
@@ -47439,10 +47648,10 @@ var evidenceSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("review"), verdict: external_exports.enum(["approve", "changes"]), findings: external_exports.string() }),
   external_exports.object({ kind: external_exports.literal("merged") })
 ]);
-var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, resume and a session handover excepted); a repository session leaves it out or names its own");
+var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join10(dirname5(own2), repo));
+  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname5(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -47450,9 +47659,14 @@ function memberCwd(member, cwd) {
   const t = targetOf(cwd);
   return t.kind === "repo" && t.root === member.root ? cwd : member.root;
 }
-var workspaceHandover = () => {
-  throw new EngineError("BAD_INPUT", "workspace handover is not built yet");
-};
+var HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
+var withRepo = ({ repo, handover }) => ({ repo, ...handover });
+function resumeInstructions(handover, views) {
+  const body = handover?.body;
+  const goal = (body?.kind === "session" ? body.goal : "") || (views.length === 1 ? views[0].view.task.goal : "") || "(none recorded)";
+  const next = views.map(({ repo, view: v }) => `${repo ? `${repo} ` : ""}#${v.task.id} ${v.next ? v.next.name : "done"}`).join(", ");
+  return `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
+}
 function createServer(cwd, deps = {}) {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
   function tool(fn, whole, mine) {
@@ -47496,12 +47710,7 @@ function createServer(cwd, deps = {}) {
   function refuseTakenKey(e, key, actor, hq) {
     const holders = new Set(keyHolders(e, key));
     for (const m of hq ? hq.workspace.members.filter((x) => x.set_up && x.root !== e.repo.root) : []) {
-      try {
-        for (const s of withEngine(m.root, deps, (x) => keyHolders(x, key))) holders.add(s);
-      } catch (x) {
-        const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
-        throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
-      }
+      for (const s of withMember(m, deps, (x) => keyHolders(x, key))) holders.add(s);
     }
     if (holders.size > 0 && !holders.has(actor.session_id)) {
       throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
@@ -47640,7 +47849,7 @@ function createServer(cwd, deps = {}) {
     return { check: check2, task: getTask(e, a.task_id) };
   }, void 0, (a) => a.task_id));
   server.registerTool("handover", {
-    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session.",
+    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
     inputSchema: {
       task_id: external_exports.number().int().optional(),
       goal: external_exports.string().optional().describe("the owner's goal for the session"),
@@ -47656,25 +47865,39 @@ function createServer(cwd, deps = {}) {
   }, tool((e, a, actor) => {
     const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
     const h = task_id !== void 0 ? saveTaskHandover(e, task_id, input2, actor) : saveSessionHandover(e, input2, actor, false, cwd2);
-    return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }, { when: (a) => a.task_id === void 0, run: workspaceHandover }, (a) => a.task_id));
+    return { ...h, next: HANDOVER_SAVED };
+  }, {
+    // From HQ a session handover goes into the members the session works in (section 16).
+    when: (a) => a.task_id === void 0,
+    run: (ws, a, actor) => {
+      const { task_id: _t, actor: _actor, cwd: _cwd, repo: _repo, ...input2 } = a;
+      return { handovers: saveWorkspaceHandover(ws, deps, input2, actor, false).map(withRepo), next: HANDOVER_SAVED };
+    }
+  }, (a) => a.task_id));
   server.registerTool("resume", {
-    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
+    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session. From a workspace folder it takes one session's handover in every repository; handover_id then comes with repo.",
     inputSchema: {
       task_id: external_exports.number().int().optional(),
-      handover_id: external_exports.number().int().optional().describe("the handover the owner chose, from the start-of-session list"),
+      handover_id: external_exports.number().int().optional().describe("the handover the owner chose, from the start-of-session list (from a workspace folder, with its repo)"),
       cwd: external_exports.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
       repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => {
     const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
-    const body = handover?.body;
-    const goal = (body?.kind === "session" ? body.goal : "") || (views.length === 1 ? views[0].task.goal : "") || "(none recorded)";
-    const next = views.map((v) => v.next ? `#${v.task.id} ${v.next.name}` : `#${v.task.id} done`).join(", ");
-    const instructions = `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
-    return { handover, views, instructions };
-  }, { when: () => true, run: workspaceHandover }));
+    return { handover, views, instructions: resumeInstructions(handover, views.map((view2) => ({ view: view2 }))) };
+  }, {
+    // From HQ, resume without task_id takes one session's handover across the members; a task's goes to its repo.
+    when: (a) => a.task_id === void 0,
+    run: (ws, a, actor) => {
+      const { handovers: handovers2, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
+      return {
+        handovers: handovers2.map(withRepo),
+        views: views.map(({ repo, view: view2 }) => ({ repo, ...view2 })),
+        instructions: resumeInstructions(handovers2[0]?.handover ?? null, views)
+      };
+    }
+  }));
   return server;
 }
 async function serveStdio(cwd) {
@@ -47770,8 +47993,8 @@ function ownerReleaseTask(e, input2, env) {
 
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join11, resolve as resolve6 } from "node:path";
+import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join12, resolve as resolve6 } from "node:path";
 var MANAGED_MARK = "# estack-managed-hook";
 var MAP_HOOKS = ["post-commit", "post-checkout", "post-merge", "post-rewrite"];
 var HOOKS = ["pre-commit", "pre-push", ...MAP_HOOKS];
@@ -47832,10 +48055,10 @@ function installGitHooks(repoRoot, enginePath) {
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join11(dir, name);
-    if (existsSync12(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
+    const p = join12(dir, name);
+    if (existsSync13(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
-      for (let n = 2; existsSync12(dest); n++) dest = `${p}.estack-prev.${n}`;
+      for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);
       chained.push(name);
     }
@@ -47865,7 +48088,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync12(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync13(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
   const git2 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -48114,7 +48337,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync5(join12(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join13(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
