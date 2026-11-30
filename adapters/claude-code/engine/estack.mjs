@@ -34690,7 +34690,8 @@ var COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 var HARDCODED_DENY = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
-  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
+  // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
+  { action: "workspace_marker", pattern: "*.estack-w*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -36949,6 +36950,29 @@ function enclosingWorkspace(folder) {
   const ws = findWorkspace(folder);
   return ws === null || ws.root === realpathSync3(folder) ? null : ws.root;
 }
+function workspaceBelow(root) {
+  let level = [root];
+  for (let depth = 1; depth <= MARKER_LEVELS; depth++) {
+    const next = [];
+    for (const dir of level) {
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const d of entries) {
+        if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
+        const sub = join8(dir, d.name);
+        if (existsSync8(join8(sub, ".git"))) continue;
+        if (existsSync8(join8(sub, WORKSPACE_MARKER))) return sub;
+        next.push(sub);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
 function initWorkspace(folder) {
   if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
   const root = realpathSync3(folder);
@@ -36959,7 +36983,13 @@ function initWorkspace(folder) {
   if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
   const marker = join8(root, WORKSPACE_MARKER);
   const created = !existsSync8(marker);
-  if (created) writeFileSync3(marker, MARKER_CONTENT);
+  if (created) {
+    const inner = workspaceBelow(root);
+    if (inner !== null) {
+      throw new EngineError("BAD_INPUT", `${root} contains the workspace ${inner}; a marker here would take it over. Remove ${inner}'s marker first, or choose another folder`);
+    }
+    writeFileSync3(marker, MARKER_CONTENT);
+  }
   return { workspace: root, created, members: listMembers(root) };
 }
 function suggestedDenyRules(ws) {

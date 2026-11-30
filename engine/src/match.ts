@@ -61,7 +61,8 @@ export type CommandVerdict =
 export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
-  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
+  // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
+  { action: "workspace_marker", pattern: "*.estack-w*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },

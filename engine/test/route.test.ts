@@ -708,8 +708,10 @@ describe("the session's place", () => {
         expect.soft(reason(edit(start, file)), `${start}: ${file}`).toBe(owners);
       }
       expect.soft(reason(hook("pre-tool-use", start, { tool_name: "MultiEdit", tool_input: { file_path: join(ws, WORKSPACE_MARKER) } }))).toBe(owners);
-      for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`, `mv x ${ws}/.ESTACK-WORKSPACE.YAML`]) {
-        expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-workspace.yaml*)");
+      // A glob that can reach it is denied too, so `ls .estack-w*` is: as with state.db, a mention is enough.
+      for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`,
+        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "ls .estack-w*", "cp .Estack-W* /tmp"]) {
+        expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-w*)");
       }
     }
     expect(existsSync(join(ws, WORKSPACE_MARKER))).toBe(true);

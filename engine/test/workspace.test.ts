@@ -127,6 +127,28 @@ test("initWorkspace refuses a folder already inside another workspace, and stays
   expect(existsSync(join(notes, WORKSPACE_MARKER))).toBe(false);
 });
 
+test("initWorkspace refuses a folder holding a workspace up to three levels below it, which its marker would take over", () => {
+  const top = tempDir("estack-top-");
+  const ws = join(top, "x", "y", "ws");
+  mkdirSync(ws, { recursive: true });
+  expect(initWorkspace(ws).created).toBe(true);
+  for (const folder of [join(top, "x", "y"), join(top, "x"), top]) {
+    const e = codeOf(() => initWorkspace(folder));
+    expect(e.code, folder).toBe("BAD_INPUT");
+    expect(e.message).toBe(`${folder} contains the workspace ${ws}; a marker here would take it over. Remove ${ws}'s marker first, or choose another folder`);
+    expect(existsSync(join(folder, WORKSPACE_MARKER))).toBe(false);
+  }
+  expect(initWorkspace(ws)).toMatchObject({ workspace: ws, created: false });
+  // Four levels down is out of the marker's reach. The scan doesn't look inside repositories, dot-folders or node_modules.
+  const far = tempDir("estack-far-");
+  for (const d of ["1/2/3/ws", "repo/ws", ".hidden/ws", "node_modules/ws"]) {
+    mkdirSync(join(far, d), { recursive: true });
+    writeFileSync(join(far, d, WORKSPACE_MARKER), MARKER);
+  }
+  git(join(far, "repo"), "init", "-q");
+  expect(initWorkspace(far).created).toBe(true);
+});
+
 test("a workspace reached through a symlinked path finds the same members", () => {
   const { ws } = makeWorkspace();
   const link = join(tempDir("estack-link-"), "ln");
