@@ -34658,13 +34658,14 @@ function globToRegExp(glob, mode, ignoreCase = false) {
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
-      if (mode === "path" && glob[i + 1] === "*") {
-        if (glob[i + 2] === "/") {
+      const start = i;
+      while (glob[i + 1] === "*") i++;
+      if (mode === "path" && i > start) {
+        if (glob[i + 1] === "/") {
           out += "(?:.*/)?";
-          i += 2;
+          i += 1;
         } else {
           out += ".*";
-          i += 1;
         }
       } else {
         out += mode === "path" ? "[^/]*" : ".*";

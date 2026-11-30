@@ -8,19 +8,21 @@ const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
  * Compile a glob to an anchored RegExp.
  * command mode: `*` is any characters (including `/` and spaces), `?` is one character.
  * path mode: `**` spans segments, `*` stays in one segment, `?` is one non-slash character.
+ * A run of stars is one `*` (in path mode, one `**`): `.*.*` backtracks in quadratic time on a long command.
  */
 export function globToRegExp(glob: string, mode: "command" | "path", ignoreCase = false): RegExp {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
-      if (mode === "path" && glob[i + 1] === "*") {
-        if (glob[i + 2] === "/") {
+      const start = i;
+      while (glob[i + 1] === "*") i++;
+      if (mode === "path" && i > start) {
+        if (glob[i + 1] === "/") {
           out += "(?:.*/)?";
-          i += 2;
+          i += 1;
         } else {
           out += ".*";
-          i += 1;
         }
       } else {
         out += mode === "path" ? "[^/]*" : ".*";
