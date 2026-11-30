@@ -514,6 +514,36 @@ describe("Bash follows its named folder", () => {
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
 
+  test("here-document bodies are data, and substitutions in single quotes are literal (R29)", () => {
+    const { a, c } = workspace();
+    // Claude Code's usual commit form, and a message quoting the command in backticks.
+    const commit = "git commit -m \"$(cat <<'EOF'\ndocs: say when to run estack init\n\nCo-Authored-By: x\nEOF\n)\"";
+    for (const command of [commit, "git commit -m 'docs: `estack init` flow'", "git commit -m 'see $(estack init) and <(estack init)'"]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    // A body that says cd ../c moves nothing: the commit runs in a.
+    expect(bash(a, "cat > notes.md <<EOF\ncd ../c\nEOF\ngit commit -m x")).toBeNull();
+    expect(bash(a, "cat > notes.md <<-'EOF'\n\tcd ../c\n\tEOF\ngit commit -m x")).toBeNull();
+    // A body a shell runs is read as commands, and what only looks like a heredoc is not one.
+    for (const [command, folder] of [
+      ["bash <<EOF\ncd ../c && estack init\nEOF", c],
+      ["cat <<EOF | sh\ncd ../c && estack init\nEOF", c],
+      ["source /dev/stdin <<EOF\ncd ../c && estack init\nEOF", c],
+      ["bash <<EOF\nestack init\nEOF", a],
+      ["ls # <<X\ncd ../c && estack init\nX", c],
+      ["echo \"<<X\"\ncd ../c && estack init\nX", c],
+      ["cat <<NEVER\ncd ../c && estack init", c],
+      ["echo $((1<<2))\ncd ../c && estack init\n2", c],
+    ] as const) {
+      expect.soft(reason(bash(a, command)), command).toBe(ownersCall(folder));
+    }
+    // A body a shell runs is read as commands, so its commit into c is still c's.
+    expect(reason(bash(a, "bash <<EOF\ncd ../c && git commit -m x\nEOF"))).toBe(notSetUpReason(c));
+    expect(bash(a, "cat > notes.md <<EOF\ncd ../c && git commit -m x\nEOF")).toBeNull();
+    expect(reason(bash(a, "bash -c 'cd ../c && estack init'"))).toBe(ownersCall(a));
+    expect(reason(bash(a, `echo "$(cd ../c && estack init)"`))).toBe(ownersCall(a));
+  });
+
   test("estack workspace init is allowed for the start folder only", () => {
     const { ws, a } = workspace();
     const other = tempDir("estack-other-");

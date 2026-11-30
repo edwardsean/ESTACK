@@ -134,7 +134,118 @@ export interface Segment { words: string[]; dir: string; git: string; cd: boolea
  * `eval` (they run a string), `env -C`, a command or process substitution, a folder that still holds `$`, a backtick or
  * `~` after expansion, a `pushd`/`popd` form it doesn't track, or an unterminated quote.
  */
-export interface ParsedCommand { segments: Segment[]; opaque: string | null }
+export interface ParsedCommand {
+  segments: Segment[];
+  opaque: string | null;
+  /** The text the segments were read from: the command with each here-document body removed (shellText), unless a shell runs in it. */
+  text: string;
+}
+
+/**
+ * A command's text with each here-document body removed, since it is data: the lines after a `<<WORD`, `<<'WORD'`,
+ * `<<"WORD"` or `<<-WORD` operator, through the closing WORD line. An operator only counts outside quotes and comments
+ * (and not as `<<<` or a shift in `$((...))`), and a body whose closing line never comes is kept, so what is removed is
+ * never a command. `substitution` says whether a command or process substitution runs: `$(` or a backtick outside single
+ * quotes, or `<(` or `>(` outside any quotes (R29).
+ */
+export function shellText(command: string): { text: string; substitution: boolean } {
+  type Ctx = { kind: "top" | "sub" | "arith" | "single" | "double"; depth: number };
+  const stack: Ctx[] = [{ kind: "top", depth: 0 }];
+  let pending: { word: string; tabs: boolean }[] = [];
+  let substitution = false;
+  let text = "";
+  let i = 0;
+  const n = command.length;
+  const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  while (i < n) {
+    const ctx = stack[stack.length - 1];
+    const ch = command[i];
+    const two = command.slice(i, i + 2);
+    if (ctx.kind === "single") {
+      if (ch === "'") stack.pop();
+      text += ch;
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      text += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (command.startsWith("$((", i)) { stack.push({ kind: "arith", depth: 1 }); text += "$(("; i += 3; continue; }
+    if (two === "$(" || (ctx.kind !== "double" && (two === "<(" || two === ">("))) {
+      substitution = true;
+      stack.push({ kind: "sub", depth: 0 });
+      text += two;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") substitution = true;
+    if (ctx.kind === "double") {
+      if (ch === '"') stack.pop();
+      text += ch;
+      i++;
+      continue;
+    }
+    // Unquoted: at the top level, in a substitution, or in arithmetic.
+    if (ch === "'") stack.push({ kind: "single", depth: 0 });
+    else if (ch === '"') stack.push({ kind: "double", depth: 0 });
+    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
+    else if (ch === ")" && ctx.kind !== "top") {
+      if (ctx.depth === 0) stack.pop();
+      else ctx.depth--;
+    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+      const end = command.indexOf("\n", i);
+      text += command.slice(i, end < 0 ? n : end);
+      i = end < 0 ? n : end;
+      continue;
+    } else if (two === "<<" && ctx.kind !== "arith") {
+      if (command[i + 2] === "<") { text += "<<<"; i += 3; continue; }
+      let j = i + 2;
+      const tabs = command[j] === "-";
+      if (tabs) j++;
+      while (command[j] === " " || command[j] === "\t") j++;
+      let word = "";
+      while (j < n && !/[\s;&|()<>]/.test(command[j])) {
+        const q = command[j];
+        if (q === "'" || q === '"') {
+          const close = command.indexOf(q, j + 1);
+          if (close < 0) { word = ""; break; }
+          word += command.slice(j + 1, close);
+          j = close + 1;
+        } else if (q === "\\") {
+          word += command[j + 1] ?? "";
+          j += 2;
+        } else word += command[j++];
+      }
+      if (word) pending.push({ word, tabs });
+      text += command.slice(i, j);
+      i = j;
+      continue;
+    } else if (ch === "\n" && pending.length > 0) {
+      // The bodies follow this line, one per operator, in order; each ends at its WORD line.
+      let j = i + 1;
+      const found = pending.every((h) => {
+        while (j < n) {
+          const nl = command.indexOf("\n", j);
+          const line = command.slice(j, nl < 0 ? n : nl);
+          j = nl < 0 ? n : nl + 1;
+          if ((h.tabs ? line.replace(/^\t+/, "") : line) === h.word) return true;
+        }
+        return false;
+      });
+      pending = [];
+      if (found) {
+        text += ch;
+        i = j;
+        continue;
+      }
+    }
+    text += ch;
+    i++;
+  }
+  return { text, substitution };
+}
 
 /** git options that take the next word as their value. */
 const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
@@ -256,14 +367,22 @@ function envDir(args: string[]): string | undefined {
   return undefined;
 }
 
-/** Read a command into its parts, each with the folder it runs in, and say what in it the parser can't follow. */
-export function parseCommand(cwd: string, command: string): ParsedCommand {
+/**
+ * Read a command into its parts, each with the folder it runs in, and say what in it the parser can't follow. A
+ * here-document body is data and is not read, unless a shell, `eval`, `source` or `.` in the command may run it as code:
+ * then the whole text is read, body lines included (R29).
+ */
+export function parseCommand(cwd: string, command: string, bodies = false): ParsedCommand {
   const segments: Segment[] = [];
   let opaque: string | null = null;
   const note = (why: string) => { opaque ??= why; };
-  const { parts, open } = cut(command);
+  const stripped = shellText(command);
+  const text = bodies ? command : stripped.text;
+  const substitution = stripped.substitution;
+  const { parts, open } = cut(text);
   if (open) note("an unterminated quote");
-  if (/\$\(|`|[<>]\(/.test(command)) note("a command substitution");
+  if (substitution) note("a command substitution");
+  let shell = false;
   let here = cwd;
   let previous = cwd;
   let pushed: string[] = [];   // the folders each pushd left, for popd
@@ -306,8 +425,11 @@ export function parseCommand(cwd: string, command: string): ParsedCommand {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = words.find((w) => SHELL.test(w) || w === "eval");
-    if (runs !== undefined) note(runs);
+    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : undefined);
+    if (runs !== undefined) {
+      note(runs);
+      shell = true;
+    }
     let dir = here;
     const named = program === "env" ? envDir(words.slice(at + 1)) : undefined;
     if (named !== undefined) {
@@ -322,7 +444,8 @@ export function parseCommand(cwd: string, command: string): ParsedCommand {
     }
     segments.push({ words, dir, git, cd: false });
   }
-  return { segments, opaque };
+  if (shell && !bodies && text !== command) return parseCommand(cwd, command, true);
+  return { segments, opaque, text };
 }
 
 /** Split a command into its parts, each with the folder it runs in. */

@@ -34736,6 +34736,113 @@ function classifyCommand(command, policy) {
 function strictest(verdicts) {
   return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
 }
+function shellText(command) {
+  const stack = [{ kind: "top", depth: 0 }];
+  let pending = [];
+  let substitution = false;
+  let text2 = "";
+  let i = 0;
+  const n = command.length;
+  const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  while (i < n) {
+    const ctx = stack[stack.length - 1];
+    const ch = command[i];
+    const two = command.slice(i, i + 2);
+    if (ctx.kind === "single") {
+      if (ch === "'") stack.pop();
+      text2 += ch;
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      text2 += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (command.startsWith("$((", i)) {
+      stack.push({ kind: "arith", depth: 1 });
+      text2 += "$((";
+      i += 3;
+      continue;
+    }
+    if (two === "$(" || ctx.kind !== "double" && (two === "<(" || two === ">(")) {
+      substitution = true;
+      stack.push({ kind: "sub", depth: 0 });
+      text2 += two;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") substitution = true;
+    if (ctx.kind === "double") {
+      if (ch === '"') stack.pop();
+      text2 += ch;
+      i++;
+      continue;
+    }
+    if (ch === "'") stack.push({ kind: "single", depth: 0 });
+    else if (ch === '"') stack.push({ kind: "double", depth: 0 });
+    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
+    else if (ch === ")" && ctx.kind !== "top") {
+      if (ctx.depth === 0) stack.pop();
+      else ctx.depth--;
+    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+      const end = command.indexOf("\n", i);
+      text2 += command.slice(i, end < 0 ? n : end);
+      i = end < 0 ? n : end;
+      continue;
+    } else if (two === "<<" && ctx.kind !== "arith") {
+      if (command[i + 2] === "<") {
+        text2 += "<<<";
+        i += 3;
+        continue;
+      }
+      let j = i + 2;
+      const tabs = command[j] === "-";
+      if (tabs) j++;
+      while (command[j] === " " || command[j] === "	") j++;
+      let word = "";
+      while (j < n && !/[\s;&|()<>]/.test(command[j])) {
+        const q = command[j];
+        if (q === "'" || q === '"') {
+          const close = command.indexOf(q, j + 1);
+          if (close < 0) {
+            word = "";
+            break;
+          }
+          word += command.slice(j + 1, close);
+          j = close + 1;
+        } else if (q === "\\") {
+          word += command[j + 1] ?? "";
+          j += 2;
+        } else word += command[j++];
+      }
+      if (word) pending.push({ word, tabs });
+      text2 += command.slice(i, j);
+      i = j;
+      continue;
+    } else if (ch === "\n" && pending.length > 0) {
+      let j = i + 1;
+      const found = pending.every((h) => {
+        while (j < n) {
+          const nl = command.indexOf("\n", j);
+          const line = command.slice(j, nl < 0 ? n : nl);
+          j = nl < 0 ? n : nl + 1;
+          if ((h.tabs ? line.replace(/^\t+/, "") : line) === h.word) return true;
+        }
+        return false;
+      });
+      pending = [];
+      if (found) {
+        text2 += ch;
+        i = j;
+        continue;
+      }
+    }
+    text2 += ch;
+    i++;
+  }
+  return { text: text2, substitution };
+}
 var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 function cut(command) {
   const parts = [];
@@ -34838,15 +34945,19 @@ function envDir(args) {
   }
   return void 0;
 }
-function parseCommand(cwd, command) {
+function parseCommand(cwd, command, bodies = false) {
   const segments = [];
   let opaque = null;
   const note = (why) => {
     opaque ??= why;
   };
-  const { parts, open: open2 } = cut(command);
+  const stripped = shellText(command);
+  const text2 = bodies ? command : stripped.text;
+  const substitution = stripped.substitution;
+  const { parts, open: open2 } = cut(text2);
   if (open2) note("an unterminated quote");
-  if (/\$\(|`|[<>]\(/.test(command)) note("a command substitution");
+  if (substitution) note("a command substitution");
+  let shell = false;
   let here = cwd;
   let previous = cwd;
   let pushed = [];
@@ -34895,8 +35006,11 @@ function parseCommand(cwd, command) {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = words.find((w) => SHELL.test(w) || w === "eval");
-    if (runs !== void 0) note(runs);
+    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : void 0);
+    if (runs !== void 0) {
+      note(runs);
+      shell = true;
+    }
     let dir = here;
     const named = program === "env" ? envDir(words.slice(at + 1)) : void 0;
     if (named !== void 0) {
@@ -34911,7 +35025,8 @@ function parseCommand(cwd, command) {
     }
     segments.push({ words, dir, git: git2, cd: false });
   }
-  return { segments, opaque };
+  if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
+  return { segments, opaque, text: text2 };
 }
 function shellSegments(cwd, command) {
   return parseCommand(cwd, command).segments;
@@ -37621,8 +37736,8 @@ function inOwnRepo(place, dir) {
   const t = targetOf(dir);
   return t.kind === "repo" && t.root === place.root;
 }
-function setupDenial(place, ev, deps, { segments, opaque }) {
-  const command = bashCommand(ev);
+function setupDenial(place, ev, deps, { segments, opaque, text: text2 }) {
+  const command = text2;
   const targets = setupTargets(segments);
   const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
   if (refused) return ownersCall(refused.folder);

@@ -321,8 +321,9 @@ function inOwnRepo(place: ActivePlace, dir: string): boolean {
  * as a setup command of its own is allowed only when every part of the command runs, git included, in the session's
  * own repository (init) or its start folder (workspace init).
  */
-function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segments, opaque }: ParsedCommand): string | null {
-  const command = bashCommand(ev);
+function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segments, opaque, text }: ParsedCommand): string | null {
+  // The text the parser read: here-document bodies are data unless a shell in the command may run them (R29).
+  const command = text;
   const targets = setupTargets(segments);
   const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
   if (refused) return ownersCall(refused.folder);

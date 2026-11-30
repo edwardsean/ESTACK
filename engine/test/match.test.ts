@@ -256,6 +256,13 @@ describe("a command's folder", () => {
       ["echo 'oops", "an unterminated quote"],
     ];
     for (const [command, why] of cases) expect(opaque(command), command).toBe(why);
+    // Single quotes keep substitutions literal; double quotes keep $( and backticks running, but not <( (R29).
+    for (const command of ["git commit -m 'a `b` $(c) <(d)'", `echo "<(x) >(y)"`]) expect(opaque(command), command).toBeNull();
+    expect(opaque("echo \"`pwd`\"")).toBe("a command substitution");
+    // A here-document's body is data: its lines are no parts of the command, and its text no substitution.
+    expect(shellSegments("/w", "cat <<EOF\ncd a\n$(x)\nEOF\nls").map((s) => [s.words[0], s.dir])).toEqual([["cat", "/w"], ["ls", "/w"]]);
+    expect(opaque("cat <<'EOF'\n`pwd`\nEOF")).toBeNull();
+    expect(parseCommand("/w", "git commit -m \"$(cat <<'EOF'\nmsg with estack init\nEOF\n)\"").text).toBe("git commit -m \"$(cat <<'EOF'\n)\"");
     // Words as the shell reads them.
     expect(shellSegments("/w", `git commit -m "a \\"b\\" c" -c k='x y' don\\'t`)[0].words).toEqual(["git", "commit", "-m", 'a "b" c', "-c", "k=x y", "don't"]);
   });
