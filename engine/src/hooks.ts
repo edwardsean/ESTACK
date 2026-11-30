@@ -11,7 +11,7 @@ import { openEngine, ownerCommand, type Engine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
-  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, gitInitFolders, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
+  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, gitInits, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
   segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
@@ -361,22 +361,24 @@ function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | nu
   return null;
 }
 
+const GIT_INIT_UNCHECKED = "git init here can't be checked (its folder isn't plain); run it on its own, as git init <folder>";
+
 /**
  * The denial for a `git init` that makes the session's workspace folder, or a folder above it, part of a repository: a
  * marker inside a repository is ignored, so the workspace would switch off. A new folder inside it is a new member. A
- * git init in a command the parser can't follow, or for a folder it can't, is denied too, naming the command's folder.
+ * git init after or in something the parser can't follow has a folder it can't check, so it is denied too.
  */
-function workspaceOffDenial(place: ActivePlace, ev: HookEvent, { segments, opaque }: ParsedCommand): string | null {
+function workspaceOffDenial(place: ActivePlace, ev: HookEvent, segments: Segment[]): string | null {
   const ws = place.workspace;
-  const init = ws ? gitInitFolders(segments) : null;
-  if (!ws || init === null) return null;
-  const off = (folder: string) => `git init in ${folder} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
-  if (opaque !== null || !init.followed) return off(resolveReal(ev.cwd, segmentsFolder(segments, ev.cwd)));
-  for (const folder of init.folders) {
+  if (!ws) return null;
+  const inits = gitInits(segments);
+  for (const folder of inits.filter((i) => i.followed).flatMap((i) => i.folders)) {
     const real = resolveReal(ev.cwd, folder);
-    if (ws.root === real || ws.root.startsWith(real.endsWith(sep) ? real : real + sep)) return off(real);
+    if (ws.root === real || ws.root.startsWith(real.endsWith(sep) ? real : real + sep)) {
+      return `git init in ${real} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+    }
   }
-  return null;
+  return inits.some((i) => !i.followed) ? GIT_INIT_UNCHECKED : null;
 }
 
 /** Where a Bash command is checked: a set-up repository, another member without estack, or every set-up member. */
@@ -428,7 +430,7 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
-  const off = workspaceOffDenial(place, ev, parsed);
+  const off = workspaceOffDenial(place, ev, parsed.segments);
   if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));

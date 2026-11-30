@@ -35062,12 +35062,9 @@ function parseCommand(cwd, command, bodies = false) {
   const note = (why) => {
     opaque ??= why;
   };
-  const stripped = shellText(command);
-  const text2 = bodies ? command : stripped.text;
-  const substitution = stripped.substitution;
+  const text2 = bodies ? command : shellText(command).text;
   const { parts, open: open2, piped } = cut(text2);
   if (open2) note("an unterminated quote");
-  if (substitution) note("a command substitution");
   let shell = false;
   let here = cwd;
   let previous = cwd;
@@ -35091,6 +35088,8 @@ function parseCommand(cwd, command, bodies = false) {
       [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
       continue;
     }
+    const opens = /[$<>]$/.test(part) && parts[k + 1] === "(" && !(part.endsWith("$") && parts[k + 2] === "" && parts[k + 3] === "(");
+    if (opens || shellText(part).substitution) note("a command substitution");
     const words = wordsOf(part, here);
     if (words.length === 0) continue;
     const at = programAt(words);
@@ -35120,7 +35119,7 @@ function parseCommand(cwd, command, bodies = false) {
       }
       previous = here;
       here = next;
-      segments.push({ words, dir: here, git: here, cd: true });
+      segments.push({ words, dir: here, git: here, cd: true, unfollowed: opaque });
       continue;
     }
     const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub), piped[k]);
@@ -35140,7 +35139,7 @@ function parseCommand(cwd, command, bodies = false) {
       if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git: git2, cd: false });
+    segments.push({ words, dir, git: git2, cd: false, unfollowed: opaque });
   }
   if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text: text2 };
@@ -35185,12 +35184,10 @@ function setupTargets(segments) {
   return out;
 }
 var INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
-function gitInitFolders(segments) {
+function gitInits(segments) {
   const out = [];
-  let found = false;
-  let followed = true;
   const valueOf = (words, k, name) => words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : void 0;
-  for (const { words, git: dir, cd } of segments) {
+  for (const { words, git: dir, cd, unfollowed } of segments) {
     const g = runAt(words, programAt(words));
     if (cd || !/(^|\/)git$/.test(words[g] ?? "") || words.slice(g + 1).some((w) => w === "-h" || w === "--help")) continue;
     const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
@@ -35209,13 +35206,11 @@ function gitInitFolders(segments) {
       else args.push(words[k]);
     }
     const named = positionals(args)[0];
-    found = true;
-    if ([named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"))) followed = false;
-    for (const f of [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
-      out.push(f, ...basename(f) === ".git" ? [dirname2(f)] : []);
-    }
+    const plain = unfollowed === null && ![named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
+    const folders = [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))];
+    out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname2(f)] : [f]), followed: plain });
   }
-  return found ? { folders: out, followed } : null;
+  return out;
 }
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
@@ -37946,17 +37941,18 @@ function bareMemberChanged(place, segments) {
   }
   return null;
 }
-function workspaceOffDenial(place, ev, { segments, opaque }) {
+var GIT_INIT_UNCHECKED = "git init here can't be checked (its folder isn't plain); run it on its own, as git init <folder>";
+function workspaceOffDenial(place, ev, segments) {
   const ws = place.workspace;
-  const init = ws ? gitInitFolders(segments) : null;
-  if (!ws || init === null) return null;
-  const off = (folder) => `git init in ${folder} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
-  if (opaque !== null || !init.followed) return off(resolveReal(ev.cwd, segmentsFolder(segments, ev.cwd)));
-  for (const folder of init.folders) {
+  if (!ws) return null;
+  const inits = gitInits(segments);
+  for (const folder of inits.filter((i) => i.followed).flatMap((i) => i.folders)) {
     const real2 = resolveReal(ev.cwd, folder);
-    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) return off(real2);
+    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) {
+      return `git init in ${real2} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+    }
   }
-  return null;
+  return inits.some((i) => !i.followed) ? GIT_INIT_UNCHECKED : null;
 }
 function bashTarget(place, ev) {
   const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
@@ -37992,7 +37988,7 @@ function routeBash(place, ev, deps) {
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
-  const off = workspaceOffDenial(place, ev, parsed);
+  const off = workspaceOffDenial(place, ev, parsed.segments);
   if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));

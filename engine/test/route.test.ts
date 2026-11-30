@@ -675,14 +675,28 @@ describe("git init can't switch a workspace off", () => {
     ];
     for (const [start, command, folder] of denied) expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe(off(folder, ws));
     expect(reason(bash(a, "git init ..", { agent_id: "W" }))).toBe(off(ws, ws));
-    // A git init whose folder the parser can't follow is denied, naming the command's folder.
-    for (const [command, folder] of [
-      [`cd "$(git rev-parse --show-toplevel)/.." && git init`, a], [`git init "$(dirname "$PWD")"`, a], ["cd $OLDPWD && git init", join(a, "$OLDPWD")],
-      ["D=..; git init $D", a], ["git init `dirname $PWD`", a], ["sudo git init ..", ws], ["env GIT_DIR=../.git git init", ws], ["eval git init ..", a],
-      ...["nice", "timeout 10", "nohup", "exec", "stdbuf -o0", "doas", "caffeinate", "ionice -c 3", "nice -n 5 timeout -k 5 10"].map((p) => [`${p} git init ..`, ws]),
-      ["cd .. && nice -n 5 git init", ws],
+    // Behind wrappers, and named through git's own options, it is still a git init.
+    for (const command of [
+      "sudo git init ..", "env GIT_DIR=../.git git init", "cd .. && nice -n 5 git init",
+      ...["nice", "timeout 10", "nohup", "exec", "stdbuf -o0", "doas", "caffeinate", "ionice -c 3", "nice -n 5 timeout -k 5 10"].map((p) => `${p} git init ..`),
     ]) {
-      expect.soft(reason(bash(a, command)), command).toBe(off(folder, ws));
+      expect.soft(reason(bash(a, command)), command).toBe(off(ws, ws));
+    }
+    // A git init after, or in, something the parser can't follow has a folder it can't check.
+    const unchecked = "git init here can't be checked (its folder isn't plain); run it on its own, as git init <folder>";
+    for (const command of [
+      `cd "$(git rev-parse --show-toplevel)/.." && git init`, `git init "$(dirname "$PWD")"`, "git init $(dirname $PWD)", "cd $OLDPWD && git init",
+      "D=..; git init $D", "git init `dirname $PWD`", "eval git init ..", "echo \"$(date)\"; git init newsvc",
+    ]) {
+      expect.soft(reason(bash(a, command)), command).toBe(unchecked);
+    }
+    // What can't be followed after it decides nothing about its folder.
+    const initial = "git commit --allow-empty -m \"$(cat <<'EOF'\nInitial commit\nEOF\n)\"";
+    for (const command of [
+      `git init newsvc && git -C newsvc ${initial.replace("git ", "")}`, `mkdir newsvc && cd newsvc && git init && git add -A && ${initial}`,
+      "git init newsvc; for f in $(ls); do echo $f; done", "git init newsvc && echo \"$(date)\"", "git init newsvc && cd newsvc && node -e 'console.log(1)'",
+    ]) {
+      expect.soft(bash(ws, command), command).toBeNull();
     }
     // A new folder inside the workspace is a new member, and a repository's own folder is already one.
     for (const [start, command] of [

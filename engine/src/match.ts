@@ -128,9 +128,10 @@ export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
  * them (wordsOf). `dir` is the folder it runs in: a `cd` or `pushd` moves it for the later parts, until the subshell it is
  * in closes; `cd -` returns to the folder before the last move, `popd` to the folder its pushd left, and `env -C <dir>`
  * runs its command in <dir>. `git` is the folder its git runs in, after git's `-C` options. A `cd`, `pushd` or `popd`
- * part is kept, flagged `cd`, with `dir` the folder it moved to.
+ * part is kept, flagged `cd`, with `dir` the folder it moved to. `unfollowed` names the first thing the parser can't
+ * follow in this part or an earlier one (or an unterminated quote anywhere), or is null: what may have decided its folder.
  */
-export interface Segment { words: string[]; dir: string; git: string; cd: boolean }
+export interface Segment { words: string[]; dir: string; git: string; cd: boolean; unfollowed: string | null }
 
 /**
  * A command as the parser read it. `opaque` names the first thing in it the parser can't follow, or is null: a runner
@@ -505,19 +506,16 @@ function envDir(args: string[]): string | undefined {
 /**
  * Read a command into its parts, each with the folder it runs in, and say what in it the parser can't follow. A
  * here-document body is data and is not read, unless a runner in the command (runnerOf: a shell, `eval`, `source`, `.`,
- * a program a variable or substitution names, an interpreter with no script file) may run it as code: then the whole
+ * a program a variable or substitution names, an interpreter given code or its input) may run it as code: then the whole
  * text is read, body lines included (R29).
  */
 export function parseCommand(cwd: string, command: string, bodies = false): ParsedCommand {
   const segments: Segment[] = [];
   let opaque: string | null = null;
   const note = (why: string) => { opaque ??= why; };
-  const stripped = shellText(command);
-  const text = bodies ? command : stripped.text;
-  const substitution = stripped.substitution;
+  const text = bodies ? command : shellText(command).text;
   const { parts, open, piped } = cut(text);
   if (open) note("an unterminated quote");
-  if (substitution) note("a command substitution");
   let shell = false;
   let here = cwd;
   let previous = cwd;
@@ -542,6 +540,10 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
       continue;
     }
+    // A substitution is noted where it starts: in the part, or as a `$(`, `<(` or `>(` that cut split off (`$((`, cut to
+    // "$", "(", "", "(", is arithmetic).
+    const opens = /[$<>]$/.test(part) && parts[k + 1] === "(" && !(part.endsWith("$") && parts[k + 2] === "" && parts[k + 3] === "(");
+    if (opens || shellText(part).substitution) note("a command substitution");
     const words = wordsOf(part, here);
     if (words.length === 0) continue;
     const at = programAt(words);
@@ -573,7 +575,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       }
       previous = here;
       here = next;
-      segments.push({ words, dir: here, git: here, cd: true });
+      segments.push({ words, dir: here, git: here, cd: true, unfollowed: opaque });
       continue;
     }
     // A part right after a `)` that closes a substitution holds the words after it (cut splits at its parentheses): no program.
@@ -594,7 +596,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       if (words[i] === "-C" && words[i + 1] !== undefined) git = folder(git, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git, cd: false });
+    segments.push({ words, dir, git, cd: false, unfollowed: opaque });
   }
   if (shell && !bodies && text !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text };
@@ -659,20 +661,18 @@ export function setupTargets(segments: Segment[]): SetupTarget[] {
 const INIT_VALUE_OPTS = new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
 
 /**
- * The `git init`s among the segments (git as a part's program, past WRAPPERS; not `-h` or `--help`), or null when there
- * are none. `folders` are those they make part of a repository: the directory each names, resolved against the folder
- * its git runs in (after cd, pushd and `git -C`), else that folder; and the git directory `--separate-git-dir`, git's
- * `--git-dir` or `GIT_DIR=` names. A git directory named `.git` makes the folder holding it a repository too. `followed`
- * is false when a directory one names still holds `$`, a backtick or `~` after expansion.
+ * Each `git init` among the segments (git as a part's program, past WRAPPERS; not `-h` or `--help`). `folders` are those
+ * it makes part of a repository: the directory it names, resolved against the folder its git runs in (after cd, pushd
+ * and `git -C`), else that folder; and the git directory `--separate-git-dir`, git's `--git-dir` or `GIT_DIR=` names. A
+ * git directory named `.git` makes the folder holding it a repository too. `followed` is false when something at or
+ * before its part can't be followed (Segment.unfollowed), or a directory it names still holds `$`, a backtick or `~`.
  */
-export function gitInitFolders(segments: Segment[]): { folders: string[]; followed: boolean } | null {
-  const out: string[] = [];
-  let found = false;
-  let followed = true;
+export function gitInits(segments: Segment[]): { folders: string[]; followed: boolean }[] {
+  const out: { folders: string[]; followed: boolean }[] = [];
   /** The value of option `name` at words[k], as `name value` or `name=value`. */
   const valueOf = (words: string[], k: number, name: string): string | undefined =>
     words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : undefined;
-  for (const { words, git: dir, cd } of segments) {
+  for (const { words, git: dir, cd, unfollowed } of segments) {
     const g = runAt(words, programAt(words));
     if (cd || !/(^|\/)git$/.test(words[g] ?? "") || words.slice(g + 1).some((w) => w === "-h" || w === "--help")) continue;
     const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
@@ -691,13 +691,11 @@ export function gitInitFolders(segments: Segment[]): { folders: string[]; follow
       else args.push(words[k]);
     }
     const named = positionals(args)[0];
-    found = true;
-    if ([named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"))) followed = false;
-    for (const f of [named === undefined ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
-      out.push(f, ...(basename(f) === ".git" ? [dirname(f)] : []));
-    }
+    const plain = unfollowed === null && ![named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
+    const folders = [named === undefined ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))];
+    out.push({ folders: folders.flatMap((f) => (basename(f) === ".git" ? [f, dirname(f)] : [f])), followed: plain });
   }
-  return found ? { folders: out, followed } : null;
+  return out;
 }
 
 /** The first of setupTargets in a command, or null. */
