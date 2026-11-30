@@ -277,6 +277,12 @@ describe("a command's folder", () => {
     // In $'...' a backslash escapes ', so what follows it is outside the quote.
     expect(opaque("echo $'\\'' $(pwd)")).toBe("a command substitution");
     expect(shellSegments("/w", "echo $'it\\'s' ; cd a && ls").map((s) => s.dir)).toEqual(["/w", "/w/a", "/w/a"]);
+    // A case inside a subshell can't be followed; a case pattern's ) is no substitution's, so a program after it counts.
+    expect(opaque("(cd a; case x in a) ;; esac; ls)")).toBe("a case in a subshell");
+    expect(opaque("case x in a) ls;; esac")).toBeNull();
+    expect(opaque("case x in a) $X;; esac")).toBe("$X");
+    expect(opaque("echo $(pwd) $X")).toBe("a command substitution");
+    expect(parseCommand("/w", "echo $((1)) $X").opaque).toBeNull();
     // A case in a substitution keeps every body.
     expect(text("echo \"$(case x in a) cat <<X\n;; esac)\"\nX")).toBe("echo \"$(case x in a) cat <<X\n;; esac)\"\nX");
     // Runners: a program a variable or a substitution names, and an interpreter with no script file.

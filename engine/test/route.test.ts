@@ -555,6 +555,12 @@ describe("Bash follows its named folder", () => {
       // $'...' allows \', and a case pattern's ) doesn't close $(.
       [a, "echo $'\\'' $(cd ../c && estack init) #'", ownersCall(c)],
       [a, "echo \"$(case x in a) echo ' \" <<X\n';; esac; cd ../c && estack init)\"\nX", ownersCall(c)],
+      // A case pattern's ) closes no substitution, and a case inside a subshell can't be followed.
+      [a, "case x in a) $SHELL -c 'cd ../c && estack init';; esac", ownersCall(a)],
+      [a, "case x in a) ${SHELL} <<EOF\ncd ../c && estack init\nEOF\n;; esac", ownersCall(c)],
+      [a, "x=1; case $x in 1) $SHELL <<EOF\ncd ../c && git commit -m x\nEOF\n;; esac", notSetUpReason(c)],
+      [a, "( cd ../c; case x in a) ;; esac; estack init )", ownersCall(a)],
+      [a, "(cd ../c && case $1 in *) true ;; esac && estack init)", ownersCall(a)],
       // A substitution or a variable in command position, and an interpreter, run a here-document's body.
       [a, "$(cat <<EOF\ngit -C ../c commit -m x\nEOF\n)", notSetUpReason(c)],
       [a, "cd ../c && $(cat <<EOF\nestack init\nEOF\n)", ownersCall(c)],
@@ -589,6 +595,7 @@ describe("Bash follows its named folder", () => {
       "npm test", "git status && git log", "node build.js && git commit -m \"$(cat <<'EOF'\nestack init docs\nEOF\n)\"",
       "echo $((1 << 2)) && (( n = 1 << 3 ))", "echo ${HOME} ${x:-'a'}", "printf $'a\\tb\\'c\\n'", "case x in a) echo a;; esac",
       "for f in *.ts; do echo $f; done", "x=$(git rev-parse HEAD) && echo $x", "{ ls; git status; }", "if true; then git log; fi",
+      "(case $1 in a) npm test;; esac)", "echo $(case x in a) echo a;; esac) $X",
       `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, "node /p/engine/estack.mjs init",
       // An interpreter runs a string or its input only as the program, given -c, -e, -p, -r or -, or no argument.
       "rg -n 'estack init' docs; node -v",

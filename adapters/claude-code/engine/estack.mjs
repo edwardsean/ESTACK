@@ -35025,17 +35025,21 @@ function parseCommand(cwd, command, bodies = false) {
   let previous = cwd;
   let pushed = [];
   const outer = [];
+  const subs = [];
+  let closedSub = false;
   const folder = (from, dir, what) => {
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
     return resolve(from, dir);
   };
   for (const [k, part] of parts.entries()) {
     if (part === "(") {
+      subs.push(/[$<>]$/.test(parts[k - 1] ?? ""));
       outer.push([here, previous, pushed]);
       pushed = [...pushed];
       continue;
     }
     if (part === ")") {
+      closedSub = subs.pop() ?? false;
       [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
       continue;
     }
@@ -35043,6 +35047,7 @@ function parseCommand(cwd, command, bodies = false) {
     if (words.length === 0) continue;
     const at = programAt(words);
     const program = words[at];
+    if (program === "case" && outer.length > 0) note("a case in a subshell");
     if (words.some((w) => w.startsWith("CDPATH="))) note("CDPATH");
     if (program === "cd" || program === "pushd" || program === "popd") {
       const args = words.slice(at + 1);
@@ -35070,7 +35075,7 @@ function parseCommand(cwd, command, bodies = false) {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = runnerOf(words, at, parts[k - 1] !== ")");
+    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub));
     if (runs !== void 0) {
       note(runs);
       shell = true;

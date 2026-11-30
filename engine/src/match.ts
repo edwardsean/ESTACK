@@ -458,18 +458,31 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
   let previous = cwd;
   let pushed: string[] = [];   // the folders each pushd left, for popd
   const outer: [string, string, string[]][] = [];   // where each open subshell started, to return there when it closes
+  const subs: boolean[] = [];   // whether each open parenthesis opens a substitution: `$(`, `$((`, `<(` or `>(`
+  let closedSub = false;   // whether the last `)` closed one
   /** A folder named relative to `from`; one still holding `$`, a backtick or `~` can't be followed. */
   const folder = (from: string, dir: string, what: string): string => {
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
     return resolve(from, dir);
   };
   for (const [k, part] of parts.entries()) {
-    if (part === "(") { outer.push([here, previous, pushed]); pushed = [...pushed]; continue; }
-    if (part === ")") { [here, previous, pushed] = outer.pop() ?? [here, previous, pushed]; continue; }
+    if (part === "(") {
+      subs.push(/[$<>]$/.test(parts[k - 1] ?? ""));
+      outer.push([here, previous, pushed]);
+      pushed = [...pushed];
+      continue;
+    }
+    if (part === ")") {
+      closedSub = subs.pop() ?? false;
+      [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
+      continue;
+    }
     const words = wordsOf(part, here);
     if (words.length === 0) continue;
     const at = programAt(words);
     const program = words[at];
+    // A case pattern's `)` would seem to close the subshell, so a case inside one can't be followed.
+    if (program === "case" && outer.length > 0) note("a case in a subshell");
     // CDPATH changes where a relative cd goes, which the parser doesn't follow.
     if (words.some((w) => w.startsWith("CDPATH="))) note("CDPATH");
     if (program === "cd" || program === "pushd" || program === "popd") {
@@ -498,8 +511,8 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    // A part right after a `)` holds the words after a `$(...)` or `$((...))` (cut splits at its parentheses): no program.
-    const runs = runnerOf(words, at, parts[k - 1] !== ")");
+    // A part right after a `)` that closes a substitution holds the words after it (cut splits at its parentheses): no program.
+    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub));
     if (runs !== undefined) {
       note(runs);
       shell = true;
