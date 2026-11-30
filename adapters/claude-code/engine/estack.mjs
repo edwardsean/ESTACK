@@ -34643,7 +34643,7 @@ function openRepo(repo, cwd, deps) {
 
 // engine/src/hooks.ts
 import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
@@ -34690,6 +34690,7 @@ var COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 var HARDCODED_DENY = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
+  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -36764,15 +36765,12 @@ function listMembers(root) {
   return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 function findWorkspace(start, here) {
-  let dir = nearestFolder(start);
-  for (let level = 0; level <= MARKER_LEVELS; level++) {
-    const outside = () => level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null;
-    if (existsSync8(join8(dir, WORKSPACE_MARKER)) && outside()) {
-      return { root: dir, members: listMembers(dir) };
-    }
-    const up = dirname3(dir);
-    if (up === dir) break;
-    dir = up;
+  const dirs = [nearestFolder(start)];
+  while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
+  for (let level = dirs.length - 1; level >= 0; level--) {
+    const dir = dirs[level];
+    if (!existsSync8(join8(dir, WORKSPACE_MARKER))) continue;
+    if (level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
   }
   return null;
 }
@@ -36803,12 +36801,18 @@ function resolveRepo(ws, repo) {
   if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
   return member;
 }
+function enclosingWorkspace(folder) {
+  const ws = findWorkspace(folder);
+  return ws === null || ws.root === realpathSync3(folder) ? null : ws.root;
+}
 function initWorkspace(folder) {
   if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
   const root = realpathSync3(folder);
   if (commonRoot(root) !== null) {
     throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
   }
+  const outer = enclosingWorkspace(root);
+  if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
   const marker = join8(root, WORKSPACE_MARKER);
   const created = !existsSync8(marker);
   if (created) writeFileSync3(marker, MARKER_CONTENT);
@@ -37599,6 +37603,13 @@ var matchesAny = (command, patterns) => [command, normaliseCommand(command)].som
 var REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
 var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
 var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+var nestedMarker = (folder, root) => `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
+var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+function isMarker(ev) {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename4(p).toLowerCase() === WORKSPACE_MARKER);
+}
 function setupAllowed(place, s, ev, deps) {
   if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
   if (place.kind !== "repo") return false;
@@ -37614,16 +37625,21 @@ function setupDenial(place, ev, deps, { segments, opaque }) {
   const command = bashCommand(ev);
   const targets = setupTargets(segments);
   const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
-  if (refused) return refused.folder;
+  if (refused) return ownersCall(refused.folder);
+  for (const s of targets.filter((t) => t.kind === "workspace_init")) {
+    const folder2 = resolveReal(ev.cwd, s.folder);
+    const outer = enclosingWorkspace(folder2);
+    if (outer !== null) return nestedMarker(folder2, outer);
+  }
   const mentions = [...command.matchAll(SETUP_MENTION)];
   if (mentions.length === 0) return null;
   const folder = segmentsFolder(segments, ev.cwd);
-  if (opaque !== null) return targets[0]?.folder ?? folder;
+  if (opaque !== null) return ownersCall(targets[0]?.folder ?? folder);
   const unplaced = (ws) => mentions.filter((m) => m[2] !== void 0 === ws).length > targets.filter((t) => t.kind === "workspace_init" === ws).length;
   const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
-  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return folder;
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return ownersCall(folder);
   const start = resolveReal(ev.cwd, startFolder(ev, deps));
-  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return folder;
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return ownersCall(folder);
   return null;
 }
 function bareMemberChanged(place, segments) {
@@ -37667,7 +37683,7 @@ function routeBash(place, ev, deps) {
   const command = bashCommand(ev);
   const parsed = parseCommand(ev.cwd, command);
   const owners = setupDenial(place, ev, deps, parsed);
-  if (owners !== null) return deny(ownersCall(owners));
+  if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
   const bare = bareMemberChanged(place, parsed.segments);
@@ -37693,7 +37709,7 @@ function routeApproval(place, ev, deps) {
 }
 function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
@@ -37960,7 +37976,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
+import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47901,7 +47917,7 @@ function createServer(cwd, deps = {}) {
         e = openEngine(hq ? hq.member.root : cwd, deps);
         if (hq) e.member = hq.member.name;
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename4(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename5(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {

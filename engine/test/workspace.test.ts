@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { initRepo } from "../src/policy";
@@ -103,6 +103,28 @@ test("findWorkspace finds the marker up to three folders above the start, and no
   expect(findWorkspace(four)).toBeNull();
   // A start that doesn't exist yet counts from its nearest existing folder.
   expect(findWorkspace(join(three, "not", "yet"))?.root).toBe(ws);
+});
+
+test("findWorkspace takes the outermost marked folder in reach, so a marker inside a workspace never re-homes a session (R28)", () => {
+  const { ws, a } = makeWorkspace();
+  mkdirSync(join(ws, "notes", "x"), { recursive: true });
+  writeFileSync(join(ws, "notes", WORKSPACE_MARKER), MARKER);
+  for (const start of [join(ws, "notes"), join(ws, "notes", "x"), ws, a]) expect(findWorkspace(start)?.root, start).toBe(ws);
+  // Only markers in reach count: from four folders below the workspace, the outermost in reach is notes.
+  const deep = join(ws, "notes", "x", "y", "z");
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(ws, "notes", "x", WORKSPACE_MARKER), MARKER);
+  expect(findWorkspace(deep)?.root).toBe(join(ws, "notes"));
+});
+
+test("initWorkspace refuses a folder already inside another workspace, and stays idempotent on the workspace itself (R28)", () => {
+  const { ws } = makeWorkspace();
+  expect(initWorkspace(ws)).toMatchObject({ workspace: ws, created: false });
+  const notes = join(ws, "notes");
+  const nested = codeOf(() => initWorkspace(notes));
+  expect(nested.code).toBe("BAD_INPUT");
+  expect(nested.message).toBe(`${notes} is already inside the workspace ${ws}`);
+  expect(existsSync(join(notes, WORKSPACE_MARKER))).toBe(false);
 });
 
 test("a workspace reached through a symlinked path finds the same members", () => {

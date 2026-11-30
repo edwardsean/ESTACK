@@ -487,6 +487,23 @@ describe("cli in a workspace", () => {
     expect(run(ws, ["workspace"]).status).toBe(2);
   });
 
+  test("estack workspace init refuses a folder already inside a workspace, and stays idempotent on the workspace (R28)", () => {
+    const { ws } = workspace();
+    expect(run(ws, ["workspace", "init"]).status).toBe(0);
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const j = run(ws, ["workspace", "init", docs, "--json"]);
+    expect(j.status).toBe(1);
+    expect(JSON.parse(j.out)).toEqual({ ok: false, code: "BAD_INPUT", message: `${docs} is already inside the workspace ${ws}` });
+    const text = run(docs, ["workspace", "init"]);
+    expect(text.status).toBe(1);
+    expect(text.err).toBe(`estack: ${docs} is already inside the workspace ${ws}\n`);
+    expect(existsSync(join(docs, ".estack-workspace.yaml"))).toBe(false);
+    const again = run(ws, ["workspace", "init", "--json"]);
+    expect(again.status).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ ok: true, workspace: ws, created: false });
+  });
+
   test("estack workspace init --json reports a failure that isn't the engine's as INTERNAL, with exit 1", () => {
     const ro = tempDir("estack-ro-");
     chmodSync(ro, 0o555);

@@ -10,7 +10,7 @@ import { placeOf } from "../src/place";
 import { initRepo } from "../src/policy";
 import { startTask } from "../src/tasks";
 import type { Task } from "../src/types";
-import { findWorkspace, initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
+import { WORKSPACE_MARKER, findWorkspace, initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeMember as member, makeRepo, makeWorkspace as workspace, tempDir, writeFakeGraph } from "./helpers";
 
 const S = "sess-route";
@@ -56,6 +56,8 @@ function editPolicy(dir: string, edit: (yaml: string) => string) {
 const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
 const ownersCall = (folder: string) =>
   `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+const nestedMarker = (folder: string, root: string) =>
+  `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 const noVerify = (id: number) => `task #${id} has no verify evidence; run run_check with step verify first`;
 
 /** Today's no-task denial, which a session gets in its own repository. */
@@ -523,9 +525,11 @@ describe("Bash follows its named folder", () => {
       expect(decision(r), command).toBe("deny");
       expect(reason(r)).toBe(ownersCall(folder));
     }
-    // A session started in a member: its start folder is that member, not the workspace.
+    // A session started in a member: its start folder is that member, not the workspace, and that member is already
+    // inside the workspace (R28). Outside any workspace the hook leaves it to the command, which refuses a repository.
     expect(reason(bash(a, `estack workspace init ${ws}`))).toBe(ownersCall(ws));
-    expect(bash(a, "estack workspace init")).toBeNull();
+    expect(reason(bash(a, "estack workspace init"))).toBe(nestedMarker(a, ws));
+    expect(bash(workspace(false).a, "estack workspace init")).toBeNull();
     expect(existsSync(join(other, ".estack-workspace.yaml"))).toBe(false);
   });
 });
@@ -572,7 +576,6 @@ describe("the session's place", () => {
     expect(reason(bash(docs, "cd ../c && git commit -m x"))).toBe(notSetUpReason(c));
     expect(reason(bash(docs, "cd ../a && estack init"))).toBe(ownersCall(a));
     expect(reason(bash(docs, "estack init"))).toBe(ownersCall(docs));
-    expect(bash(docs, "estack workspace init")).toBeNull();
     expect(reason(bash(docs, `sqlite3 ${a}/.estack/state.db 'delete from tasks'`))).toBe("engine_state: blocked by estack (pattern *.estack/state.db*)");
     // Its own files, and commands outside every repository, are not estack's business.
     expect(edit(docs, join(docs, "x.ts"))).toBeNull();
@@ -587,6 +590,59 @@ describe("the session's place", () => {
       for (const cwd of [docs, a]) expect(hook(n, docs, { cwd, hook_event_name: n, source: "startup" }), `${n} in ${cwd}`).toBeNull();
     }
     expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
+  test("a session inside a workspace can't mark its own folder to lift the workspace's denials (R28)", () => {
+    const { ws, c } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const denials = () => [reason(edit(docs, join(c, "x.ts"))), reason(bash(docs, "cd ../c && git commit -m x"))];
+    expect(denials()).toEqual([notSetUpReason(c), notSetUpReason(c)]);
+    for (const command of ["estack workspace init", "estack workspace init .", `estack workspace init ${docs} --json`]) {
+      expect.soft(reason(bash(docs, command)), command).toBe(nestedMarker(docs, ws));
+    }
+    expect(existsSync(join(docs, WORKSPACE_MARKER))).toBe(false);
+    expect(denials()).toEqual([notSetUpReason(c), notSetUpReason(c)]);
+    // HQ re-running it on the workspace folder itself is still fine.
+    expect(bash(ws, "estack workspace init")).toBeNull();
+  });
+
+  test("a marker below the workspace's own never re-homes a session: the outermost marker wins (R28)", () => {
+    const { ws, a, c } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    // The owner (not an agent) marks a folder inside the workspace by hand.
+    writeFileSync(join(docs, WORKSPACE_MARKER), "version: 1\n");
+    expect(placeOf(docs)).toMatchObject({ kind: "inside", workspace: { root: ws } });
+    expect(reason(edit(docs, join(c, "x.ts")))).toBe(notSetUpReason(c));
+    expect(reason(bash(docs, "cd ../c && git commit -m x"))).toBe(notSetUpReason(c));
+    // A marker in a floor folder doesn't re-home the floors under it either.
+    const floors = join(ws, "a-wt");
+    mkdirSync(floors);
+    git(a, "worktree", "add", "-q", "-b", "floor", join(floors, "f1"));
+    writeFileSync(join(floors, WORKSPACE_MARKER), "version: 1\n");
+    expect(placeOf(join(floors, "f1"))).toMatchObject({ kind: "repo", root: a, workspace: { root: ws } });
+    expect(placeOf(floors)).toMatchObject({ kind: "inside", workspace: { root: ws } });
+    expect(placeOf(ws)).toMatchObject({ kind: "hq", workspace: { root: ws } });
+  });
+
+  test("the workspace marker is the owner's: agents can't write, edit or remove it (R28)", () => {
+    const { ws, a } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const owners = "the workspace marker is the owner's: run estack workspace init in a terminal";
+    for (const start of [ws, docs, a]) {
+      for (const file of [join(docs, WORKSPACE_MARKER), join(ws, WORKSPACE_MARKER), join(ws, ".Estack-Workspace.yaml")]) {
+        expect.soft(reason(write(start, file)), `${start}: ${file}`).toBe(owners);
+        expect.soft(reason(edit(start, file)), `${start}: ${file}`).toBe(owners);
+      }
+      expect.soft(reason(hook("pre-tool-use", start, { tool_name: "MultiEdit", tool_input: { file_path: join(ws, WORKSPACE_MARKER) } }))).toBe(owners);
+      for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`, `mv x ${ws}/.ESTACK-WORKSPACE.YAML`]) {
+        expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-workspace.yaml*)");
+      }
+    }
+    expect(existsSync(join(ws, WORKSPACE_MARKER))).toBe(true);
+    expect(existsSync(join(docs, WORKSPACE_MARKER))).toBe(false);
   });
 
   test("a git call killed or timed out on the start folder fails the gate closed; a Read and the other hooks pass", () => {

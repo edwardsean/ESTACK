@@ -19,7 +19,7 @@ Sections 1 to 7 set up the gates. Sections 8 and 9 seed the knowledge index and 
 
 ## Starting in a folder that holds several repositories
 
-If the folder is not a git repository but holds several, it can be a workspace. Offer `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" workspace init` to mark it. The marker only adds restrictions, so this is safe to run. In a workspace, edits to repositories without estack are denied, and one session in the folder (HQ) can run a feature across the repositories that have it.
+If the folder is not a git repository but holds several, it can be a workspace. Offer `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" workspace init` to mark it, and run it only when the owner says yes: the marker turns the workspace rules on for every session started in the folder or below it. It is refused for a folder already inside another workspace, and agents can't write, edit or remove the marker file itself. In a workspace, edits to repositories without estack are denied, and one session in the folder (HQ) can run a feature across the repositories that have it.
 
 - Show the member list it prints, and which members are set up.
 - Show the Claude Code deny rules it suggests for the members without estack, such as `Read(./<repository>/**)`. Never write them into any settings file. Adding them is the owner's call; tell them where they go (`permissions.deny` in `.claude/settings.json`). They are worth adding for a repository holding sensitive data.

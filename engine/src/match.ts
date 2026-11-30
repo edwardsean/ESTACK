@@ -61,6 +61,7 @@ export type CommandVerdict =
 export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
+  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -78,7 +79,7 @@ export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> 
 ];
 
 /**
- * estack's own denials, which need no policy: the engine's state, owner commands and hooks (case-insensitive). Checked
+ * estack's own denials, which need no policy: the engine's state, the workspace marker, owner commands and hooks (case-insensitive). Checked
  * against the raw command and its normalised form; either matching counts.
  */
 export function builtinDeny(command: string): Extract<CommandVerdict, { kind: "deny" }> | null {

@@ -940,7 +940,8 @@ orchestrator) waits on this phase.
   - Other folders (`Documents/`, `reports/`) are not members.
   - A member is set up when its main checkout has `.estack/policy.yaml`.
 - **`estack workspace init`.**
-  - It refuses inside a git repository.
+  - It refuses inside a git repository, and in a folder already inside another workspace
+    (ruling R28, 2026-11-30).
   - It writes the marker and lists the members, set up or not.
   - It prints, without writing them, Claude Code `permissions.deny` rules the owner can
     add to keep members without estack unreadable, for example `Read(./kni-ocr/**)`.
@@ -949,16 +950,20 @@ orchestrator) waits on this phase.
     map.
   - Run again on a workspace, it leaves the marker as it is and reports the members.
   - Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git
-    repository, or no such folder), with the message on stderr; 2 for bad usage.
+    repository, inside another workspace, or no such folder), with the message on stderr;
+    2 for bad usage.
   - With `--json` it prints one object on stdout. On success that is `{"ok": true,
     "workspace", "created", "members": [{"name", "path", "set_up"}]}`; on failure,
     `{"ok": false, "code", "message"}`.
-  - It needs no owner check: it only writes the marker, and the marker only adds
-    restrictions. An agent may run it only for its own start folder (Bash, below).
+  - It needs no owner check: it only writes the marker. The marker is still the owner's,
+    since it decides which repositories the workspace's rules cover. An agent may run it
+    only for its own start folder, and not when that folder is inside another workspace
+    (Bash, below). Agents can't write, edit or remove the marker file itself (R28).
     estack studio runs it for the owner's "Make it an estack workspace" click.
-- **Which sessions it covers.** A session is inside workspace W when W is its start
-  folder, or W is the nearest folder above the start folder that holds a marker. That
-  covers sessions started in a member, and studio floors in `<repo>-wt/<slug>`.
+- **Which sessions it covers.** A session is inside workspace W when W is the outermost
+  folder holding a marker among its start folder and the three folders above it (R28: a
+  marker made inside a workspace never re-homes a session). That covers sessions started
+  in a member, and studio floors in `<repo>-wt/<slug>`.
 - **An HQ session** is one whose start folder is W itself.
 - **The hook script** starts the engine for every session inside a workspace, as well as
   for sessions in a set-up repository. Anywhere else it still exits without starting

@@ -81,18 +81,16 @@ export function listMembers(root: string): Member[] {
 
 /**
  * The workspace whose marker sits in `start` or up to three folders above it. A marker inside a git repository is ignored.
+ * With several, the outermost wins (R28), so a marker made inside a workspace never re-homes the sessions below it.
  * `here` is targetOf(start) when the caller has it already, so the start folder's own marker needs no second git call.
  */
 export function findWorkspace(start: string, here?: Target): Workspace | null {
-  let dir = nearestFolder(start);
-  for (let level = 0; level <= MARKER_LEVELS; level++) {
-    const outside = () => (level === 0 && here !== undefined ? here.kind === "outside" : commonRoot(dir) === null);
-    if (existsSync(join(dir, WORKSPACE_MARKER)) && outside()) {
-      return { root: dir, members: listMembers(dir) };
-    }
-    const up = dirname(dir);
-    if (up === dir) break;
-    dir = up;
+  const dirs = [nearestFolder(start)];
+  while (dirs.length <= MARKER_LEVELS && dirname(dirs.at(-1)!) !== dirs.at(-1)) dirs.push(dirname(dirs.at(-1)!));
+  for (let level = dirs.length - 1; level >= 0; level--) {
+    const dir = dirs[level];
+    if (!existsSync(join(dir, WORKSPACE_MARKER))) continue;
+    if (level === 0 && here !== undefined ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
   }
   return null;
 }
@@ -134,13 +132,21 @@ export function resolveRepo(ws: Workspace, repo: string): Member {
   return member;
 }
 
-/** Mark a folder as a workspace. An existing marker is left as it is. */
+/** The workspace a folder is already inside, other than one it is the root of, or null. */
+export function enclosingWorkspace(folder: string): string | null {
+  const ws = findWorkspace(folder);
+  return ws === null || ws.root === realpathSync(folder) ? null : ws.root;
+}
+
+/** Mark a folder as a workspace. An existing marker is left as it is. A folder inside another workspace is refused (R28). */
 export function initWorkspace(folder: string): { workspace: string; created: boolean; members: Member[] } {
   if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
   const root = realpathSync(folder);
   if (commonRoot(root) !== null) {
     throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
   }
+  const outer = enclosingWorkspace(root);
+  if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
   const marker = join(root, WORKSPACE_MARKER);
   const created = !existsSync(marker);
   if (created) writeFileSync(marker, MARKER_CONTENT);

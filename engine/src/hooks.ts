@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkEdit, heldMessage } from "./claims";
 import { contextRatio } from "./context";
 import { checkoutOf } from "./graph";
@@ -17,7 +17,7 @@ import {
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
-import { WORKSPACE_MARKER, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
+import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
 
 export interface HookEvent {
   hook_event_name: string; session_id: string; cwd: string; agent_id?: string; agent_type?: string;
@@ -282,6 +282,16 @@ const REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
 const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
 const ownersCall = (folder: string) =>
   `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+const nestedMarker = (folder: string, root: string) =>
+  `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
+const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+
+/** Whether a file tool's path is a workspace marker, by its name or (through a symlink) the file it reaches. */
+function isMarker(ev: HookEvent): boolean {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename(p).toLowerCase() === WORKSPACE_MARKER);
+}
 
 type HookDeps = EngineDeps & { projectDir?: string };
 
@@ -304,7 +314,7 @@ function inOwnRepo(place: ActivePlace, dir: string): boolean {
 }
 
 /**
- * The folder to name when a Bash command's setup is the owner's call, or null when it may run (section 16). Each
+ * The reason a Bash command's setup is the owner's call, or null when it may run (section 16). Each
  * `estack init` and `estack workspace init` the parser finds must be one the session may run (setupAllowed). A command
  * whose text mentions either anywhere, even in quotes or in a string a shell runs, is scanned too, failing closed: the
  * parser must have met nothing it can't follow (else the named folder, or the command's), and a mention it didn't find
@@ -315,17 +325,23 @@ function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segmen
   const command = bashCommand(ev);
   const targets = setupTargets(segments);
   const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
-  if (refused) return refused.folder;
+  if (refused) return ownersCall(refused.folder);
+  // A folder already inside a workspace is never marked: its marker would re-home the sessions below it (R28).
+  for (const s of targets.filter((t) => t.kind === "workspace_init")) {
+    const folder = resolveReal(ev.cwd, s.folder);
+    const outer = enclosingWorkspace(folder);
+    if (outer !== null) return nestedMarker(folder, outer);
+  }
   const mentions = [...command.matchAll(SETUP_MENTION)];
   if (mentions.length === 0) return null;
   const folder = segmentsFolder(segments, ev.cwd);
-  if (opaque !== null) return targets[0]?.folder ?? folder;
+  if (opaque !== null) return ownersCall(targets[0]?.folder ?? folder);
   const unplaced = (ws: boolean) =>
     mentions.filter((m) => (m[2] !== undefined) === ws).length > targets.filter((t) => (t.kind === "workspace_init") === ws).length;
   const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
-  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return folder;
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return ownersCall(folder);
   const start = resolveReal(ev.cwd, startFolder(ev, deps));
-  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return folder;
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return ownersCall(folder);
   return null;
 }
 
@@ -390,7 +406,7 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   const command = bashCommand(ev);
   const parsed = parseCommand(ev.cwd, command);
   const owners = setupDenial(place, ev, deps, parsed);
-  if (owners !== null) return deny(ownersCall(owners));
+  if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
   const bare = bareMemberChanged(place, parsed.segments);
@@ -421,7 +437,8 @@ function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): Hoo
 /** File tools, reads and Bash go to the repository they touch. */
 export function preToolUse(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return routeEdit(place, ev, deps);
+  // The marker decides which sessions a workspace covers, so only the owner makes or changes it (R28).
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {

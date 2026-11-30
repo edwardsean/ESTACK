@@ -17,7 +17,7 @@ State as of phase 7 (workspaces). Schema version 6, reader version 1.
 - The session's start folder is `CLAUDE_PROJECT_DIR`, then the hook input's `cwd` when that is not set. Claude Code also passes each hook a `cwd`, which can differ from the start folder; it is where a command or tool call runs.
 - A session is active in a repository when the start folder resolves, through `git rev-parse --git-common-dir`, to a main checkout that has `.estack/policy.yaml`.
 - A linked worktree resolves to its main checkout, wherever it sits. The studio starts floors in `<repo>-wt/<slug>`, and estack checks them like any other worktree.
-- A workspace is a folder that is not inside a git repository and holds `.estack-workspace.yaml`. The marker wakes the hooks for a session started in the workspace folder (an HQ session) and for a session started anywhere inside it: a member repository, a floor in `<repo>-wt/<slug>`, or a folder that is not a repository, such as `<workspace>/docs`. The hook script looks for the marker in the start folder and up to 3 folders above it.
+- A workspace is a folder that is not inside a git repository and holds `.estack-workspace.yaml`. The marker wakes the hooks for a session started in the workspace folder (an HQ session) and for a session started anywhere inside it: a member repository, a floor in `<repo>-wt/<slug>`, or a folder that is not a repository, such as `<workspace>/docs`. The hook script looks for the marker in the start folder and up to 3 folders above it. When several of those folders hold one, the outermost is the workspace, so a marker made inside a workspace changes nothing.
 - A workspace's members are the folders one level below it whose `.git` is a folder (main checkouts). A linked worktree, a submodule or a separate git dir has a `.git` file instead and is not a member; a linked worktree belongs to its main checkout's member.
 - A session started inside a workspace in a folder that is not a repository has no repository of its own and can't start tasks. Its edits in a set-up repository get the `needs a task` denial and in a member without estack the `not set up` denial (below); its Bash commands meet the built-in denies and the rules of the set-up repository their folder names; its other session hooks say nothing; and the estack MCP tools refuse its calls (`NOT_A_REPO`).
 - In an active session, each call is checked against the repository it touches (the file's repository for an edit, the command's folder for Bash), whichever repository the session started in.
@@ -224,8 +224,9 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **`estack workspace init [folder] [--json]`**
 - Marks `folder` (default: the current folder) as a workspace by writing `.estack-workspace.yaml`, and lists the members, set up or not. Run again on a workspace, it leaves the marker as it is and reports the members.
-- It needs no owner check: it only writes the marker, and the marker only adds restrictions. It runs even when `CLAUDECODE=1`. (An agent may run it only for its own start folder; that is a hook rule, not the command's.)
-- Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git repository, or no such folder), with the message on stderr; 2 for bad usage.
+- It needs no owner check and runs even when `CLAUDECODE=1`: it only writes the marker. The marker is still the owner's decision, since it changes which rules apply to every session in and below the folder. It refuses a folder already inside another workspace (`<folder> is already inside the workspace <root>`); on a workspace's own folder it stays idempotent.
+- Hook rules, not the command's: an agent may run it only for its own start folder, and not when that folder is inside another workspace. Agents can't write, edit or remove `.estack-workspace.yaml` itself: file tools on it are denied, and so is any Bash command that names it.
+- Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git repository, inside another workspace, or no such folder), with the message on stderr; 2 for bad usage.
 - With `--json` it prints one object on stdout. On success: `{"ok": true, "workspace", "created", "members": [{"name", "path", "set_up"}]}`. `workspace` is the folder's real path, `created` is true when this run wrote the marker, and `path` is a member's main checkout. On failure: `{"ok": false, "code", "message"}` on stdout (not stderr), and exit code 1. `code` is the engine's error code (`BAD_INPUT` for a refusal), or `INTERNAL` for a failure that isn't the engine's, such as a folder the marker can't be written to.
 - Without `--json` it also prints Claude Code `permissions.deny` rules the owner can add to keep members without estack unreadable, for example `Read(./kni-ocr/**)`. It writes none of them.
 
@@ -252,7 +253,9 @@ Two reasons are fixed byte for byte. The studio matches the start of each one, u
 
 Other new wording is not fixed and may change without notice:
 - a setup refusal for an agent's `estack init` (or `estack workspace init` for a folder that isn't the session's start folder): `setting up estack in <folder> is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`. A command that mentions either anywhere, even in quotes, also gets it when the hook can't follow the command (a shell or `eval` run on a string, `env -C`, a command substitution, an unterminated quote) or can't place the mention in the session's own repository (or, for `workspace init`, its start folder);
-- the push refusal for a `git push` from the workspace folder itself: `name the repository: git -C <checkout> push, or cd into the checkout first`.
+- the push refusal for a `git push` from the workspace folder itself: `name the repository: git -C <checkout> push, or cd into the checkout first`;
+- an agent's `estack workspace init` for a start folder already inside a workspace: `<folder> is already inside the workspace <root>; marking it is not allowed, and the workspace marker is the owner's`;
+- a file tool on the marker: `the workspace marker is the owner's: run estack workspace init in a terminal`, and a Bash command naming it: `workspace_marker: blocked by estack (pattern *.estack-workspace.yaml*)`.
 
 ## Fixed for the studio's W2 (agreed 2026-11-28)
 
