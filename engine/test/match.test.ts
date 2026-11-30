@@ -117,10 +117,16 @@ describe("matching a long command", () => {
   test("a 300 KB here-document is checked in well under the hook's time: a run of * is one", () => {
     const kb = 300;
     const command = `cat > notes.md <<'EOF'\n${"some text line with words\n".repeat(Math.ceil((kb * 1024) / 26))}EOF`;
-    const t0 = performance.now();
     expect(builtinDeny(command)).toBeNull();
     expect(classifyCommand(command, policy)).toEqual({ kind: "none" });
-    expect(performance.now() - t0).toBeLessThan(200);
+    // The best of three, so a busy machine doesn't fail it: the quadratic form took seconds at 20 KB.
+    const time = () => {
+      const t0 = performance.now();
+      builtinDeny(command);
+      classifyCommand(command, policy);
+      return performance.now() - t0;
+    };
+    expect(Math.min(time(), time(), time())).toBeLessThan(200);
     // The same patterns still match at the far end.
     expect(builtinDeny(`${command}\nsqlite3 .estack/state.db`)).toMatchObject({ action: "engine_state" });
     expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "ask", action: "git_push" });
