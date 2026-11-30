@@ -34959,7 +34959,8 @@ var WRAPPERS = /* @__PURE__ */ new Map([
   ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
   ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
   ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
-  ["command", []]
+  ["command", []],
+  ["eval", []]
 ]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);

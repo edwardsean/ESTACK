@@ -663,7 +663,7 @@ describe("git init can't switch a workspace off", () => {
     // A git init whose folder the parser can't follow is denied, naming the command's folder.
     for (const [command, folder] of [
       [`cd "$(git rev-parse --show-toplevel)/.." && git init`, a], [`git init "$(dirname "$PWD")"`, a], ["cd $OLDPWD && git init", join(a, "$OLDPWD")],
-      ["D=..; git init $D", a], ["git init `dirname $PWD`", a], ["sudo git init ..", ws], ["env GIT_DIR=../.git git init", ws],
+      ["D=..; git init $D", a], ["git init `dirname $PWD`", a], ["sudo git init ..", ws], ["env GIT_DIR=../.git git init", ws], ["eval git init ..", a],
     ]) {
       expect.soft(reason(bash(a, command)), command).toBe(off(folder, ws));
     }

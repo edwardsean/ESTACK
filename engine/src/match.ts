@@ -368,12 +368,13 @@ const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
 const INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
 /** An interpreter argument that runs a string or the input: `-`, `-c`, `-e`, `-p` or `-r` (alone, with the code attached, or ending a cluster such as `-pe`), `--eval`, `--print`. */
 const RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
-/** Programs that run the program after their options (and env's assignments), with their options that take a value. */
+/** Programs that run the program after their options (and env's assignments), with their options that take a value. eval runs its words. */
 const WRAPPERS = new Map<string, string[]>([
   ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
   ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
   ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
   ["command", []],
+  ["eval", []],
 ]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /** Shell keywords that may come before a part's program. */
