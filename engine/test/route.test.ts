@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
 import { consumeWorkspaceHandover, saveWorkspaceHandover } from "../src/handover";
@@ -561,6 +561,47 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(a, "estack workspace init"))).toBe(nestedMarker(a, ws));
     expect(bash(workspace(false).a, "estack workspace init")).toBeNull();
     expect(existsSync(join(other, ".estack-workspace.yaml"))).toBe(false);
+  });
+});
+
+describe("git init can't switch a workspace off", () => {
+  const off = (folder: string, ws: string) =>
+    `git init in ${folder} would turn the workspace ${ws} off; create the new repository in a folder of its own inside the workspace`;
+
+  test("a git init in the workspace folder or a folder above it is denied from HQ, a member and an inside session", () => {
+    const { ws, a } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const up = dirname(ws);
+    const denied: [string, string, string][] = [
+      [ws, "git init", ws], [ws, "git init .", ws], [ws, "git init -q", ws], [ws, "git init --bare", ws], [ws, `git init ${ws}`, ws],
+      [ws, "git init ..", up], [ws, "git -C .. init", up], [ws, "cd .. && git init", up], [ws, "git init --bare ..", up],
+      [ws, "git init -q -b main ..", up], [ws, "git init /", "/"],
+      [a, "git init ..", ws], [a, "git -C .. init", ws], [a, "cd .. && git init", ws], [a, "git init --bare ..", ws], [a, "git init -q ..", ws],
+      [a, "git init ../..", up], [a, "cd ../c && git init ..", ws], [a, "ls && cd .. && git init", ws],
+      [docs, "cd .. && git init", ws], [docs, "git init ..", ws], [docs, "git -C .. init -q", ws], [docs, "git init --bare ..", ws],
+      [docs, "pushd .. && git init", ws],
+      // A git directory named .git makes its folder a repository too, wherever init puts it.
+      [ws, "git init --separate-git-dir .git newsvc", ws], [a, "git --git-dir=../.git init", ws], [a, "GIT_DIR=../.git git init", ws],
+      [ws, "git init --bare .git", ws],
+    ];
+    for (const [start, command, folder] of denied) expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe(off(folder, ws));
+    expect(reason(bash(a, "git init ..", { agent_id: "W" }))).toBe(off(ws, ws));
+    // A new folder inside the workspace is a new member, and a repository's own folder is already one.
+    for (const [start, command] of [
+      [ws, "mkdir newsvc && git init newsvc"], [ws, `mkdir ${ws}/newsvc && git init ${ws}/newsvc`], [ws, "cd newsvc && git init"],
+      [ws, "git -C newsvc init -q"], [ws, "git init --bare newsvc.git"], [ws, "git init -b main newsvc"], [a, "git init"], [a, "git init ../newsvc"],
+      [a, "cd ../newsvc && git init"], [docs, "git init"], [docs, "git init ../newsvc"], [ws, "git status && git log"],
+    ]) {
+      expect.soft(bash(start, command), `${start}: ${command}`).toBeNull();
+    }
+    expect(existsSync(join(ws, ".git"))).toBe(false);
+  });
+
+  test("a repository session outside every workspace can git init anywhere", () => {
+    const plain = realpathSync(makeRepo());
+    initRepo(plain);
+    for (const command of ["git init", "git init ..", "cd .. && git init", "git init --bare /"]) expect.soft(bash(plain, command), command).toBeNull();
   });
 });
 

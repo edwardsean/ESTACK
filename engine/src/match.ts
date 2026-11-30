@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { Policy } from "./policy";
 
 const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
@@ -498,6 +498,45 @@ export function setupTargets(segments: Segment[]): SetupTarget[] {
     else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
       const named = positionals(words.slice(i + 3))[0];
       out.push({ kind: "workspace_init", folder: named === undefined ? dir : resolve(dir, named) });
+    }
+  }
+  return out;
+}
+
+/** git init's options that take the next word as their value. */
+const INIT_VALUE_OPTS = new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
+
+/**
+ * The folders each `git init` among the segments makes part of a repository: the directory it names, resolved against
+ * the folder its git runs in (after cd, pushd and `git -C`), else that folder; and the git directory `--separate-git-dir`,
+ * git's `--git-dir` or `GIT_DIR=` names. A git directory named `.git` makes the folder holding it a repository too.
+ */
+export function gitInitFolders(segments: Segment[]): string[] {
+  const out: string[] = [];
+  /** The value of option `name` at words[k], as `name value` or `name=value`. */
+  const valueOf = (words: string[], k: number, name: string): string | undefined =>
+    words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : undefined;
+  for (const { words, git: dir, cd } of segments) {
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    if (cd || g < 0) continue;
+    const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
+    let i = g + 1;
+    for (; i < words.length && words[i].startsWith("-"); i++) {
+      const d = valueOf(words, i, "--git-dir");
+      if (d !== undefined) gitDirs.push(d);
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    if (words[i] !== "init") continue;
+    const args: string[] = [];
+    for (let k = i + 1; k < words.length; k++) {
+      const d = valueOf(words, k, "--separate-git-dir");
+      if (d !== undefined) gitDirs.push(d);
+      if (INIT_VALUE_OPTS.has(words[k])) k++;
+      else args.push(words[k]);
+    }
+    const named = positionals(args)[0];
+    for (const f of [named === undefined ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
+      out.push(f, ...(basename(f) === ".git" ? [dirname(f)] : []));
     }
   }
   return out;

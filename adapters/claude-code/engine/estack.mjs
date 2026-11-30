@@ -34643,15 +34643,15 @@ function openRepo(repo, cwd, deps) {
 
 // engine/src/hooks.ts
 import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
-import { basename as basename2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 
 // engine/src/match.ts
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname as dirname2, resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
   let out = "";
@@ -35067,6 +35067,35 @@ function setupTargets(segments) {
   }
   return out;
 }
+var INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
+function gitInitFolders(segments) {
+  const out = [];
+  const valueOf = (words, k, name) => words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : void 0;
+  for (const { words, git: dir, cd } of segments) {
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    if (cd || g < 0) continue;
+    const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
+    let i = g + 1;
+    for (; i < words.length && words[i].startsWith("-"); i++) {
+      const d = valueOf(words, i, "--git-dir");
+      if (d !== void 0) gitDirs.push(d);
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    if (words[i] !== "init") continue;
+    const args = [];
+    for (let k = i + 1; k < words.length; k++) {
+      const d = valueOf(words, k, "--separate-git-dir");
+      if (d !== void 0) gitDirs.push(d);
+      if (INIT_VALUE_OPTS.has(words[k])) k++;
+      else args.push(words[k]);
+    }
+    const named = positionals(args)[0];
+    for (const f of [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
+      out.push(f, ...basename(f) === ".git" ? [dirname2(f)] : []);
+    }
+  }
+  return out;
+}
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
   if (pattern.includes("/")) return re.test(relPath);
@@ -35085,7 +35114,7 @@ import { join as join6 } from "node:path";
 
 // engine/src/graph.ts
 import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename, join as join5 } from "node:path";
+import { basename as basename2, join as join5 } from "node:path";
 
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
@@ -35095,7 +35124,7 @@ import { existsSync as existsSync5 } from "node:fs";
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname3, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 
 // engine/src/worktree.ts
 import { existsSync as existsSync3 } from "node:fs";
@@ -35198,7 +35227,7 @@ function subjectOf(e, t) {
 }
 function realish(p) {
   if (existsSync4(p)) return realpathSync2(p);
-  const up = dirname2(p);
+  const up = dirname3(p);
   return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
@@ -36179,7 +36208,7 @@ function loadGraph(checkout) {
     if (!n.source_file) continue;
     const label = n.label ?? n.id;
     const line = lineOf(n.source_location);
-    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename(n.source_file)) ? "file" : "symbol";
+    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename2(n.source_file)) ? "file" : "symbol";
     nodes.set(n.id, { id: n.id, label, name: label.replace(/\(\)$/, "").replace(/^\./, ""), file: n.source_file, line, kind });
   }
   const edges = (raw.links ?? []).map((l) => ({
@@ -36740,7 +36769,7 @@ function strayWorktrees(e) {
   const known = new Set(e.db.prepare("SELECT cwd FROM tasks WHERE status IN ('planned','starting','open','done') AND cwd != ''").all().map((r) => r.cwd));
   const starting = e.db.prepare("SELECT id FROM tasks WHERE status = 'starting'").all().map((r) => `${r.id}-`);
   const kept = new Set(keptWorktrees(e).map((k) => k.path));
-  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename2(p).startsWith(s)));
+  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename3(p).startsWith(s)));
 }
 function keptWorktrees(e) {
   const rows = e.db.prepare(
@@ -36812,7 +36841,7 @@ import { realpathSync as realpathSync4 } from "node:fs";
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
 var WORKSPACE_MARKER = ".estack-workspace.yaml";
 var MARKER_LEVELS = 3;
 var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
@@ -36839,7 +36868,7 @@ function strictCommonRoot(dir) {
   const stderr = (r.stderr ?? "").trim();
   if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
   const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (common) return realpathSync3(dirname3(common));
+  if (common) return realpathSync3(dirname4(common));
   const timedOut = r.error?.code === "ETIMEDOUT";
   if (timedOut || r.signal !== null) {
     throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
@@ -36857,13 +36886,13 @@ var setUp = (root) => existsSync8(join8(root, ".estack", "policy.yaml"));
 function nearestFolder(path) {
   let p = resolve3(path);
   while (!isDir(p)) {
-    const up = dirname3(p);
+    const up = dirname4(p);
     if (up === p) break;
     p = up;
   }
   return realpathSync3(p);
 }
-var isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join8(real2, ".git"));
+var isMemberRoot = (base, real2) => dirname4(real2) === base && isDir(join8(real2, ".git"));
 function listMembers(root) {
   const base = realpathSync3(root);
   const members2 = [];
@@ -36881,7 +36910,7 @@ function listMembers(root) {
 }
 function findWorkspace(start, here) {
   const dirs = [nearestFolder(start)];
-  while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
+  while (dirs.length <= MARKER_LEVELS && dirname4(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname4(dirs.at(-1)));
   for (let level = dirs.length - 1; level >= 0; level--) {
     const dir = dirs[level];
     if (!existsSync8(join8(dir, WORKSPACE_MARKER))) continue;
@@ -36899,7 +36928,7 @@ function memberOf(ws, root) {
     real2 = realpathSync3(root);
   } catch {
   }
-  return isMemberRoot(ws.root, real2) ? { name: basename3(real2), root: real2, set_up: setUp(real2) } : null;
+  return isMemberRoot(ws.root, real2) ? { name: basename4(real2), root: real2, set_up: setUp(real2) } : null;
 }
 var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
 var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
@@ -37561,7 +37590,7 @@ function resolveReal(cwd, p) {
   let d = abs;
   const rest = [];
   while (!existsSync11(d)) {
-    const up = dirname4(d);
+    const up = dirname5(d);
     if (up === d) return abs;
     rest.unshift(d.slice(up.length + 1));
     d = up;
@@ -37569,9 +37598,9 @@ function resolveReal(cwd, p) {
   return join10(realpathSync5(d), ...rest);
 }
 function nearestDir(p) {
-  let d = dirname4(p);
+  let d = dirname5(p);
   while (!existsSync11(d)) {
-    const up = dirname4(d);
+    const up = dirname5(d);
     if (up === d) break;
     d = up;
   }
@@ -37723,7 +37752,7 @@ var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace i
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
-  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename4(p).toLowerCase() === WORKSPACE_MARKER);
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename5(p).toLowerCase() === WORKSPACE_MARKER);
 }
 function setupAllowed(place, s, ev, deps) {
   if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
@@ -37767,6 +37796,17 @@ function bareMemberChanged(place, segments) {
   }
   return null;
 }
+function workspaceOffDenial(place, ev, segments) {
+  const ws = place.workspace;
+  if (!ws) return null;
+  for (const folder of gitInitFolders(segments)) {
+    const real2 = resolveReal(ev.cwd, folder);
+    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) {
+      return `git init in ${real2} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+    }
+  }
+  return null;
+}
 function bashTarget(place, ev) {
   const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
   if (t.kind === "repo") {
@@ -37801,6 +37841,8 @@ function routeBash(place, ev, deps) {
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
+  const off = workspaceOffDenial(place, ev, parsed.segments);
+  if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
@@ -38091,7 +38133,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
+import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47994,7 +48036,7 @@ var evidenceSchema = external_exports.discriminatedUnion("kind", [
 var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname5(own2), repo));
+  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -48032,7 +48074,7 @@ function createServer(cwd, deps = {}) {
         e = openEngine(hq ? hq.member.root : cwd, deps);
         if (hq) e.member = hq.member.name;
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename5(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename6(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
