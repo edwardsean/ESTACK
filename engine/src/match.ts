@@ -269,37 +269,45 @@ const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 /**
  * A command cut at its unquoted `;`, `&`, `|` and newlines, with each unquoted parenthesis a part of its own. A backslash
  * outside single quotes (in `$'...'` too) keeps the next character from ending a part or a quote. With a quote left open,
- * `open` is set and the command is cut at every one of those characters, quoted or not, as the plain split before quotes
- * were followed.
+ * `open` is set and the command is cut at every one of those characters, quoted or not (`quotes` false), as the plain
+ * split before quotes were followed. `piped[k]` says whether parts[k] is the right side of a pipe (`|`, not `||`).
  */
-function cut(command: string): { parts: string[]; open: boolean } {
+function cut(command: string, quotes = true): { parts: string[]; open: boolean; piped: boolean[] } {
   const parts: string[] = [];
+  const piped: boolean[] = [];
+  let pipe = false;   // a pipe reaches the next part that holds a command
+  const push = (p: string) => {
+    parts.push(p);
+    piped.push(pipe);
+    if (p.trim() !== "" && p !== "(") pipe = false;
+  };
   let part = "";
   let quote: string | null = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
-    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+    if (quotes && ch === "\\" && quote !== "'" && i + 1 < command.length) {
       part += ch + command[++i];
     } else if (quote !== null) {
       part += ch;
       if (ch === quote.at(-1)) quote = null;
-    } else if (ch === "$" && command[i + 1] === "'") {
+    } else if (quotes && ch === "$" && command[i + 1] === "'") {
       quote = "$'";
       part += command[i] + command[++i];
-    } else if (ch === '"' || ch === "'") {
+    } else if (quotes && (ch === '"' || ch === "'")) {
       quote = ch;
       part += ch;
     } else if (ch === "(" || ch === ")") {
-      parts.push(part, ch);
+      push(part);
+      push(ch);
       part = "";
     } else if (";&|\n".includes(ch)) {
-      parts.push(part);
+      push(part);
       part = "";
+      if (ch === "|" && command[i - 1] !== "|" && command[i + 1] !== "|") pipe = true;
     } else part += ch;
   }
-  parts.push(part);
-  if (quote === null) return { parts, open: false };
-  return { parts: command.split(/([()])|[;&|\n]/).filter((p): p is string => p !== undefined), open: true };
+  push(part);
+  return quote === null ? { parts, open: false, piped } : { ...cut(command, false), open: true };
 }
 
 /** `$HOME`, `${HOME}`, `$PWD` or `${PWD}` at `s[i]`, as its value and length; any other `$` is kept as it is. */
@@ -368,13 +376,24 @@ const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
 const INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
 /** An interpreter argument that runs a string or the input: `-`, `-c`, `-e`, `-p` or `-r` (alone, with the code attached, or ending a cluster such as `-pe`), `--eval`, `--print`. */
 const RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
-/** Programs that run the program after their options (and env's assignments), with their options that take a value. eval runs its words. */
-const WRAPPERS = new Map<string, string[]>([
-  ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
-  ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
-  ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
-  ["command", []],
-  ["eval", []],
+/**
+ * Programs that run the program after their options (and env's assignments): the options that take a value, and how
+ * many words come before the program (timeout's duration). eval runs its words.
+ */
+const WRAPPERS = new Map<string, { values: string[]; words?: number }>([
+  ["env", { values: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"] }],
+  ["sudo", { values: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"] }],
+  ["doas", { values: ["-u", "-C"] }],
+  ["xargs", { values: ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"] }],
+  ["command", { values: [] }],
+  ["eval", { values: [] }],
+  ["exec", { values: ["-a"] }],
+  ["nohup", { values: [] }],
+  ["nice", { values: ["-n", "--adjustment"] }],
+  ["timeout", { values: ["-s", "--signal", "-k", "--kill-after"], words: 1 }],
+  ["stdbuf", { values: ["-i", "-o", "-e", "--input", "--output", "--error"] }],
+  ["ionice", { values: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"] }],
+  ["caffeinate", { values: ["-w", "-t"] }],
 ]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /** Shell keywords that may come before a part's program. */
@@ -390,19 +409,21 @@ function programAt(words: string[]): number {
 /** Where the program a part runs is, from its program word at `at`: past wrappers (WRAPPERS), their options and env's assignments. */
 function runAt(words: string[], at: number): number {
   let i = at;
-  for (let values = WRAPPERS.get(basename(words[i] ?? "")); values !== undefined; values = WRAPPERS.get(basename(words[i] ?? ""))) {
-    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (values.includes(words[i])) i++;
+  for (let w = WRAPPERS.get(basename(words[i] ?? "")); w !== undefined; w = WRAPPERS.get(basename(words[i] ?? ""))) {
+    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (w.values.includes(words[i])) i++;
+    i += w.words ?? 0;
   }
   return i;
 }
 
 /**
  * Whether an interpreter's arguments make it run a string or its input rather than a script: a RUNS_TEXT option, `eval`
- * (deno, bun), no argument but redirections (it reads a here-document, a pipe or `<`), or only options with `<` input.
+ * (deno, bun), the script `/dev/stdin`, no argument but redirections (it reads a here-document, a pipe or `<`), or only
+ * options while its input is a pipe (`piped`), a here-document or `<`.
  */
-function interpreterRuns(args: string[]): boolean {
+function interpreterRuns(args: string[], piped: boolean): boolean {
   const plain: string[] = [];
-  let input = false;
+  let input = piped;
   for (let k = 0; k < args.length; k++) {
     const redirect = /^\d*([<>])/.exec(args[k]);
     if (redirect === null) { plain.push(args[k]); continue; }
@@ -410,21 +431,22 @@ function interpreterRuns(args: string[]): boolean {
     if (/^\d*[<>]+$/.test(args[k])) k++;   // a bare operator takes the next word
   }
   const named = positionals(plain);
-  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || named[0] === "eval" || (input && named.length === 0);
+  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || ["eval", "/dev/stdin", "/dev/fd/0"].includes(named[0]) || (input && named.length === 0);
 }
 
 /**
  * What in a part may run text as code, or undefined: a shell or `eval` anywhere in it; and when the part names a
  * program (`program`), `source` or `.`, a program a variable or a substitution names (`$SHELL`, `${X}`, `$(...)`, a
- * backtick), or an interpreter that interpreterRuns, each as the program word, past WRAPPERS.
+ * backtick), or an interpreter that interpreterRuns, each as the program word, past WRAPPERS. `piped`: the part's input
+ * is a pipe.
  */
-function runnerOf(words: string[], at: number, program: boolean): string | undefined {
+function runnerOf(words: string[], at: number, program: boolean, piped: boolean): string | undefined {
   const shell = words.find((w) => SHELL.test(w) || w === "eval");
   if (shell !== undefined || !program) return shell;
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  return /^[$`]/.test(w) || (INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1))) ? w : undefined;
+  return /^[$`]/.test(w) || (INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1), piped)) ? w : undefined;
 }
 
 /** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */
@@ -453,7 +475,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
   const stripped = shellText(command);
   const text = bodies ? command : stripped.text;
   const substitution = stripped.substitution;
-  const { parts, open } = cut(text);
+  const { parts, open, piped } = cut(text);
   if (open) note("an unterminated quote");
   if (substitution) note("a command substitution");
   let shell = false;
@@ -515,7 +537,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       continue;
     }
     // A part right after a `)` that closes a substitution holds the words after it (cut splits at its parentheses): no program.
-    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub));
+    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub), piped[k]);
     if (runs !== undefined) {
       note(runs);
       shell = true;

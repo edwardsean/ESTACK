@@ -34866,34 +34866,42 @@ function shellText(command) {
   return { text: text2, substitution };
 }
 var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
-function cut(command) {
+function cut(command, quotes = true) {
   const parts = [];
+  const piped = [];
+  let pipe2 = false;
+  const push = (p) => {
+    parts.push(p);
+    piped.push(pipe2);
+    if (p.trim() !== "" && p !== "(") pipe2 = false;
+  };
   let part = "";
   let quote = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
-    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+    if (quotes && ch === "\\" && quote !== "'" && i + 1 < command.length) {
       part += ch + command[++i];
     } else if (quote !== null) {
       part += ch;
       if (ch === quote.at(-1)) quote = null;
-    } else if (ch === "$" && command[i + 1] === "'") {
+    } else if (quotes && ch === "$" && command[i + 1] === "'") {
       quote = "$'";
       part += command[i] + command[++i];
-    } else if (ch === '"' || ch === "'") {
+    } else if (quotes && (ch === '"' || ch === "'")) {
       quote = ch;
       part += ch;
     } else if (ch === "(" || ch === ")") {
-      parts.push(part, ch);
+      push(part);
+      push(ch);
       part = "";
     } else if (";&|\n".includes(ch)) {
-      parts.push(part);
+      push(part);
       part = "";
+      if (ch === "|" && command[i - 1] !== "|" && command[i + 1] !== "|") pipe2 = true;
     } else part += ch;
   }
-  parts.push(part);
-  if (quote === null) return { parts, open: false };
-  return { parts: command.split(/([()])|[;&|\n]/).filter((p) => p !== void 0), open: true };
+  push(part);
+  return quote === null ? { parts, open: false, piped } : { ...cut(command, false), open: true };
 }
 function expand(s, i, here) {
   const m = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![A-Za-z0-9_]))/.exec(s.slice(i));
@@ -34956,11 +34964,19 @@ var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
 var INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
 var RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
 var WRAPPERS = /* @__PURE__ */ new Map([
-  ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
-  ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
-  ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
-  ["command", []],
-  ["eval", []]
+  ["env", { values: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"] }],
+  ["sudo", { values: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"] }],
+  ["doas", { values: ["-u", "-C"] }],
+  ["xargs", { values: ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"] }],
+  ["command", { values: [] }],
+  ["eval", { values: [] }],
+  ["exec", { values: ["-a"] }],
+  ["nohup", { values: [] }],
+  ["nice", { values: ["-n", "--adjustment"] }],
+  ["timeout", { values: ["-s", "--signal", "-k", "--kill-after"], words: 1 }],
+  ["stdbuf", { values: ["-i", "-o", "-e", "--input", "--output", "--error"] }],
+  ["ionice", { values: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"] }],
+  ["caffeinate", { values: ["-w", "-t"] }]
 ]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
@@ -34971,14 +34987,15 @@ function programAt(words) {
 }
 function runAt(words, at) {
   let i = at;
-  for (let values = WRAPPERS.get(basename(words[i] ?? "")); values !== void 0; values = WRAPPERS.get(basename(words[i] ?? ""))) {
-    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (values.includes(words[i])) i++;
+  for (let w = WRAPPERS.get(basename(words[i] ?? "")); w !== void 0; w = WRAPPERS.get(basename(words[i] ?? ""))) {
+    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (w.values.includes(words[i])) i++;
+    i += w.words ?? 0;
   }
   return i;
 }
-function interpreterRuns(args) {
+function interpreterRuns(args, piped) {
   const plain = [];
-  let input2 = false;
+  let input2 = piped;
   for (let k = 0; k < args.length; k++) {
     const redirect = /^\d*([<>])/.exec(args[k]);
     if (redirect === null) {
@@ -34989,15 +35006,15 @@ function interpreterRuns(args) {
     if (/^\d*[<>]+$/.test(args[k])) k++;
   }
   const named = positionals(plain);
-  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || named[0] === "eval" || input2 && named.length === 0;
+  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || ["eval", "/dev/stdin", "/dev/fd/0"].includes(named[0]) || input2 && named.length === 0;
 }
-function runnerOf(words, at, program) {
+function runnerOf(words, at, program, piped) {
   const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
   if (shell !== void 0 || !program) return shell;
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  return /^[$`]/.test(w) || INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1)) ? w : void 0;
+  return /^[$`]/.test(w) || INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1), piped) ? w : void 0;
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
@@ -35019,7 +35036,7 @@ function parseCommand(cwd, command, bodies = false) {
   const stripped = shellText(command);
   const text2 = bodies ? command : stripped.text;
   const substitution = stripped.substitution;
-  const { parts, open: open2 } = cut(text2);
+  const { parts, open: open2, piped } = cut(text2);
   if (open2) note("an unterminated quote");
   if (substitution) note("a command substitution");
   let shell = false;
@@ -35077,7 +35094,7 @@ function parseCommand(cwd, command, bodies = false) {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub));
+    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub), piped[k]);
     if (runs !== void 0) {
       note(runs);
       shell = true;

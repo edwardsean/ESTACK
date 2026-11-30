@@ -571,6 +571,17 @@ describe("Bash follows its named folder", () => {
       [a, "cd ../c && /usr/bin/env python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
       [a, "cd ../c && sudo -u x python3 -u <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
       [a, "cd ../c && cat <<EOF | python3\nimport os; os.system('git commit -m x')\nEOF", notSetUpReason(c)],
+      // Past exec, nohup, nice, timeout and the like; given only options with piped input; or reading /dev/stdin.
+      [a, "cd ../c && timeout 60 python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && nice node <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && exec python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | timeout 5 python3\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "timeout 5 python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
+      [a, "nohup node -e \"require('child_process').execSync('cd ../c && estack init')\"", ownersCall(a)],
+      [a, "cd ../c && cat <<EOF | python3 -u\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | node --input-type=module\nimport {execSync} from 'child_process'; execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && python3 /dev/stdin <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && node /dev/stdin <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
       // An interpreter or a variable given a string runs it, as a shell does.
       [a, "python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
       [a, "$SHELL -c 'cd ../c && estack init'", ownersCall(a)],
@@ -599,7 +610,8 @@ describe("Bash follows its named folder", () => {
       `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, "node /p/engine/estack.mjs init",
       // An interpreter runs a string or its input only as the program, given -c, -e, -p, -r or -, or no argument.
       "rg -n 'estack init' docs; node -v",
-      ...["node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "deno test", "echo python3"]
+      ...["node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "deno test", "echo python3",
+        "timeout 30 node scripts/build", "cat x | node app.js", "nice -n 5 npm test"]
         .map((first) => `${first} && git commit -m "$(cat <<'EOF'\ndocs: estack init flow\nEOF\n)"`),
     ]) {
       expect.soft(bash(a, command), command).toBeNull();
@@ -664,6 +676,8 @@ describe("git init can't switch a workspace off", () => {
     for (const [command, folder] of [
       [`cd "$(git rev-parse --show-toplevel)/.." && git init`, a], [`git init "$(dirname "$PWD")"`, a], ["cd $OLDPWD && git init", join(a, "$OLDPWD")],
       ["D=..; git init $D", a], ["git init `dirname $PWD`", a], ["sudo git init ..", ws], ["env GIT_DIR=../.git git init", ws], ["eval git init ..", a],
+      ...["nice", "timeout 10", "nohup", "exec", "stdbuf -o0", "doas", "caffeinate", "ionice -c 3", "nice -n 5 timeout -k 5 10"].map((p) => [`${p} git init ..`, ws]),
+      ["cd .. && nice -n 5 git init", ws],
     ]) {
       expect.soft(reason(bash(a, command)), command).toBe(off(folder, ws));
     }

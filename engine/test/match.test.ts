@@ -311,10 +311,13 @@ describe("a command's folder", () => {
       ["node -pe 1", "node"], ["perl -lne 'print' f", "perl"], ["node --eval=x", "node"], ["php -r 'x'", "php"], ["bun --print x", "bun"],
       ["env FOO=1 node -e x", "node"], ["sudo -u bob python3 -c x", "python3"], ["/usr/bin/env python3 -", "python3"], ["xargs -n 1 node -e x", "node"],
       ["python3 -u <<EOF\nprint(1)\nEOF", "python3"], ["echo x | node", "node"],
+      ["timeout 5 python3 -c x", "python3"], ["nice -n 5 node -e x", "node"], ["exec ruby -e x", "ruby"], ["cat x | python3 -u", "python3"],
+      ["cat x | node --input-type=module", "node"], ["python3 /dev/stdin < x", "python3"], ["cat x | perl -", "perl"],
     ];
     for (const [command, why] of runners) expect(opaque(command), command).toBe(why);
     for (const command of ["node build.js", "python3 tools/x.py --flag", "node --no-warnings /p/estack.mjs init", "x=$HOME && echo $x", "printf $'a\\tb'",
-      "node -v", "node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "echo python3 -c x", "deno test"]) {
+      "node -v", "node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "echo python3 -c x", "deno test",
+      "cat x | node app.js", "timeout 60 npm test", "a || node --test"]) {
       expect(opaque(command), command).toBeNull();
     }
     // Shell keywords before a cd don't hide it.
