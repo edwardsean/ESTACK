@@ -562,6 +562,9 @@ describe("Bash follows its named folder", () => {
       [a, "cd ../c && cat <<EOF | $SHELL\nestack init\nEOF", ownersCall(c)],
       [a, "cd ../c && cat <<EOF | ${SHELL}\nestack init\nEOF", ownersCall(c)],
       [a, "cd ../c && node <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && /usr/bin/env python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && sudo -u x python3 -u <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | python3\nimport os; os.system('git commit -m x')\nEOF", notSetUpReason(c)],
       // An interpreter or a variable given a string runs it, as a shell does.
       [a, "python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
       [a, "$SHELL -c 'cd ../c && estack init'", ownersCall(a)],
@@ -587,6 +590,10 @@ describe("Bash follows its named folder", () => {
       "echo $((1 << 2)) && (( n = 1 << 3 ))", "echo ${HOME} ${x:-'a'}", "printf $'a\\tb\\'c\\n'", "case x in a) echo a;; esac",
       "for f in *.ts; do echo $f; done", "x=$(git rev-parse HEAD) && echo $x", "{ ls; git status; }", "if true; then git log; fi",
       `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, "node /p/engine/estack.mjs init",
+      // An interpreter runs a string or its input only as the program, given -c, -e, -p, -r or -, or no argument.
+      "rg -n 'estack init' docs; node -v",
+      ...["node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "deno test", "echo python3"]
+        .map((first) => `${first} && git commit -m "$(cat <<'EOF'\ndocs: estack init flow\nEOF\n)"`),
     ]) {
       expect.soft(bash(a, command), command).toBeNull();
     }

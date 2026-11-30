@@ -34953,7 +34953,13 @@ function wordsOf(part, here) {
 }
 var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
 var INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
-var SCRIPT = /\.(?:[cm]?js|ts|py|rb|pl|php)$/;
+var RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
+var WRAPPERS = /* @__PURE__ */ new Map([
+  ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
+  ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
+  ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
+  ["command", []]
+]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
 function programAt(words) {
@@ -34961,11 +34967,35 @@ function programAt(words) {
   while (i < words.length && (KEYWORDS.has(words[i]) || ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
   return i;
 }
-function runnerOf(words, program) {
-  const shell = words.find((w) => SHELL.test(w) || w === "eval");
-  if (shell !== void 0) return shell;
-  if (program === "source" || program === "." || /^[$`]/.test(program ?? "")) return program;
-  return words.find((w, i) => INTERPRETER.test(w) && !SCRIPT.test(positionals(words.slice(i + 1))[0] ?? ""));
+function runAt(words, at) {
+  let i = at;
+  for (let values = WRAPPERS.get(basename(words[i] ?? "")); values !== void 0; values = WRAPPERS.get(basename(words[i] ?? ""))) {
+    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (values.includes(words[i])) i++;
+  }
+  return i;
+}
+function interpreterRuns(args) {
+  const plain = [];
+  let input2 = false;
+  for (let k = 0; k < args.length; k++) {
+    const redirect = /^\d*([<>])/.exec(args[k]);
+    if (redirect === null) {
+      plain.push(args[k]);
+      continue;
+    }
+    input2 ||= redirect[1] === "<";
+    if (/^\d*[<>]+$/.test(args[k])) k++;
+  }
+  const named = positionals(plain);
+  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || named[0] === "eval" || input2 && named.length === 0;
+}
+function runnerOf(words, at, program) {
+  const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
+  if (shell !== void 0 || !program) return shell;
+  if (words[at] === "source" || words[at] === ".") return words[at];
+  const run = runAt(words, at);
+  const w = words[run] ?? "";
+  return /^[$`]/.test(w) || INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1)) ? w : void 0;
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
@@ -35040,7 +35070,7 @@ function parseCommand(cwd, command, bodies = false) {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = runnerOf(words, parts[k - 1] === ")" ? void 0 : program);
+    const runs = runnerOf(words, at, parts[k - 1] !== ")");
     if (runs !== void 0) {
       note(runs);
       shell = true;

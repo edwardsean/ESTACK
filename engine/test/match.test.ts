@@ -283,9 +283,13 @@ describe("a command's folder", () => {
     const runners: [string, string][] = [
       ["$SHELL -c 'ls'", "$SHELL"], ["${RUN} x", "${RUN}"], ["cat x | python3", "python3"], ["python3 -c 'print(1)'", "python3"],
       ["node -e 'x'", "node"], ["/usr/bin/perl -e x", "/usr/bin/perl"], ["ruby - < x", "ruby"], ["CDPATH=.. cd a", "CDPATH"],
+      ["node -pe 1", "node"], ["perl -lne 'print' f", "perl"], ["node --eval=x", "node"], ["php -r 'x'", "php"], ["bun --print x", "bun"],
+      ["env FOO=1 node -e x", "node"], ["sudo -u bob python3 -c x", "python3"], ["/usr/bin/env python3 -", "python3"], ["xargs -n 1 node -e x", "node"],
+      ["python3 -u <<EOF\nprint(1)\nEOF", "python3"], ["echo x | node", "node"],
     ];
     for (const [command, why] of runners) expect(opaque(command), command).toBe(why);
-    for (const command of ["node build.js", "python3 tools/x.py --flag", "node --no-warnings /p/estack.mjs init", "x=$HOME && echo $x", "printf $'a\\tb'"]) {
+    for (const command of ["node build.js", "python3 tools/x.py --flag", "node --no-warnings /p/estack.mjs init", "x=$HOME && echo $x", "printf $'a\\tb'",
+      "node -v", "node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "echo python3 -c x", "deno test"]) {
       expect(opaque(command), command).toBeNull();
     }
     // Shell keywords before a cd don't hide it.

@@ -364,7 +364,15 @@ function wordsOf(part: string, here: string): string[] {
 
 const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
 const INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
-const SCRIPT = /\.(?:[cm]?js|ts|py|rb|pl|php)$/;
+/** An interpreter argument that runs a string or the input: `-`, `-c`, `-e`, `-p` or `-r` (alone, with the code attached, or ending a cluster such as `-pe`), `--eval`, `--print`. */
+const RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
+/** Programs that run the program after their options (and env's assignments), with their options that take a value. */
+const WRAPPERS = new Map<string, string[]>([
+  ["env", ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]],
+  ["sudo", ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"]],
+  ["xargs", ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"]],
+  ["command", []],
+]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /** Shell keywords that may come before a part's program. */
 const KEYWORDS = new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
@@ -376,16 +384,44 @@ function programAt(words: string[]): number {
   return i;
 }
 
+/** Where the program a part runs is, from its program word at `at`: past wrappers (WRAPPERS), their options and env's assignments. */
+function runAt(words: string[], at: number): number {
+  let i = at;
+  for (let values = WRAPPERS.get(basename(words[i] ?? "")); values !== undefined; values = WRAPPERS.get(basename(words[i] ?? ""))) {
+    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (values.includes(words[i])) i++;
+  }
+  return i;
+}
+
 /**
- * What in a part may run text as code, or undefined: a shell or `eval` anywhere in it; `source`, `.`, or a program that
- * a variable or a substitution names (`$SHELL`, `${X}`, `$(...)`, a backtick); an interpreter given no script file, so
- * that it runs a string (`-c`, `-e`) or its input.
+ * Whether an interpreter's arguments make it run a string or its input rather than a script: a RUNS_TEXT option, `eval`
+ * (deno, bun), no argument but redirections (it reads a here-document, a pipe or `<`), or only options with `<` input.
  */
-function runnerOf(words: string[], program: string | undefined): string | undefined {
+function interpreterRuns(args: string[]): boolean {
+  const plain: string[] = [];
+  let input = false;
+  for (let k = 0; k < args.length; k++) {
+    const redirect = /^\d*([<>])/.exec(args[k]);
+    if (redirect === null) { plain.push(args[k]); continue; }
+    input ||= redirect[1] === "<";
+    if (/^\d*[<>]+$/.test(args[k])) k++;   // a bare operator takes the next word
+  }
+  const named = positionals(plain);
+  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || named[0] === "eval" || (input && named.length === 0);
+}
+
+/**
+ * What in a part may run text as code, or undefined: a shell or `eval` anywhere in it; and when the part names a
+ * program (`program`), `source` or `.`, a program a variable or a substitution names (`$SHELL`, `${X}`, `$(...)`, a
+ * backtick), or an interpreter that interpreterRuns, each as the program word, past WRAPPERS.
+ */
+function runnerOf(words: string[], at: number, program: boolean): string | undefined {
   const shell = words.find((w) => SHELL.test(w) || w === "eval");
-  if (shell !== undefined) return shell;
-  if (program === "source" || program === "." || /^[$`]/.test(program ?? "")) return program;
-  return words.find((w, i) => INTERPRETER.test(w) && !SCRIPT.test(positionals(words.slice(i + 1))[0] ?? ""));
+  if (shell !== undefined || !program) return shell;
+  if (words[at] === "source" || words[at] === ".") return words[at];
+  const run = runAt(words, at);
+  const w = words[run] ?? "";
+  return /^[$`]/.test(w) || (INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1))) ? w : undefined;
 }
 
 /** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */
@@ -463,7 +499,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       continue;
     }
     // A part right after a `)` holds the words after a `$(...)` or `$((...))` (cut splits at its parentheses): no program.
-    const runs = runnerOf(words, parts[k - 1] === ")" ? undefined : program);
+    const runs = runnerOf(words, at, parts[k - 1] !== ")");
     if (runs !== undefined) {
       note(runs);
       shell = true;
