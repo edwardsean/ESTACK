@@ -611,7 +611,10 @@ describe("Bash follows its named folder", () => {
       // An interpreter runs a string or its input only as the program, given -c, -e, -p, -r or -, or no argument.
       "rg -n 'estack init' docs; node -v",
       ...["node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "deno test", "echo python3",
-        "timeout 30 node scripts/build", "cat x | node app.js", "nice -n 5 npm test"]
+        "timeout 30 node scripts/build", "cat x | node app.js", "nice -n 5 npm test",
+        // A flag after the script is the script's, and a flag's value (-W, -X, node's and ruby's -r) is no code.
+        "node server.js -p 3000", "python3 train.py -c cfg.yaml", "ruby -rjson x.rb", "python3 -Wignore x.py", "node -r dotenv/config app.js",
+        "python3 -m pip install -r requirements.txt", "python3 -m pytest -ra", "python3 -X dev -m pytest -p no:cacheprovider"]
         .map((first) => `${first} && git commit -m "$(cat <<'EOF'\ndocs: estack init flow\nEOF\n)"`),
     ]) {
       expect.soft(bash(a, command), command).toBeNull();

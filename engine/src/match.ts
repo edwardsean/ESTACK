@@ -373,9 +373,25 @@ function wordsOf(part: string, here: string): string[] {
 }
 
 const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
-const INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
-/** An interpreter argument that runs a string or the input: `-`, `-c`, `-e`, `-p` or `-r` (alone, with the code attached, or ending a cluster such as `-pe`), `--eval`, `--print`. */
-const RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
+/**
+ * The interpreters, by program name, each with its short flags: `runs` run code (the rest of the word or the next word),
+ * `values` take a value (the rest of the word or the next word), `ends` take one that ends the options (python's -m
+ * module, which runs with its own arguments), `joined` take one only in the same word, and `digits` take optional digits
+ * there. `skip` are subcommands the script follows.
+ */
+interface Interpreter { name: RegExp; runs: string; values: string; ends?: string; joined?: string; digits?: string; skip?: string[] }
+const INTERPRETERS: Interpreter[] = [
+  { name: /^python[0-9.]*$/, runs: "c", values: "WXm", ends: "m" },
+  { name: /^node$/, runs: "ep", values: "rC" },
+  { name: /^bun$/, runs: "ep", values: "r", skip: ["run"] },
+  { name: /^ruby$/, runs: "e", values: "rICEF", joined: "xK", digits: "0WT" },
+  { name: /^perl$/, runs: "eE", values: "", joined: "IMmixFdDC", digits: "0l" },
+  { name: /^php$/, runs: "rBRE", values: "cdzfFSt" },
+  { name: /^deno$/, runs: "", values: "", skip: ["run"] },
+];
+/** Long options that run code, and long options that take the next word as their value. */
+const LONG_RUNS = /^--(?:eval|print)(?:=|$)/;
+const LONG_VALUES = new Set(["--require", "--import", "--loader", "--experimental-loader", "--conditions", "--env-file", "--input-type", "--preload"]);
 /**
  * Programs that run the program after their options (and env's assignments): the options that take a value, and how
  * many words come before the program (timeout's duration). eval runs its words.
@@ -417,21 +433,44 @@ function runAt(words: string[], at: number): number {
 }
 
 /**
- * Whether an interpreter's arguments make it run a string or its input rather than a script: a RUNS_TEXT option, `eval`
- * (deno, bun), the script `/dev/stdin`, no argument but redirections (it reads a here-document, a pipe or `<`), or only
- * options while its input is a pipe (`piped`), a here-document or `<`.
+ * Whether an interpreter's arguments make it run a string or its input rather than a script. Its options are read up to
+ * the first positional (the script, whose arguments are its own): a flag that runs code (`-c`, `-e`, `-pe`, `--eval`,
+ * per INTERPRETERS) or `-`; then `eval` (deno, bun) or the script `/dev/stdin`. With no script, it runs its input when
+ * that is a pipe (`piped`), a here-document or `<`, or when it is given nothing at all.
  */
-function interpreterRuns(args: string[], piped: boolean): boolean {
-  const plain: string[] = [];
+function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): boolean {
   let input = piped;
   for (let k = 0; k < args.length; k++) {
-    const redirect = /^\d*([<>])/.exec(args[k]);
-    if (redirect === null) { plain.push(args[k]); continue; }
-    input ||= redirect[1] === "<";
-    if (/^\d*[<>]+$/.test(args[k])) k++;   // a bare operator takes the next word
+    const w = args[k];
+    const redirect = /^\d*([<>])/.exec(w);
+    if (redirect !== null) {
+      input ||= redirect[1] === "<";
+      if (/^\d*[<>]+$/.test(w)) k++;   // a bare operator takes the next word
+      continue;
+    }
+    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w.startsWith("--")) {
+      if (LONG_VALUES.has(w)) k++;
+      continue;
+    }
+    if (w.startsWith("-")) {
+      for (let j = 1; j < w.length; j++) {
+        const f = w[j];
+        if (spec.runs.includes(f)) return true;
+        if (spec.values.includes(f)) {
+          if (j === w.length - 1) k++;   // the value is the next word
+          if (spec.ends?.includes(f)) return false;
+          break;
+        }
+        if (spec.joined?.includes(f)) break;
+        if (spec.digits?.includes(f)) while (/\d/.test(w[j + 1] ?? "")) j++;
+      }
+      continue;
+    }
+    if (spec.skip?.includes(w)) continue;
+    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
   }
-  const named = positionals(plain);
-  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || ["eval", "/dev/stdin", "/dev/fd/0"].includes(named[0]) || (input && named.length === 0);
+  return input || args.length === 0;
 }
 
 /**
@@ -446,7 +485,8 @@ function runnerOf(words: string[], at: number, program: boolean, piped: boolean)
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  return /^[$`]/.test(w) || (INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1), piped)) ? w : undefined;
+  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  return /^[$`]/.test(w) || (spec !== undefined && interpreterRuns(spec, words.slice(run + 1), piped)) ? w : undefined;
 }
 
 /** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */

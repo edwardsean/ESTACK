@@ -34961,8 +34961,17 @@ function wordsOf(part, here) {
   return out;
 }
 var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
-var INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
-var RUNS_TEXT = /^(?:-|-[cepr].*|-[A-Za-z]+[cepr]|--(?:eval|print)(?:=.*)?)$/s;
+var INTERPRETERS = [
+  { name: /^python[0-9.]*$/, runs: "c", values: "WXm", ends: "m" },
+  { name: /^node$/, runs: "ep", values: "rC" },
+  { name: /^bun$/, runs: "ep", values: "r", skip: ["run"] },
+  { name: /^ruby$/, runs: "e", values: "rICEF", joined: "xK", digits: "0WT" },
+  { name: /^perl$/, runs: "eE", values: "", joined: "IMmixFdDC", digits: "0l" },
+  { name: /^php$/, runs: "rBRE", values: "cdzfFSt" },
+  { name: /^deno$/, runs: "", values: "", skip: ["run"] }
+];
+var LONG_RUNS = /^--(?:eval|print)(?:=|$)/;
+var LONG_VALUES = /* @__PURE__ */ new Set(["--require", "--import", "--loader", "--experimental-loader", "--conditions", "--env-file", "--input-type", "--preload"]);
 var WRAPPERS = /* @__PURE__ */ new Map([
   ["env", { values: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"] }],
   ["sudo", { values: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"] }],
@@ -34993,20 +35002,39 @@ function runAt(words, at) {
   }
   return i;
 }
-function interpreterRuns(args, piped) {
-  const plain = [];
+function interpreterRuns(spec, args, piped) {
   let input2 = piped;
   for (let k = 0; k < args.length; k++) {
-    const redirect = /^\d*([<>])/.exec(args[k]);
-    if (redirect === null) {
-      plain.push(args[k]);
+    const w = args[k];
+    const redirect = /^\d*([<>])/.exec(w);
+    if (redirect !== null) {
+      input2 ||= redirect[1] === "<";
+      if (/^\d*[<>]+$/.test(w)) k++;
       continue;
     }
-    input2 ||= redirect[1] === "<";
-    if (/^\d*[<>]+$/.test(args[k])) k++;
+    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w.startsWith("--")) {
+      if (LONG_VALUES.has(w)) k++;
+      continue;
+    }
+    if (w.startsWith("-")) {
+      for (let j = 1; j < w.length; j++) {
+        const f = w[j];
+        if (spec.runs.includes(f)) return true;
+        if (spec.values.includes(f)) {
+          if (j === w.length - 1) k++;
+          if (spec.ends?.includes(f)) return false;
+          break;
+        }
+        if (spec.joined?.includes(f)) break;
+        if (spec.digits?.includes(f)) while (/\d/.test(w[j + 1] ?? "")) j++;
+      }
+      continue;
+    }
+    if (spec.skip?.includes(w)) continue;
+    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
   }
-  const named = positionals(plain);
-  return plain.length === 0 || plain.some((w) => RUNS_TEXT.test(w)) || ["eval", "/dev/stdin", "/dev/fd/0"].includes(named[0]) || input2 && named.length === 0;
+  return input2 || args.length === 0;
 }
 function runnerOf(words, at, program, piped) {
   const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
@@ -35014,7 +35042,8 @@ function runnerOf(words, at, program, piped) {
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  return /^[$`]/.test(w) || INTERPRETER.test(w) && interpreterRuns(words.slice(run + 1), piped) ? w : void 0;
+  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
