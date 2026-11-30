@@ -332,6 +332,97 @@ describe("file claims", { timeout: 60_000 }, () => {
     expect(existsSync(f.cwd)).toBe(false);
   });
 
+  test("a feature found merged into main logs task_merged once, with into set to main", () => {
+    const dir = repo();
+    const e = openEngine(dir, deps);
+    const f = feature(e, dir, A, "feat");
+    checkEdit(e, f, "src/a.ts");
+    git(f.cwd, "commit", "--allow-empty", "-m", "work");
+    insertEvidence(e, f.id, "implement", "commit", true, { sha: git(f.cwd, "rev-parse", "HEAD") }, A);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(f.id);
+    syncMerged(e);
+    expect(kinds(e, "task_merged")).toEqual([]);
+    git(dir, "merge", "--no-ff", "-m", "m", f.branch);
+    syncMerged(e);
+    expect(kinds(e, "task_merged").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.p) }))).toEqual([{ task_id: f.id, into: "main" }]);
+    expect(e.db.prepare("SELECT actor FROM events WHERE kind = 'task_merged'").all()).toEqual([{ actor: "engine/main" }]);
+    // A claim that turns up again makes syncMerged find the same feature merged; it is not logged twice.
+    e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', 'src/b.ts', 'active', 'now')").run(f.id);
+    syncMerged(e);
+    expect(claims(e).map((c) => c.status)).toEqual(["released", "released"]);
+    expect(kinds(e, "task_merged")).toHaveLength(1);
+  });
+
+  test("a merged feature whose worktree was removed by hand still gives up its claims, and logs task_merged into main", () => {
+    const dir = repo();
+    const e = openEngine(dir, deps);
+    const f = feature(e, dir, A, "feat");
+    checkEdit(e, f, "src/a.ts");
+    git(f.cwd, "commit", "--allow-empty", "-m", "work");
+    insertEvidence(e, f.id, "implement", "commit", true, { sha: git(f.cwd, "rev-parse", "HEAD") }, A);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(f.id);
+    git(dir, "merge", "--no-ff", "-m", "m", f.branch);
+    rmSync(f.cwd, { recursive: true, force: true });
+    git(dir, "worktree", "prune");
+    syncMerged(e);
+    expect(claims(e)).toEqual([{ task_id: f.id, target: "src/a.ts", status: "released" }]);
+    expect(kinds(e, "task_merged").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.p) }))).toEqual([{ task_id: f.id, into: "main" }]);
+    // The release is logged before the merge note.
+    const order = (e.db.prepare("SELECT kind FROM events WHERE kind IN ('claim_released', 'task_merged') ORDER BY id").all() as { kind: string }[]).map((r) => r.kind);
+    expect(order).toEqual(["claim_released", "task_merged"]);
+  });
+
+  test("a merge note that can't name the default branch never blocks the release", () => {
+    const dir = repo();
+    // gh says MERGED, so main is never looked up by the merge check; then the default branch can't be named at all.
+    const e = openEngine(dir, { exec: fakeExec({ "pr view feat/1-feat --json state,mergeable": { code: 0, stdout: JSON.stringify({ state: "MERGED" }) } }) });
+    const f = feature(e, dir, A, "feat");
+    checkEdit(e, f, "src/a.ts");
+    git(f.cwd, "commit", "--allow-empty", "-m", "work");
+    insertEvidence(e, f.id, "implement", "commit", true, { sha: git(f.cwd, "rev-parse", "HEAD") }, A);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(f.id);
+    rmSync(f.cwd, { recursive: true, force: true });
+    git(dir, "worktree", "prune");
+    git(dir, "branch", "-m", "main", "trunk");
+    syncMerged(e);
+    expect(claims(e)).toEqual([{ task_id: f.id, target: "src/a.ts", status: "released" }]);
+    expect(kinds(e, "task_merged")).toEqual([]);
+  });
+
+  test("claim_denied from an edit carries both feature keys and the tool_use_id", () => {
+    const dir = repo();
+    const e = openEngine(dir, deps);
+    const t1 = feature(e, dir, A, "one");
+    const t2 = feature(e, dir, B, "two");
+    expect(t1.feature_key).toBeTruthy();
+    expect(t2.feature_key).toBeTruthy();
+    edit(t1, "src/a.ts");
+    edit(t2, "src/a.ts", { session_id: "sb", tool_use_id: "toolu_42" });
+    const claim_id = claims(e)[0] && (e.db.prepare("SELECT id FROM claims").get() as { id: number }).id;
+    expect(kinds(e, "claim_denied").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.p) }))).toEqual([{
+      task_id: t2.id, path: "src/a.ts", holder: t1.id, claim_id,
+      holder_feature_key: t1.feature_key, requester_feature_key: t2.feature_key, tool_use_id: "toolu_42",
+    }]);
+    // A call with no hook event (the pre-commit hook, say) has no tool_use_id.
+    checkEdit(e, t2, "src/a.ts", A);
+    expect(JSON.parse(kinds(e, "claim_denied")[1].p).tool_use_id).toBeNull();
+  });
+
+  test("claim_symbol finding another task's claim logs claim_denied with symbol and file", () => {
+    const dir = repo();
+    const e = openEngine(dir, deps);
+    const t1 = feature(e, dir, A, "one");
+    const t2 = feature(e, dir, B, "two");
+    expect(claimSymbol(e, { task_id: t1.id, name: "parseMoney", file: "src/money.ts", actor: A })).toEqual({ status: "claimed" });
+    expect(kinds(e, "claim_denied")).toEqual([]);
+    expect(claimSymbol(e, { task_id: t2.id, name: "parse_money", file: "src/other.ts", actor: B })).toEqual({ status: "claimed_by", task_id: t1.id });
+    const claim_id = (e.db.prepare("SELECT id FROM claims WHERE kind = 'new_symbol'").get() as { id: number }).id;
+    expect(kinds(e, "claim_denied").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.p) }))).toEqual([{
+      task_id: t2.id, symbol: "parse_money", file: "src/other.ts", holder: t1.id, claim_id,
+      holder_feature_key: t1.feature_key, requester_feature_key: t2.feature_key, tool_use_id: null,
+    }]);
+  });
+
   test("on a repository whose default is master, a done feature merged into it releases its claims, without and with origin", () => {
     for (const withOrigin of [false, true]) {
       const dir = repo();

@@ -114,6 +114,15 @@ One prompt can carry a whole body of work, from research through execution:
 /poteto-mode refactor this repo so its architecture is more agent friendly. use /correct and /architect on past commits and review comments to find the mistakes agents make most here. use /recall for context from past chats. answer open questions with prototypes instead of asking me. come back with a plan backed by real data. once i approve it, run it with autopilot-stack or autopilot-full, and ask me which.
 ```
 
+## Workspaces
+
+If your services live in separate repositories under one folder, start Claude Code in that folder and run `/{{estack:ns}}:setup` there. It offers `estack workspace init`, which marks the folder as a workspace and lists the repositories in it. It also prints Claude Code deny rules for the repositories that don't have estack; adding them is up to you.
+
+- Each repository keeps its own estack: its own policy, its own state, its own gates. Opt each one in yourself, from a session started in that repository, with `/{{estack:ns}}:setup`.
+- A session started in the workspace folder is HQ. It runs one feature across several repositories: one feature task per repository, tied together by a `feature_key`, with workers in each repository's own worktrees. Several HQ sessions can run at once.
+- Agents can't change a repository that has no estack. A denial that says `not set up in` is the engine telling you so, and a denial that says `needs a task in` means the change belongs in a session started in that repository.
+- HQ hands over and resumes like any session. The owner commands (`estack allow`, `release`, `skip`, `cancel`, `override`) take `--repo <name>` when you run them from the workspace folder.
+
 ## What this edition does not ship
 
 Every run above still waits for you to start it. Upstream removes that step with scheduled and event-driven automations, and it ships a dormant automation pack for chat-hosted issue reports where one automation triages each report and another reproduces confirmed bugs. That pack runs on its editor's automation runtime and is not part of this port, so there is nothing here to point an agent at. Claude Code's `/schedule` creates scheduled cloud routines on accounts that offer them, and a routine can start a stage of such a line, but nothing in this plugin was tested against one, so treat it as your own wiring rather than a supported path.

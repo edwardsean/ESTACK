@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { passClaims, releaseClaims, releaseOnClose, removeOnClose, removeWorktreeLogged, syncMerged } from "./claims";
 import { mergeConflictGrants, recordMergeConflicts, recordOutcomes } from "./outcomes";
 import type { Engine } from "./engine";
@@ -116,6 +117,40 @@ export function ownsTask(e: Engine, session_id: string, task_id: number): boolea
   ).get(session_id, task_id, task_id) !== undefined;
 }
 
+/**
+ * NO_TASK when there is no such task, else NOT_YOURS unless the session has a binding to the task or owns it (or its parent). `repo` is only for the message:
+ * a task id alone is ambiguous across repositories, so the refusal names the repository the call went to.
+ */
+export function assertMayChange(e: Engine, session_id: string, task_id: number, repo: string): void {
+  if (!e.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task_id)) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
+  const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== undefined;
+  if (bound || ownsTask(e, session_id, task_id)) return;
+  throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);
+}
+
+/** A feature key links one feature's tasks across repositories (section 16). */
+export const FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+
+/** BAD_INPUT unless the key has the feature key form. */
+export function checkFeatureKey(key: string): void {
+  if (!FEATURE_KEY_RE.test(key)) {
+    throw new EngineError("BAD_INPUT", `feature_key "${key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+  }
+}
+
+/** The key a feature gets when start_task is given none: the title's slug (or `feature` when it is empty) plus six hex digits. */
+export function makeFeatureKey(title: string, random: () => string = () => randomBytes(3).toString("hex")): string {
+  return `${slug(title) || "feature"}-${random()}`;
+}
+
+/** The sessions bound as cto to a task with this feature key in this repository: whose feature the key is. */
+export function keyHolders(e: Engine, key: string): string[] {
+  return (e.db.prepare(
+    `SELECT DISTINCT b.session_id FROM task_bindings b JOIN tasks t ON t.id = b.task_id
+     WHERE b.role = 'cto' AND t.feature_key = ? ORDER BY b.session_id`,
+  ).all(key) as { session_id: string }[]).map((r) => r.session_id);
+}
+
 function insertAreas(e: Engine, id: number, area: string[] | undefined): void {
   for (const path of area ?? []) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, path);
 }
@@ -172,6 +207,7 @@ function claimPlanned(e: Engine, id: number, actor: Actor): void {
 export function startTask(e: Engine, input: {
   title?: string; type?: string; goal?: string; done_check?: string; actor: Actor; cwd?: string; branch?: string;
   worktree?: boolean; parent_task_id?: number; area?: string[]; group?: string; task_id?: number;
+  feature_key?: string; workspace?: string | null;
 }): StartResult {
   releaseStale(e);
   syncMerged(e);
@@ -219,6 +255,18 @@ export function startTask(e: Engine, input: {
       throw new EngineError("OWNER_ONLY", `task #${parentRow.id} belongs to another CTO; only its CTO can start a task under it`);
     }
   }
+  // A feature uses the given key or makes one. A worker takes its feature's, which a planned one was given when planned.
+  let feature_key: string | null;
+  if (parentRow) {
+    feature_key = planned ? planned.feature_key : parentRow.feature_key;
+    if (input.feature_key !== undefined && input.feature_key !== feature_key) {
+      throw new EngineError("BAD_INPUT", `a worker takes its feature's key (${feature_key ?? "none"}); leave feature_key out`);
+    }
+  } else {
+    if (input.feature_key !== undefined) checkFeatureKey(input.feature_key);
+    feature_key = input.feature_key ?? makeFeatureKey(title);
+  }
+  const started = (branch: string) => ({ type, title, branch, feature_key, workspace: input.workspace ?? null });
   if (parentRow && worktree) {
     parent = parentRow;
     if (parent.status !== "open") throw new EngineError("TASK_CLOSED", `parent task ${parent.id} is ${parent.status}`);
@@ -259,13 +307,13 @@ export function startTask(e: Engine, input: {
       } else {
         gate(); // again under the write lock, so two overlapping starts cannot both pass
         id = Number(e.db.prepare(
-          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
-        ).run(title, type, goal, done_check, branch, checkout, base_sha, by, now, parentId, group).lastInsertRowid);
+          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(title, type, goal, done_check, branch, checkout, base_sha, by, now, parentId, group, feature_key).lastInsertRowid);
         insertAreas(e, id, areas);
       }
       insertSteps(e, id, typeSteps);
       insertBinding(e, id, input.actor);
-      logEvent(e, input.actor, "task_started", id, { type, title, branch });
+      logEvent(e, input.actor, "task_started", id, started(branch));
       return { ...view(e, id), held_in_area };
     });
   }
@@ -289,8 +337,8 @@ export function startTask(e: Engine, input: {
     }
     gate(); // again under the write lock, so two overlapping starts cannot both pass
     const made = Number(e.db.prepare(
-      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?)",
-    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group).lastInsertRowid);
+      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?, ?)",
+    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group, feature_key).lastInsertRowid);
     insertAreas(e, made, areas);
     logEvent(e, input.actor, "task_claimed", made, { from: "new" });
     return made;
@@ -310,7 +358,7 @@ export function startTask(e: Engine, input: {
       if (r.changes !== 1) throw new EngineError("TASK_CLOSED", `task #${id} was released while it was starting`);
       insertSteps(e, id, parent ? workerSteps(typeSteps) : typeSteps);
       insertBinding(e, id, input.actor);
-      logEvent(e, input.actor, "task_started", id, { type, title, branch });
+      logEvent(e, input.actor, "task_started", id, started(branch));
       return { ...view(e, id), worktree_path: path, ...(setup ? { setup } : {}), held_in_area };
     });
   } catch (x) {

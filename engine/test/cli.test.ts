@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "../src/cli";
@@ -444,5 +444,165 @@ describe("cli init and the code map", () => {
       expect(json.stray_worktrees.sort()).toEqual([leaked, t2.cwd].sort());
       expect(existsSync(leaked)).toBe(true);
     });
+  });
+});
+
+describe("cli in a workspace", () => {
+  function workspace(): { ws: string; a: string; b: string } {
+    const ws = realpathSync(tempDir("estack-ws-"));
+    for (const n of ["a", "b"]) {
+      const d = join(ws, n);
+      mkdirSync(d);
+      for (const args of [["init", "-b", "main"], ["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["commit", "--allow-empty", "-m", "init"]]) {
+        execFileSync("git", args, { cwd: d, stdio: "ignore" });
+      }
+    }
+    return { ws, a: join(ws, "a"), b: join(ws, "b") };
+  }
+  const OWNER = {};
+
+  test("estack workspace init prints members and deny rules, and --json gives the fixed shape", () => {
+    const { ws, a, b } = workspace();
+    expect(run(a, ["init"]).status).toBe(0);
+    const r = run(ws, ["workspace", "init"]);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("a");
+    expect(r.out).toContain("b (not set up)");
+    expect(r.out).toContain("Read(./b/**)");
+    expect(r.out).toContain("owner's call");
+    expect(existsSync(join(ws, ".estack-workspace.yaml"))).toBe(true);
+    const j = run(ws, ["workspace", "init", "--json"]);
+    expect(j.status).toBe(0);
+    expect(JSON.parse(j.out)).toEqual({
+      ok: true, workspace: ws, created: false,
+      members: [{ name: "a", path: a, set_up: true }, { name: "b", path: b, set_up: false }],
+    });
+    const inRepo = run(a, ["workspace", "init", "--json"]);
+    expect(inRepo.status).toBe(1);
+    expect(JSON.parse(inRepo.out)).toMatchObject({ ok: false, code: "BAD_INPUT" });
+    const text = run(a, ["workspace", "init"]);
+    expect(text.status).toBe(1);
+    expect(text.err).toContain("estack:");
+    expect(run(ws, ["workspace", "init", "x", "y"]).status).toBe(2);
+    expect(run(ws, ["workspace"]).status).toBe(2);
+  });
+
+  test("estack workspace init refuses a folder already inside a workspace, and stays idempotent on the workspace (R28)", () => {
+    const { ws } = workspace();
+    expect(run(ws, ["workspace", "init"]).status).toBe(0);
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const j = run(ws, ["workspace", "init", docs, "--json"]);
+    expect(j.status).toBe(1);
+    expect(JSON.parse(j.out)).toEqual({ ok: false, code: "BAD_INPUT", message: `${docs} is already inside the workspace ${ws}` });
+    const text = run(docs, ["workspace", "init"]);
+    expect(text.status).toBe(1);
+    expect(text.err).toBe(`estack: ${docs} is already inside the workspace ${ws}\n`);
+    expect(existsSync(join(docs, ".estack-workspace.yaml"))).toBe(false);
+    const again = run(ws, ["workspace", "init", "--json"]);
+    expect(again.status).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ ok: true, workspace: ws, created: false });
+  });
+
+  test("estack workspace init --json reports a failure that isn't the engine's as INTERNAL, with exit 1", () => {
+    const ro = tempDir("estack-ro-");
+    chmodSync(ro, 0o555);
+    try {
+      const j = run(ro, ["workspace", "init", "--json"]);
+      expect(j.status).toBe(1);
+      expect(JSON.parse(j.out)).toEqual({ ok: false, code: "INTERNAL", message: expect.stringMatching(/EACCES/) });
+      expect(j.err).toBe("");
+      const text = run(ro, ["workspace", "init"]);
+      expect(text.status).toBe(1);
+      expect(text.err).toMatch(/^estack: internal error: .*EACCES/);
+    } finally { chmodSync(ro, 0o755); }
+    expect(existsSync(join(ro, ".estack-workspace.yaml"))).toBe(false);
+  });
+
+  /** Two tasks in `dir` (an initialised repo); the first holds src/x.ts. */
+  function twoTasks(dir: string) {
+    execFileSync("git", ["add", "-A"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "estack"], { cwd: dir });
+    const e = openEngine(dir);
+    const mk = (title: string, s: string) => startTask(e, { title, type: "feature", goal: `goal ${title}`, done_check: "d", actor: { session_id: s }, cwd: dir, worktree: true }).task;
+    const t1 = mk("one", "sa"), t2 = mk("two", "sb");
+    checkEdit(e, t1, "src/x.ts");
+    return { e, t1, t2 };
+  }
+
+  test("estack allow from a workspace root needs --repo and acts in that member", () => {
+    const { ws, a } = workspace();
+    run(a, ["init"]);
+    run(ws, ["workspace", "init"]);
+    const { e, t2 } = twoTasks(a);
+    const args = ["allow", "--task", String(t2.id), "--path", "src/x.ts", "--reason", "ok"];
+    const missing = run(ws, args, OWNER);
+    expect(missing.status).toBe(2);
+    expect(missing.err).toContain("--repo");
+    expect(missing.err).toContain("a, b");
+    expect(checkEdit(e, t2, "src/x.ts", undefined, false).ok).toBe(false);
+    const r = run(ws, [...args, "--repo", "a"], OWNER);
+    expect(r.err).toBe("");
+    expect(r.status).toBe(0);
+    expect(checkEdit(e, t2, "src/x.ts").ok).toBe(true);
+    const bad = run(ws, [...args, "--repo", "b"], OWNER);
+    expect(bad.status).toBe(1);
+    expect(bad.err).toContain("not set up");
+    expect(run(ws, [...args, "--repo", "nope"], OWNER).status).toBe(1);
+    expect(run(a, [...args, "--repo", "a"], OWNER).status).toBe(0);
+    expect(run(a, [...args, "--repo", "nope"], OWNER).status).toBe(1);
+    const lone = makeRepo();
+    expect(run(lone, ["init"]).status).toBe(0);
+    expect(run(lone, [...args, "--repo", "a"], OWNER).status).toBe(2);
+  });
+
+  test("estack allow --json prints ok true, and a refusal prints ok false with exit 1", () => {
+    const dir = makeRepo();
+    expect(run(dir, ["init"]).status).toBe(0);
+    const { t1, t2 } = twoTasks(dir);
+    const ok = run(dir, ["allow", "--task", String(t2.id), "--path", "src/x.ts", "--reason", "ok", "--json"], OWNER);
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.out)).toEqual({ ok: true, task_id: t2.id, path: "src/x.ts" });
+    const no = run(dir, ["allow", "--task", "999", "--path", "src/y.ts", "--reason", "ok", "--json"], OWNER);
+    expect(no.status).toBe(1);
+    expect(JSON.parse(no.out)).toMatchObject({ ok: false, code: expect.any(String), message: expect.any(String) });
+    expect(no.err).toBe("");
+    const rel = run(dir, ["release", "--task", String(t1.id), "--reason", "done", "--json"], OWNER);
+    expect(rel.status).toBe(0);
+    expect(JSON.parse(rel.out)).toEqual({ ok: true, task_id: t1.id, released: 1 });
+    expect(JSON.parse(run(dir, ["release", "--path", "src/none.ts", "--reason", "r", "--json"], OWNER).out).ok).toBe(false);
+    expect(run(dir, ["allow", "--json"], OWNER).status).toBe(2);
+  });
+
+  test("estack status in a workspace root covers set-up and not-set-up members", () => {
+    const { ws, a, b } = workspace();
+    run(a, ["init"]);
+    run(ws, ["workspace", "init"]);
+    const e = openEngine(a);
+    startTask(e, { title: "the task", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: a });
+    e.db.close();
+    const text = run(ws, ["status"]);
+    expect(text.status).toBe(0);
+    expect(text.out).toContain("a:");
+    expect(text.out).toContain("the task");
+    expect(text.out).toContain("b: not set up");
+    const j = JSON.parse(run(ws, ["status", "--json"]).out);
+    expect(j.workspace).toBe(ws);
+    expect(j.repos.map((r: { repo: string; set_up: boolean }) => [r.repo, r.set_up])).toEqual([["a", true], ["b", false]]);
+    expect(j.repos[0].tasks).toHaveLength(1);
+    expect(j.repos[1].path).toBe(b);
+  });
+
+  test("estack status in a workspace root names a member whose estack it can't open", () => {
+    const { ws, a, b } = workspace();
+    for (const d of [a, b]) run(d, ["init"]);
+    run(ws, ["workspace", "init"]);
+    const p = join(b, ".estack", "policy.yaml");
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
+    for (const args of [["status"], ["status", "--json"]]) {
+      const r = run(ws, args);
+      expect(r.status, args.join(" ")).toBe(1);
+      expect(r.err, args.join(" ")).toMatch(/^estack: b: .*dance/);
+    }
   });
 });

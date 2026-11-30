@@ -1,7 +1,9 @@
 import type { Engine } from "./engine";
 import { checkoutOf } from "./graph";
+import { withMember, type EngineDeps } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, getTask, insertBinding, listOpen, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, actorId, type Actor, type Evidence } from "./types";
+import { resolveRepo, type Member, type Workspace } from "./workspace";
 
 export type HandoverKind = "task" | "session";
 
@@ -153,34 +155,127 @@ function lastConsumedBy(e: Engine, session_id: string): Handover | null {
   return row ? toHandover(row) : null;
 }
 
-/** `cwd` is the saving session's working directory; its checkout scopes who is offered the handover. */
-export function saveSessionHandover(e: Engine, input: HandoverInput, actor: Actor, auto = false, cwd?: string): Handover {
-  if (!input.workers_done && !auto) {
-    const busy = busyWorkerTasks(e, actor.session_id);
-    if (busy.length > 0) {
-      const noTest = busy.some((v) => !v.steps.some((s) => s.name === "test"));
-      throw new EngineError("BAD_EVIDENCE",
-        `workers are still mid-task: ${busy.map((v) => `#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${
-          noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`);
-    }
-  }
-  const prev = auto ? (latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id)) : null;
+/** The refusal while workers are mid-task; `repo` names each task's repository from HQ. */
+function busyRefusal(busy: { repo?: string; v: TaskView }[]): EngineError {
+  const noTest = busy.some(({ v }) => !v.steps.some((s) => s.name === "test"));
+  return new EngineError("BAD_EVIDENCE",
+    `workers are still mid-task: ${busy.map(({ repo, v }) => `${repo ? `${repo} ` : ""}#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${
+      noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`);
+}
+
+/** An auto handover keeps what the agent last said (goal, plan, decisions, questions, files) from the previous one. */
+function carriedInput(input: HandoverInput, prev: Handover | null): HandoverInput {
   const pb = prev?.body as SessionHandoverBody | undefined;
-  const merged: HandoverInput = {
+  return {
     ...input,
     goal: input.goal ?? pb?.goal, plan: input.plan ?? pb?.plan,
     decisions: input.decisions ?? pb?.decisions, open_questions: input.open_questions ?? pb?.open_questions,
     files: input.files ?? pb?.files?.filter((f) => !/^\+\d+ more$/.test(f)),
   };
+}
+
+/** A session handover's body: the shared part from `merged`, and the session's open tasks in this repository. */
+function sessionBody(e: Engine, merged: HandoverInput, actor: Actor, auto: boolean): SessionHandoverBody {
   const tasks = sessionTasks(e, actor.session_id).map((v) => buildTaskBody(e, v, {}, actor, auto));
-  const body: SessionHandoverBody = {
+  return {
     kind: "session", auto, created_at: iso(e), from_session: actor.session_id,
     decisions: merged.decisions ?? [], open_questions: merged.open_questions ?? [],
     goal: merged.goal ?? "", plan: merged.plan ?? [],
     files: cap([...new Set(merged.files ?? [])].sort(), MAX_FILES), tasks,
   };
+}
+
+/** `cwd` is the saving session's working directory; its checkout scopes who is offered the handover. */
+export function saveSessionHandover(e: Engine, input: HandoverInput, actor: Actor, auto = false, cwd?: string): Handover {
+  if (!input.workers_done && !auto) {
+    const busy = busyWorkerTasks(e, actor.session_id);
+    if (busy.length > 0) throw busyRefusal(busy.map((v) => ({ v })));
+  }
+  const prev = auto ? (latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id)) : null;
+  const body = sessionBody(e, carriedInput(input, prev), actor, auto);
   const checkout = checkoutOf(e, cwd ?? e.cwd);
   return tx(e, () => insertHandover(e, "session", null, actor, auto, body, checkout));
+}
+
+/** One workspace member's handover row, named by the member. */
+export interface MemberHandover { repo: string; handover: Handover }
+
+const newest = (hs: (Handover | null)[]): Handover | null =>
+  hs.reduce<Handover | null>((best, h) => (h && (!best || h.created_at > best.created_at) ? h : best), null);
+
+/** The newest of a session's rows: its goal and age stand for the group, whose rows may come from different saves. */
+export const newestRow = (g: MemberHandover[]): Handover | null => newest(g.map((r) => r.handover));
+
+/** A failure in one member after `done` already happened in the members `where`, which keep it. */
+function partial(x: unknown, done: string, where: string[]): Error {
+  const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${where.join(", ")}, and stays there)`;
+  return x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+}
+
+/**
+ * Run `fn` in each member in order. Each member's writes are its own transaction, so when one fails after others
+ * succeeded those stay; the error says where `done` already happened.
+ */
+function eachMember<T>(members: Member[], deps: EngineDeps, done: string, fn: (e: Engine, m: Member) => T): T[] {
+  const out: T[] = [];
+  for (const m of members) {
+    try {
+      out.push(withMember(m, deps, (e) => fn(e, m)));
+    } catch (x) {
+      if (out.length === 0) throw x;
+      throw partial(x, done, members.slice(0, out.length).map((d) => d.name));
+    }
+  }
+  return out;
+}
+
+const WAITING_ROWS = "consumed_at IS NULL AND kind = 'session' AND from_session = ? AND checkout = ?";
+
+/**
+ * An HQ session's handover (section 16): a row in each set-up member where the session holds tasks, or in every set-up
+ * member when it holds none. The rows share the goal, plan, decisions and questions; each has its member's tasks and
+ * `checkout` set to the workspace folder. Every member is read before any row is written, so a worker mid-task in any
+ * of them refuses the whole handover. The session's older waiting rows in the other members are superseded, as a newer
+ * session handover supersedes an older one in a repository.
+ *
+ * A manual handover fails, naming the member, when a member can't be opened: it can't tell whether the session works
+ * there. An automatic one (PreCompact) skips that member: it needs no busy check, and the member can't take a row.
+ */
+export function saveWorkspaceHandover(ws: Workspace, deps: EngineDeps, input: HandoverInput, actor: Actor, auto: boolean): MemberHandover[] {
+  const setUp = ws.members.filter((m) => m.set_up);
+  if (setUp.length === 0) throw new EngineError("NOT_SET_UP", `no member of ${ws.root} is set up, so there is nowhere to save the handover`);
+  const seen = setUp.flatMap((m) => {
+    try {
+      return [withMember(m, deps, (e) => ({
+        m,
+        holds: sessionTasks(e, actor.session_id).length > 0,
+        busy: input.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
+        own: auto ? latestSessionHandover(e, actor.session_id) : null,
+        consumed: auto ? lastConsumedBy(e, actor.session_id) : null,
+        waiting: e.db.prepare(`SELECT 1 FROM handovers WHERE ${WAITING_ROWS} LIMIT 1`).get(actor.session_id, ws.root) !== undefined,
+      }))];
+    } catch (x) {
+      if (auto) return [];
+      throw x;
+    }
+  });
+  const busy = seen.flatMap((s) => s.busy);
+  if (busy.length > 0) throw busyRefusal(busy);
+  const merged = carriedInput(input, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
+  const targets = (seen.some((s) => s.holds) ? seen.filter((s) => s.holds) : seen).map((s) => s.m);
+  const saved = eachMember(targets, deps, "the handover was saved", (e, m) => {
+    const body = sessionBody(e, merged, actor, auto);
+    return { repo: m.name, handover: tx(e, () => insertHandover(e, "session", null, actor, auto, body, ws.root)) };
+  });
+  for (const { m } of seen.filter((s) => s.waiting && !targets.includes(s.m))) {
+    try {
+      withMember(m, deps, (e) => tx(e, () => e.db.prepare(`UPDATE handovers SET consumed_by = ?, consumed_at = ? WHERE ${WAITING_ROWS}`)
+        .run(actorId(actor), iso(e), actor.session_id, ws.root)));
+    } catch (x) {
+      throw partial(x, "the handover was saved", targets.map((t) => t.name));
+    }
+  }
+  return saved;
 }
 
 /** Ids of open tasks bound (by anyone in it) to the session. */
@@ -237,6 +332,73 @@ export function pendingHandovers(e: Engine, checkout?: string): Handover[] {
 export function savedIn(e: Engine, h: Handover): string {
   if (h.checkout) return h.checkout;
   return h.kind === "task" ? (h.body as TaskHandoverBody).task.cwd : e.repo.root;
+}
+
+/**
+ * The waiting handovers an HQ session saved: in every set-up member, those with `checkout` set to the workspace folder.
+ * A member that can't be opened fails the call, naming it, unless `unreadable` is given: then its name is added there
+ * and the other members' rows are returned (the hooks fail open; a resume must not).
+ */
+export function workspaceHandovers(ws: Workspace, deps: EngineDeps, unreadable?: string[]): MemberHandover[] {
+  return ws.members.filter((m) => m.set_up).flatMap((m) => {
+    try {
+      return withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover })));
+    } catch (x) {
+      if (unreadable === undefined) throw x;
+      unreadable.push(m.name);
+      return [];
+    }
+  });
+}
+
+/** Waiting workspace handovers grouped by the session that saved them, in the order they are listed. */
+export function groupBySession(rows: MemberHandover[]): MemberHandover[][] {
+  const groups = new Map<string, MemberHandover[]>();
+  for (const r of rows) groups.set(r.handover.from_session, [...(groups.get(r.handover.from_session) ?? []), r]);
+  return [...groups.values()];
+}
+
+/** A group as "a #3, b #2". */
+export const groupRows = (g: MemberHandover[]): string => g.map((r) => `${r.repo} #${r.handover.id}`).join(", ");
+/** A handover's goal, short, for a listing. */
+export const handoverGoal = (h: Handover): string =>
+  (h.body.kind === "session" ? (h.body as SessionHandoverBody).goal : (h.body as TaskHandoverBody).task.title).slice(0, 60) || "(none)";
+
+/** The one session's group of waiting rows that `sel` names: any of its rows by repo and handover_id, or the only group. */
+function pickGroup(ws: Workspace, groups: MemberHandover[][], sel: { repo?: string; handover_id?: number }): MemberHandover[] {
+  if (sel.repo === undefined && sel.handover_id === undefined) {
+    if (groups.length === 0) throw new EngineError("NO_TASK", `no workspace handover waiting in ${ws.root}`);
+    if (groups.length > 1) {
+      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => {
+        const h = newestRow(g)!;
+        return `${groupRows(g)} (from ${h.from_session.slice(0, 8)}, goal: ${handoverGoal(h)})`;
+      }).join("; ")}; pass repo and handover_id (ask the owner which)`);
+    }
+    return groups[0];
+  }
+  if (sel.repo === undefined || sel.handover_id === undefined) {
+    throw new EngineError("BAD_INPUT", "pass repo and handover_id together; a handover id is one repository's");
+  }
+  const repo = resolveRepo(ws, sel.repo).name;
+  const group = groups.find((g) => g.some((r) => r.repo === repo && r.handover.id === sel.handover_id));
+  if (!group) throw new EngineError("NO_TASK", `no workspace handover #${sel.handover_id} waiting in ${repo}`);
+  return group;
+}
+
+/**
+ * Resume an HQ session's handover: every waiting row of one session across the members is consumed, and the caller is
+ * bound to all their tasks. Another session's rows are untouched.
+ */
+export function consumeWorkspaceHandover(ws: Workspace, deps: EngineDeps, actor: Actor, sel: { repo?: string; handover_id?: number } = {}):
+  { handovers: MemberHandover[]; views: { repo: string; view: TaskView }[] } {
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps)), sel);
+  const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
+  const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) =>
+    ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name)! }) }));
+  return {
+    handovers: results.map(({ repo, handover }) => ({ repo, handover: handover! })),
+    views: results.flatMap(({ repo, views }) => views.map((view) => ({ repo, view }))),
+  };
 }
 
 /** Which handover to resume: a task's (task_id), one by id (handover_id), or else the newest pending session handover. */

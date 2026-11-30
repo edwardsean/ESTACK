@@ -10321,7 +10321,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve6.call(this, root, ref);
+      let _sch = resolve8.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -10348,7 +10348,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve6(root, ref) {
+    function resolve8(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -11212,7 +11212,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve6(baseURI, relativeURI, options) {
+    function resolve8(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -11603,7 +11603,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve6,
+      resolve: resolve8,
       resolveComponent,
       equal,
       serialize,
@@ -14593,8 +14593,8 @@ var require_dist2 = __commonJS({
 });
 
 // engine/src/cli.ts
-import { readFileSync as readFileSync5, realpathSync as realpathSync5, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join10, resolve as resolve5 } from "node:path";
+import { readFileSync as readFileSync5, realpathSync as realpathSync7, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join13, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
@@ -14669,7 +14669,11 @@ CREATE UNIQUE INDEX claims_active ON claims(kind, target) WHERE status = 'active
 CREATE TABLE claim_grants (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL REFERENCES claims(id), task_id INTEGER NOT NULL REFERENCES tasks(id), path TEXT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT, outcome_at TEXT);
 CREATE INDEX claim_grants_task_path ON claim_grants(task_id, path);
 `;
-var MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5];
+var MIGRATION_6 = `
+ALTER TABLE tasks ADD COLUMN feature_key TEXT;
+INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
+`;
+var MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
 function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA busy_timeout=5000");
@@ -19797,7 +19801,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve6) {
+function isRecursive(inst, stack, resolve8) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -19807,7 +19811,7 @@ function isRecursive(inst, stack, resolve6) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve6);
+      const answer = isRecursive(child, stack, resolve8);
       if (answer > result)
         result = answer;
     }
@@ -19818,7 +19822,7 @@ function isRecursive(inst, stack, resolve6) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve6) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve8) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -19882,7 +19886,7 @@ function isRecursive(inst, stack, resolve6) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve6 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve8 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -34489,7 +34493,9 @@ function findRepo(cwd) {
   } catch {
     throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
   }
-  const root = realpathSync(dirname(common));
+  return repoAt(realpathSync(dirname(common)));
+}
+function repoAt(root) {
   const estackDir = join(root, ".estack");
   return { root, estackDir, optedIn: existsSync(join(estackDir, "policy.yaml")) };
 }
@@ -34618,22 +34624,34 @@ function initRepo(cwd, opts = {}) {
 }
 
 // engine/src/engine.ts
+function ownerCommand(e, command) {
+  if (e.member === void 0) return command;
+  const at = command.indexOf(" --");
+  return at < 0 ? `${command} --repo ${e.member}` : `${command.slice(0, at)} --repo ${e.member}${command.slice(at)}`;
+}
 function openEngine(cwd, deps = {}) {
-  const repo = findRepo(cwd);
+  return openRepo(findRepo(cwd), cwd, deps);
+}
+function openEngineAt(root, deps = {}) {
+  return openRepo(repoAt(root), root, deps);
+}
+function openRepo(repo, cwd, deps) {
   const policy = loadPolicy(repo);
   const db = openDb(join3(repo.estackDir, "state.db"));
   return { db, policy, repo, exec: deps.exec ?? realExec, now: deps.now ?? (() => /* @__PURE__ */ new Date()), cwd };
 }
 
 // engine/src/hooks.ts
-import { existsSync as existsSync9, realpathSync as realpathSync3 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join8, relative as relative3, resolve as resolve2, sep as sep3 } from "node:path";
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
 import { basename as basename2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 
 // engine/src/match.ts
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
   let out = "";
@@ -34672,6 +34690,7 @@ var COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 var HARDCODED_DENY = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
+  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -34687,15 +34706,21 @@ var HARDCODED_DENY = [
   { action: "disable_hooks", pattern: "git config*hooks*" },
   { action: "disable_hooks", pattern: "*CLAUDECODE*" }
 ];
-function classifyCommand(command, policy) {
+function builtinDeny(command) {
   const forms = [command, normaliseCommand(command)];
-  const any2 = (pattern, ignoreCase = false) => forms.some((c) => commandMatches(c, pattern, ignoreCase));
   for (const h of HARDCODED_DENY) {
-    if (any2(h.pattern, true)) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+    if (forms.some((c) => commandMatches(c, h.pattern, true))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
+  return null;
+}
+function classifyCommand(command, policy) {
+  const builtin = builtinDeny(command);
+  if (builtin) return builtin;
+  const forms = [command, normaliseCommand(command)];
+  const any2 = (pattern) => forms.some((c) => commandMatches(c, pattern));
   for (const action of policy.actions.deny) {
     for (const pattern of policy.patterns[action] ?? []) {
       if (any2(pattern)) return { kind: "deny", action, pattern, hardcoded: false };
@@ -34707,6 +34732,340 @@ function classifyCommand(command, policy) {
     }
   }
   return { kind: "none" };
+}
+function strictest(verdicts) {
+  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
+}
+function shellText(command) {
+  const stack = [{ kind: "top", depth: 0 }];
+  let pending = [];
+  let substitution = false;
+  let text2 = "";
+  let i = 0;
+  const n = command.length;
+  const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  while (i < n) {
+    const ctx = stack[stack.length - 1];
+    const ch = command[i];
+    const two = command.slice(i, i + 2);
+    if (ctx.kind === "single") {
+      if (ch === "'") stack.pop();
+      text2 += ch;
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      text2 += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (command.startsWith("$((", i)) {
+      stack.push({ kind: "arith", depth: 1 });
+      text2 += "$((";
+      i += 3;
+      continue;
+    }
+    if (two === "$(" || ctx.kind !== "double" && (two === "<(" || two === ">(")) {
+      substitution = true;
+      stack.push({ kind: "sub", depth: 0 });
+      text2 += two;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") substitution = true;
+    if (ctx.kind === "double") {
+      if (ch === '"') stack.pop();
+      text2 += ch;
+      i++;
+      continue;
+    }
+    if (ch === "'") stack.push({ kind: "single", depth: 0 });
+    else if (ch === '"') stack.push({ kind: "double", depth: 0 });
+    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
+    else if (ch === ")" && ctx.kind !== "top") {
+      if (ctx.depth === 0) stack.pop();
+      else ctx.depth--;
+    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+      const end = command.indexOf("\n", i);
+      text2 += command.slice(i, end < 0 ? n : end);
+      i = end < 0 ? n : end;
+      continue;
+    } else if (two === "<<" && ctx.kind !== "arith") {
+      if (command[i + 2] === "<") {
+        text2 += "<<<";
+        i += 3;
+        continue;
+      }
+      let j = i + 2;
+      const tabs = command[j] === "-";
+      if (tabs) j++;
+      while (command[j] === " " || command[j] === "	") j++;
+      let word = "";
+      while (j < n && !/[\s;&|()<>]/.test(command[j])) {
+        const q = command[j];
+        if (q === "'" || q === '"') {
+          const close = command.indexOf(q, j + 1);
+          if (close < 0) {
+            word = "";
+            break;
+          }
+          word += command.slice(j + 1, close);
+          j = close + 1;
+        } else if (q === "\\") {
+          word += command[j + 1] ?? "";
+          j += 2;
+        } else word += command[j++];
+      }
+      if (word) pending.push({ word, tabs });
+      text2 += command.slice(i, j);
+      i = j;
+      continue;
+    } else if (ch === "\n" && pending.length > 0) {
+      let j = i + 1;
+      const found = pending.every((h) => {
+        while (j < n) {
+          const nl = command.indexOf("\n", j);
+          const line = command.slice(j, nl < 0 ? n : nl);
+          j = nl < 0 ? n : nl + 1;
+          if ((h.tabs ? line.replace(/^\t+/, "") : line) === h.word) return true;
+        }
+        return false;
+      });
+      pending = [];
+      if (found) {
+        text2 += ch;
+        i = j;
+        continue;
+      }
+    }
+    text2 += ch;
+    i++;
+  }
+  return { text: text2, substitution };
+}
+var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+function cut(command) {
+  const parts = [];
+  let part = "";
+  let quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+      part += ch + command[++i];
+    } else if (quote !== null) {
+      part += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      part += ch;
+    } else if (ch === "(" || ch === ")") {
+      parts.push(part, ch);
+      part = "";
+    } else if (";&|\n".includes(ch)) {
+      parts.push(part);
+      part = "";
+    } else part += ch;
+  }
+  parts.push(part);
+  if (quote === null) return { parts, open: false };
+  return { parts: command.split(/([()])|[;&|\n]/).filter((p) => p !== void 0), open: true };
+}
+function expand(s, i, here) {
+  const m = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![A-Za-z0-9_]))/.exec(s.slice(i));
+  if (!m) return ["$", 1];
+  return [(m[1] ?? m[2]) === "HOME" ? homedir() : here, m[0].length];
+}
+function wordsOf(part, here) {
+  const out = [];
+  let w = null;
+  let i = 0;
+  while (i < part.length) {
+    const ch = part[i];
+    if (ch === "\\" && part[i + 1] === "\n") {
+      i += 2;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (w !== null) out.push(w);
+      w = null;
+      i++;
+      continue;
+    }
+    const first = w === null;
+    w ??= "";
+    if (ch === "\\") {
+      w += i + 1 < part.length ? part[i + 1] : ch;
+      i += 2;
+    } else if (ch === "'") {
+      const end = part.indexOf("'", i + 1);
+      w += part.slice(i + 1, end < 0 ? part.length : end);
+      i = end < 0 ? part.length : end + 1;
+    } else if (ch === '"') {
+      for (i++; i < part.length && part[i] !== '"'; ) {
+        if (part[i] === "\\" && i + 1 < part.length && '$`"\\\n'.includes(part[i + 1])) {
+          if (part[i + 1] !== "\n") w += part[i + 1];
+          i += 2;
+        } else if (part[i] === "$") {
+          const [v, n] = expand(part, i, here);
+          w += v;
+          i += n;
+        } else w += part[i++];
+      }
+      i++;
+    } else if (ch === "$") {
+      const [v, n] = expand(part, i, here);
+      w += v;
+      i += n;
+    } else if (ch === "~" && first && (i + 1 === part.length || part[i + 1] === "/" || /\s/.test(part[i + 1]))) {
+      w += homedir();
+      i++;
+    } else {
+      w += ch;
+      i++;
+    }
+  }
+  if (w !== null) out.push(w);
+  return out;
+}
+var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function programAt(words) {
+  let i = 0;
+  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  return i;
+}
+function envDir(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-C" || a === "--chdir") return args[i + 1];
+    const joined = /^(?:-C|--chdir=)(.+)$/.exec(a)?.[1];
+    if (joined !== void 0) return joined;
+    if (["-u", "--unset", "-S", "--split-string"].includes(a)) i++;
+    else if (!a.startsWith("-") && !ASSIGNMENT.test(a)) return void 0;
+  }
+  return void 0;
+}
+function parseCommand(cwd, command, bodies = false) {
+  const segments = [];
+  let opaque = null;
+  const note = (why) => {
+    opaque ??= why;
+  };
+  const stripped = shellText(command);
+  const text2 = bodies ? command : stripped.text;
+  const substitution = stripped.substitution;
+  const { parts, open: open2 } = cut(text2);
+  if (open2) note("an unterminated quote");
+  if (substitution) note("a command substitution");
+  let shell = false;
+  let here = cwd;
+  let previous = cwd;
+  let pushed = [];
+  const outer = [];
+  const folder = (from, dir, what) => {
+    if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
+    return resolve(from, dir);
+  };
+  for (const part of parts) {
+    if (part === "(") {
+      outer.push([here, previous, pushed]);
+      pushed = [...pushed];
+      continue;
+    }
+    if (part === ")") {
+      [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
+      continue;
+    }
+    const words = wordsOf(part, here);
+    if (words.length === 0) continue;
+    const at = programAt(words);
+    const program = words[at];
+    if (program === "cd" || program === "pushd" || program === "popd") {
+      const args = words.slice(at + 1);
+      let next = here;
+      if (program === "popd") {
+        if (args.length > 0) note(`popd ${args.join(" ")}`);
+        else next = pushed.pop() ?? here;
+      } else {
+        let k = 0;
+        if (program === "cd") while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
+        if (args[k] === "--") k++;
+        const target = args[k];
+        if (target === void 0) {
+          if (program === "cd") next = homedir();
+          else note("pushd with no folder");
+        } else if (program === "cd" && target === "-") next = previous;
+        else if (program === "pushd" && /^[-+]/.test(target)) note(`pushd ${target}`);
+        else {
+          next = folder(here, target, program);
+          if (program === "pushd") pushed.push(here);
+        }
+      }
+      previous = here;
+      here = next;
+      segments.push({ words, dir: here, git: here, cd: true });
+      continue;
+    }
+    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : void 0);
+    if (runs !== void 0) {
+      note(runs);
+      shell = true;
+    }
+    let dir = here;
+    const named = program === "env" ? envDir(words.slice(at + 1)) : void 0;
+    if (named !== void 0) {
+      note("env -C");
+      dir = folder(here, named, "env -C");
+    }
+    let git2 = dir;
+    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
+    for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
+      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    segments.push({ words, dir, git: git2, cd: false });
+  }
+  if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
+  return { segments, opaque, text: text2 };
+}
+function shellSegments(cwd, command) {
+  return parseCommand(cwd, command).segments;
+}
+function positionals(words) {
+  const out = [];
+  let skip = false;
+  for (const w of words) {
+    if (skip) {
+      skip = false;
+      continue;
+    }
+    if (/^\d*[<>]+$/.test(w)) {
+      skip = true;
+      continue;
+    }
+    if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
+    out.push(w);
+  }
+  return out;
+}
+var segmentsFolder = (segments, cwd) => (segments.find((s) => !s.cd) ?? segments.at(-1))?.git ?? cwd;
+function commandFolder(cwd, command) {
+  return segmentsFolder(shellSegments(cwd, command), cwd);
+}
+var ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
+var SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
+function setupTargets(segments) {
+  const out = [];
+  for (const { words, dir, cd } of segments) {
+    const i = words.findIndex((w) => ESTACK_BIN.test(w));
+    if (cd || i < 0) continue;
+    if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
+    else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
+      const named = positionals(words.slice(i + 3))[0];
+      out.push({ kind: "workspace_init", folder: named === void 0 ? dir : resolve(dir, named) });
+    }
+  }
+  return out;
 }
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
@@ -34728,12 +35087,15 @@ import { join as join6 } from "node:path";
 import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename, join as join5 } from "node:path";
 
+// engine/src/tasks.ts
+import { randomBytes } from "node:crypto";
+
 // engine/src/outcomes.ts
 import { existsSync as existsSync5 } from "node:fs";
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 
 // engine/src/worktree.ts
 import { existsSync as existsSync3 } from "node:fs";
@@ -34837,11 +35199,11 @@ function subjectOf(e, t) {
 function realish(p) {
   if (existsSync4(p)) return realpathSync2(p);
   const up = dirname2(p);
-  return up === p ? p : resolve(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
+  return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
   const root = realish(checkout);
-  const rel = relative(root, realish(resolve(root, path))).split(sep).join("/");
+  const rel = relative(root, realish(resolve2(root, path))).split(sep).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
     throw new EngineError("POLICY_INVALID", `${path} is outside the checkout ${checkout}; give a path inside it`);
   }
@@ -34955,8 +35317,8 @@ function planTasks(e, input2) {
     const made = [];
     for (const [i, t] of input2.tasks.entries()) {
       const id = Number(e.db.prepare(
-        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?)"
-      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null).lastInsertRowid);
+        "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'planned', '', ?, '', ?, ?, ?, ?, ?)"
+      ).run(t.title, t.type, t.goal, t.done_check, parent.cwd, by, now, parent.id, t.group ?? null, parent.feature_key).lastInsertRowid);
       made.push(id);
       for (const p of areas[i]) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, p);
       for (const n of t.adds ?? []) e.db.prepare("INSERT OR IGNORE INTO plan_items (task_id, adds) VALUES (?, ?)").run(id, n);
@@ -35012,7 +35374,7 @@ function acceptOverlap(e, input2) {
     if (!s || !ownsTask(e, s, a) || !ownsTask(e, s, b)) {
       throw new EngineError(
         "OWNER_ONLY",
-        `only the CTO of both tasks can accept this overlap; the owner runs: estack allow --task ${a} --with ${b} --reason <text>`
+        `only the CTO of both tasks can accept this overlap; the owner runs: ${ownerCommand(e, `estack allow --task ${a} --with ${b} --reason <text>`)}`
       );
     }
   }
@@ -35046,7 +35408,7 @@ function withdrawTask(e, task_id, actor) {
 function retireWorker(e, t, actor) {
   const parent = t.parent_id === null ? void 0 : getRow(e, t.parent_id);
   if (!parent) {
-    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with estack cancel)`);
+    throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with ${ownerCommand(e, "estack cancel")})`);
   }
   const where = existsSync4(parent.cwd) ? parent.cwd : e.repo.root;
   const head = runBounded(e, where, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${t.branch}^{commit}`]);
@@ -35149,7 +35511,7 @@ function gateStart(e, actor, what) {
   const open2 = overlapsOf(e, s).filter((o) => !o.resolved);
   if (open2.length > 0) {
     const lines2 = open2.map((o) => o.kind === "exists" ? `  ${o.detail}` : `  #${o.a} and #${o.b} (${o.kind}): ${o.detail}`);
-    const hint = planned ? `; resolve with accept_overlap, or the owner runs estack allow --task <a> --with <b> --reason <text>` : "; plan the work with plan_tasks and a dependency, or pick a different area";
+    const hint = planned ? `; resolve with accept_overlap, or the owner runs ${ownerCommand(e, "estack allow --task <a> --with <b> --reason <text>")}` : "; plan the work with plan_tasks and a dependency, or pick a different area";
     throw new EngineError("OVERLAP", `unresolved overlaps:
 ${lines2.join("\n")}${hint}`);
   }
@@ -35399,6 +35761,27 @@ function ownsTask(e, session_id, task_id) {
        AND b.task_id IN (?, (SELECT parent_id FROM tasks WHERE id = ?)) LIMIT 1`
   ).get(session_id, task_id, task_id) !== void 0;
 }
+function assertMayChange(e, session_id, task_id, repo) {
+  if (!e.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task_id)) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
+  const bound = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ? LIMIT 1").get(task_id, session_id) !== void 0;
+  if (bound || ownsTask(e, session_id, task_id)) return;
+  throw new EngineError("NOT_YOURS", `task #${task_id} in ${repo} belongs to another session; check the repo and task id`);
+}
+var FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+function checkFeatureKey(key) {
+  if (!FEATURE_KEY_RE.test(key)) {
+    throw new EngineError("BAD_INPUT", `feature_key "${key}" is not a valid key: 3 to 64 lowercase letters, digits or dashes, starting with a letter or digit`);
+  }
+}
+function makeFeatureKey(title, random = () => randomBytes(3).toString("hex")) {
+  return `${slug(title) || "feature"}-${random()}`;
+}
+function keyHolders(e, key) {
+  return e.db.prepare(
+    `SELECT DISTINCT b.session_id FROM task_bindings b JOIN tasks t ON t.id = b.task_id
+     WHERE b.role = 'cto' AND t.feature_key = ? ORDER BY b.session_id`
+  ).all(key).map((r) => r.session_id);
+}
 function insertAreas(e, id, area) {
   for (const path of area ?? []) e.db.prepare("INSERT OR IGNORE INTO task_areas (task_id, path) VALUES (?, ?)").run(id, path);
 }
@@ -35479,6 +35862,17 @@ function startTask(e, input2) {
       throw new EngineError("OWNER_ONLY", `task #${parentRow.id} belongs to another CTO; only its CTO can start a task under it`);
     }
   }
+  let feature_key;
+  if (parentRow) {
+    feature_key = planned ? planned.feature_key : parentRow.feature_key;
+    if (input2.feature_key !== void 0 && input2.feature_key !== feature_key) {
+      throw new EngineError("BAD_INPUT", `a worker takes its feature's key (${feature_key ?? "none"}); leave feature_key out`);
+    }
+  } else {
+    if (input2.feature_key !== void 0) checkFeatureKey(input2.feature_key);
+    feature_key = input2.feature_key ?? makeFeatureKey(title);
+  }
+  const started = (branch2) => ({ type, title, branch: branch2, feature_key, workspace: input2.workspace ?? null });
   if (parentRow && worktree) {
     parent = parentRow;
     if (parent.status !== "open") throw new EngineError("TASK_CLOSED", `parent task ${parent.id} is ${parent.status}`);
@@ -35518,13 +35912,13 @@ function startTask(e, input2) {
       } else {
         gate();
         id2 = Number(e.db.prepare(
-          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)"
-        ).run(title, type, goal, done_check, branch2, checkout, base_sha, by, now, parentId, group).lastInsertRowid);
+          "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(title, type, goal, done_check, branch2, checkout, base_sha, by, now, parentId, group, feature_key).lastInsertRowid);
         insertAreas(e, id2, areas);
       }
       insertSteps(e, id2, typeSteps);
       insertBinding(e, id2, input2.actor);
-      logEvent(e, input2.actor, "task_started", id2, { type, title, branch: branch2 });
+      logEvent(e, input2.actor, "task_started", id2, started(branch2));
       return { ...view(e, id2), held_in_area };
     });
   }
@@ -35540,8 +35934,8 @@ function startTask(e, input2) {
     }
     gate();
     const made = Number(e.db.prepare(
-      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?)"
-    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group).lastInsertRowid);
+      "INSERT INTO tasks (title, type, goal, done_check, status, branch, cwd, base_sha, created_by, created_at, parent_id, task_group, feature_key) VALUES (?, ?, ?, ?, 'starting', '', '', ?, ?, ?, ?, ?, ?)"
+    ).run(title, type, goal, done_check, from.sha, by, now, parentId, group, feature_key).lastInsertRowid);
     insertAreas(e, made, areas);
     logEvent(e, input2.actor, "task_claimed", made, { from: "new" });
     return made;
@@ -35560,7 +35954,7 @@ function startTask(e, input2) {
       if (r.changes !== 1) throw new EngineError("TASK_CLOSED", `task #${id} was released while it was starting`);
       insertSteps(e, id, parent ? workerSteps(typeSteps) : typeSteps);
       insertBinding(e, id, input2.actor);
-      logEvent(e, input2.actor, "task_started", id, { type, title, branch });
+      logEvent(e, input2.actor, "task_started", id, started(branch));
       return { ...view(e, id), worktree_path: path, ...setup ? { setup } : {}, held_in_area };
     });
   } catch (x) {
@@ -36117,13 +36511,20 @@ function hasGrant(e, task_id, path) {
 function mayEdit(e, task, holder, path) {
   return holder.id === task.id || holder.cwd === task.cwd || holder.id === task.parent_id || holder.parent_id === task.id || task.task_group !== null && holder.task_group === task.task_group && holder.parent_id === task.parent_id || hasGrant(e, task.id, path);
 }
-function checkEdit(e, task, path, actor = ENGINE3, take = true) {
+function checkEdit(e, task, path, actor = ENGINE3, take = true, tool_use_id = null) {
   if (isClaimExempt(e, path)) return { ok: true };
   for (let attempt = 0; attempt < 3; attempt++) {
     const held2 = holderOf(e, path);
     if (held2) {
       if (mayEdit(e, task, held2.task, path)) return { ok: true };
-      logEvent(e, actor, "claim_denied", task.id, { path, holder: held2.task.id, claim_id: held2.claim_id });
+      logEvent(e, actor, "claim_denied", task.id, {
+        path,
+        holder: held2.task.id,
+        claim_id: held2.claim_id,
+        holder_feature_key: held2.task.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id
+      });
       return { ok: false, holder: held2.task, claim_id: held2.claim_id };
     }
     if (!take) return { ok: true };
@@ -36203,6 +36604,7 @@ function syncMerged(e, opts = {}) {
       if (mergedIntoMain(e, task, check2)) {
         if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE3));
         if (hasTree) removeWorktree(e, task);
+        logMerged(e, task, check2);
       } else if (hasClaims && task.branch && prState(e, check2, task.branch) === "CLOSED") {
         tx(e, () => releaseClaims(e, task, ENGINE3, "pr closed"));
       }
@@ -36210,6 +36612,14 @@ function syncMerged(e, opts = {}) {
       if (x instanceof OutOfBudget) return;
       if (!(x instanceof EngineError)) throw x;
     }
+  }
+}
+function logMerged(e, task, check2) {
+  try {
+    if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+    const into = check2.main?.replace(/^refs\/(remotes\/origin|heads)\//, "") || defaultBranch(e, e.repo.root);
+    logEvent(e, ENGINE3, "task_merged", task.id, { into });
+  } catch {
   }
 }
 var MAX_CLAIM_DIFF = 8e3;
@@ -36248,7 +36658,7 @@ function allowEdit(e, input2) {
     if (!s || !ownsTask(e, s, task.id) || !ownsTask(e, s, held.task.id)) {
       throw new EngineError(
         "OWNER_ONLY",
-        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: estack allow --task ${task.id} --path ${input2.path} --reason <text>`
+        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: ${ownerCommand(e, `estack allow --task ${task.id} --path ${input2.path} --reason <text>`)}`
       );
     }
   }
@@ -36297,9 +36707,22 @@ function claimSymbol(e, input2) {
   const hit = g ? topLevelFunctions(g).find((n) => normaliseName(n.name) === want) : void 0;
   if (hit) return { status: "exists", file: hit.file, line: hit.line };
   return tx(e, () => {
-    const rows = e.db.prepare("SELECT task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
+    const rows = e.db.prepare("SELECT id, task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
     const mine = rows.find((r2) => normaliseName(r2.target) === want);
-    if (mine) return mine.task_id === task.id ? { status: "claimed" } : { status: "claimed_by", task_id: mine.task_id };
+    if (mine) {
+      if (mine.task_id === task.id) return { status: "claimed" };
+      const holder = e.db.prepare("SELECT feature_key FROM tasks WHERE id = ?").get(mine.task_id);
+      logEvent(e, input2.actor, "claim_denied", task.id, {
+        symbol: input2.name,
+        file: input2.file,
+        holder: mine.task_id,
+        claim_id: mine.id,
+        holder_feature_key: holder.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id: null
+      });
+      return { status: "claimed_by", task_id: mine.task_id };
+    }
     const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'new_symbol', ?, 'active', ?)").run(task.id, input2.name, iso2(e));
     logEvent(e, input2.actor, "symbol_claimed", task.id, { name: input2.name, file: input2.file, claim_id: Number(r.lastInsertRowid) });
     return { status: "claimed" };
@@ -36381,6 +36804,199 @@ function contextRatio(transcriptPath, windowTokens) {
   if (t === null) return null;
   if (t <= windowTokens) return t / windowTokens;
   return t <= FALLBACK_WINDOW_TOKENS ? t / FALLBACK_WINDOW_TOKENS : null;
+}
+
+// engine/src/place.ts
+import { realpathSync as realpathSync4 } from "node:fs";
+
+// engine/src/workspace.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
+var WORKSPACE_MARKER = ".estack-workspace.yaml";
+var MARKER_LEVELS = 3;
+var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+var isDir = (p) => {
+  try {
+    return statSync2(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+var GitInterrupted = class extends EngineError {
+  constructor(message) {
+    super("NOT_A_REPO", message);
+  }
+};
+function strictCommonRoot(dir) {
+  const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: HOOK_GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, LC_ALL: "C" }
+  });
+  const stderr = (r.stderr ?? "").trim();
+  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
+  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
+  if (common) return realpathSync3(dirname3(common));
+  const timedOut = r.error?.code === "ETIMEDOUT";
+  if (timedOut || r.signal !== null) {
+    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
+  }
+  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
+}
+function commonRoot(dir) {
+  try {
+    return strictCommonRoot(dir);
+  } catch {
+    return null;
+  }
+}
+var setUp = (root) => existsSync8(join8(root, ".estack", "policy.yaml"));
+function nearestFolder(path) {
+  let p = resolve3(path);
+  while (!isDir(p)) {
+    const up = dirname3(p);
+    if (up === p) break;
+    p = up;
+  }
+  return realpathSync3(p);
+}
+var isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join8(real2, ".git"));
+function listMembers(root) {
+  const base = realpathSync3(root);
+  const members2 = [];
+  for (const name of readdirSync(base)) {
+    let real2;
+    try {
+      real2 = realpathSync3(join8(base, name));
+    } catch {
+      continue;
+    }
+    if (!isMemberRoot(base, real2)) continue;
+    members2.push({ name, root: real2, set_up: setUp(real2) });
+  }
+  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+function findWorkspace(start, here) {
+  const dirs = [nearestFolder(start)];
+  while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
+  for (let level = dirs.length - 1; level >= 0; level--) {
+    const dir = dirs[level];
+    if (!existsSync8(join8(dir, WORKSPACE_MARKER))) continue;
+    if (level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
+  }
+  return null;
+}
+function targetOf(path) {
+  const root = strictCommonRoot(nearestFolder(path));
+  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
+}
+function memberOf(ws, root) {
+  let real2 = root;
+  try {
+    real2 = realpathSync3(root);
+  } catch {
+  }
+  return isMemberRoot(ws.root, real2) ? { name: basename3(real2), root: real2, set_up: setUp(real2) } : null;
+}
+var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
+var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
+function resolveRepo(ws, repo) {
+  let member = ws.members.find((m) => m.name === repo) ?? null;
+  if (!member) {
+    const t = targetOf(isAbsolute3(repo) ? repo : join8(ws.root, repo));
+    if (t.kind === "repo") member = memberOf(ws, t.root);
+  }
+  if (!member) {
+    const names = ws.members.map((m) => m.name).join(", ") || "none";
+    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
+  }
+  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
+  return member;
+}
+function enclosingWorkspace(folder) {
+  const ws = findWorkspace(folder);
+  return ws === null || ws.root === realpathSync3(folder) ? null : ws.root;
+}
+function initWorkspace(folder) {
+  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
+  const root = realpathSync3(folder);
+  if (commonRoot(root) !== null) {
+    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
+  }
+  const outer = enclosingWorkspace(root);
+  if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
+  const marker = join8(root, WORKSPACE_MARKER);
+  const created = !existsSync8(marker);
+  if (created) writeFileSync3(marker, MARKER_CONTENT);
+  return { workspace: root, created, members: listMembers(root) };
+}
+function suggestedDenyRules(ws) {
+  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
+}
+
+// engine/src/place.ts
+function placeOf(start) {
+  let t;
+  try {
+    t = targetOf(start);
+  } catch (x) {
+    if (!(x instanceof EngineError) || x instanceof GitInterrupted) throw x;
+    t = { kind: "outside" };
+  }
+  const ws = findWorkspace(start, t);
+  if (t.kind === "repo") return t.set_up || ws !== null ? { kind: "repo", root: t.root, set_up: t.set_up, workspace: ws } : { kind: "dormant" };
+  if (ws === null) return { kind: "dormant" };
+  let real2 = start;
+  try {
+    real2 = realpathSync4(start);
+  } catch {
+  }
+  return real2 === ws.root ? { kind: "hq", workspace: ws } : { kind: "inside", workspace: ws };
+}
+function startFolder(ev, deps) {
+  return deps.projectDir || process.env.CLAUDE_PROJECT_DIR || ev.cwd;
+}
+function withEngine(dir, deps, fn) {
+  return using(openEngine(dir, deps), fn);
+}
+function withRoot(root, deps, fn) {
+  return using(openEngineAt(root, deps), fn);
+}
+function using(e, fn) {
+  try {
+    return fn(e);
+  } finally {
+    e.db.close();
+  }
+}
+function withMember(m, deps, fn) {
+  try {
+    return withRoot(m.root, deps, fn);
+  } catch (x) {
+    const message = `${m.name}: ${x instanceof Error ? x.message : String(x)}`;
+    throw x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+  }
+}
+function workspaceStatus(ws, deps, session_id) {
+  const repos = ws.members.map((m) => {
+    if (!m.set_up) return { repo: m.name, path: m.root, set_up: false };
+    return withMember(m, deps, (e) => {
+      refreshStatus(e);
+      return {
+        repo: m.name,
+        path: m.root,
+        set_up: true,
+        tasks: listOpen(e).map((t) => session_id === void 0 ? t : { ...t, mine: ownsTask(e, session_id, t.task.id) }),
+        claims: activeClaims(e),
+        kept_worktrees: keptWorktrees(e),
+        stray_worktrees: strayWorktrees(e)
+      };
+    });
+  });
+  return { workspace: ws.root, repos };
 }
 
 // engine/src/handover.ts
@@ -36487,20 +37103,16 @@ function lastConsumedBy(e, session_id) {
   const row = e.db.prepare("SELECT * FROM handovers WHERE kind = 'session' AND consumed_by LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1").get(`${session_id.replace(/[\\%_]/g, "\\$&")}/%`);
   return row ? toHandover(row) : null;
 }
-function saveSessionHandover(e, input2, actor, auto = false, cwd) {
-  if (!input2.workers_done && !auto) {
-    const busy = busyWorkerTasks(e, actor.session_id);
-    if (busy.length > 0) {
-      const noTest = busy.some((v) => !v.steps.some((s) => s.name === "test"));
-      throw new EngineError(
-        "BAD_EVIDENCE",
-        `workers are still mid-task: ${busy.map((v) => `#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
-      );
-    }
-  }
-  const prev = auto ? latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id) : null;
+function busyRefusal(busy) {
+  const noTest = busy.some(({ v }) => !v.steps.some((s) => s.name === "test"));
+  return new EngineError(
+    "BAD_EVIDENCE",
+    `workers are still mid-task: ${busy.map(({ repo, v }) => `${repo ? `${repo} ` : ""}#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
+  );
+}
+function carriedInput(input2, prev) {
   const pb = prev?.body;
-  const merged = {
+  return {
     ...input2,
     goal: input2.goal ?? pb?.goal,
     plan: input2.plan ?? pb?.plan,
@@ -36508,8 +37120,10 @@ function saveSessionHandover(e, input2, actor, auto = false, cwd) {
     open_questions: input2.open_questions ?? pb?.open_questions,
     files: input2.files ?? pb?.files?.filter((f) => !/^\+\d+ more$/.test(f))
   };
+}
+function sessionBody(e, merged, actor, auto) {
   const tasks = sessionTasks(e, actor.session_id).map((v) => buildTaskBody(e, v, {}, actor, auto));
-  const body = {
+  return {
     kind: "session",
     auto,
     created_at: iso3(e),
@@ -36521,8 +37135,70 @@ function saveSessionHandover(e, input2, actor, auto = false, cwd) {
     files: cap([...new Set(merged.files ?? [])].sort(), MAX_FILES),
     tasks
   };
+}
+function saveSessionHandover(e, input2, actor, auto = false, cwd) {
+  if (!input2.workers_done && !auto) {
+    const busy = busyWorkerTasks(e, actor.session_id);
+    if (busy.length > 0) throw busyRefusal(busy.map((v) => ({ v })));
+  }
+  const prev = auto ? latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id) : null;
+  const body = sessionBody(e, carriedInput(input2, prev), actor, auto);
   const checkout = checkoutOf(e, cwd ?? e.cwd);
   return tx(e, () => insertHandover(e, "session", null, actor, auto, body, checkout));
+}
+var newest = (hs) => hs.reduce((best, h) => h && (!best || h.created_at > best.created_at) ? h : best, null);
+var newestRow = (g) => newest(g.map((r) => r.handover));
+function partial2(x, done, where) {
+  const message = `${x instanceof Error ? x.message : String(x)} (${done} in ${where.join(", ")}, and stays there)`;
+  return x instanceof EngineError ? new EngineError(x.code, message) : new Error(message);
+}
+function eachMember(members2, deps, done, fn) {
+  const out = [];
+  for (const m of members2) {
+    try {
+      out.push(withMember(m, deps, (e) => fn(e, m)));
+    } catch (x) {
+      if (out.length === 0) throw x;
+      throw partial2(x, done, members2.slice(0, out.length).map((d) => d.name));
+    }
+  }
+  return out;
+}
+var WAITING_ROWS = "consumed_at IS NULL AND kind = 'session' AND from_session = ? AND checkout = ?";
+function saveWorkspaceHandover(ws, deps, input2, actor, auto) {
+  const setUp3 = ws.members.filter((m) => m.set_up);
+  if (setUp3.length === 0) throw new EngineError("NOT_SET_UP", `no member of ${ws.root} is set up, so there is nowhere to save the handover`);
+  const seen = setUp3.flatMap((m) => {
+    try {
+      return [withMember(m, deps, (e) => ({
+        m,
+        holds: sessionTasks(e, actor.session_id).length > 0,
+        busy: input2.workers_done || auto ? [] : busyWorkerTasks(e, actor.session_id).map((v) => ({ repo: m.name, v })),
+        own: auto ? latestSessionHandover(e, actor.session_id) : null,
+        consumed: auto ? lastConsumedBy(e, actor.session_id) : null,
+        waiting: e.db.prepare(`SELECT 1 FROM handovers WHERE ${WAITING_ROWS} LIMIT 1`).get(actor.session_id, ws.root) !== void 0
+      }))];
+    } catch (x) {
+      if (auto) return [];
+      throw x;
+    }
+  });
+  const busy = seen.flatMap((s) => s.busy);
+  if (busy.length > 0) throw busyRefusal(busy);
+  const merged = carriedInput(input2, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
+  const targets = (seen.some((s) => s.holds) ? seen.filter((s) => s.holds) : seen).map((s) => s.m);
+  const saved = eachMember(targets, deps, "the handover was saved", (e, m) => {
+    const body = sessionBody(e, merged, actor, auto);
+    return { repo: m.name, handover: tx(e, () => insertHandover(e, "session", null, actor, auto, body, ws.root)) };
+  });
+  for (const { m } of seen.filter((s) => s.waiting && !targets.includes(s.m))) {
+    try {
+      withMember(m, deps, (e) => tx(e, () => e.db.prepare(`UPDATE handovers SET consumed_by = ?, consumed_at = ? WHERE ${WAITING_ROWS}`).run(actorId(actor), iso3(e), actor.session_id, ws.root)));
+    } catch (x) {
+      throw partial2(x, "the handover was saved", targets.map((t) => t.name));
+    }
+  }
+  return saved;
 }
 function openBoundIds(e, session_id) {
   return e.db.prepare(
@@ -36558,6 +37234,52 @@ function pendingHandovers(e, checkout) {
 function savedIn(e, h) {
   if (h.checkout) return h.checkout;
   return h.kind === "task" ? h.body.task.cwd : e.repo.root;
+}
+function workspaceHandovers(ws, deps, unreadable) {
+  return ws.members.filter((m) => m.set_up).flatMap((m) => {
+    try {
+      return withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover })));
+    } catch (x) {
+      if (unreadable === void 0) throw x;
+      unreadable.push(m.name);
+      return [];
+    }
+  });
+}
+function groupBySession(rows) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of rows) groups.set(r.handover.from_session, [...groups.get(r.handover.from_session) ?? [], r]);
+  return [...groups.values()];
+}
+var groupRows = (g) => g.map((r) => `${r.repo} #${r.handover.id}`).join(", ");
+var handoverGoal = (h) => (h.body.kind === "session" ? h.body.goal : h.body.task.title).slice(0, 60) || "(none)";
+function pickGroup(ws, groups, sel) {
+  if (sel.repo === void 0 && sel.handover_id === void 0) {
+    if (groups.length === 0) throw new EngineError("NO_TASK", `no workspace handover waiting in ${ws.root}`);
+    if (groups.length > 1) {
+      throw new EngineError("BAD_INPUT", `several sessions' handovers are waiting: ${groups.map((g) => {
+        const h = newestRow(g);
+        return `${groupRows(g)} (from ${h.from_session.slice(0, 8)}, goal: ${handoverGoal(h)})`;
+      }).join("; ")}; pass repo and handover_id (ask the owner which)`);
+    }
+    return groups[0];
+  }
+  if (sel.repo === void 0 || sel.handover_id === void 0) {
+    throw new EngineError("BAD_INPUT", "pass repo and handover_id together; a handover id is one repository's");
+  }
+  const repo = resolveRepo(ws, sel.repo).name;
+  const group = groups.find((g) => g.some((r) => r.repo === repo && r.handover.id === sel.handover_id));
+  if (!group) throw new EngineError("NO_TASK", `no workspace handover #${sel.handover_id} waiting in ${repo}`);
+  return group;
+}
+function consumeWorkspaceHandover(ws, deps, actor, sel = {}) {
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps)), sel);
+  const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
+  const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) => ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name) }) }));
+  return {
+    handovers: results.map(({ repo, handover }) => ({ repo, handover })),
+    views: results.flatMap(({ repo, views }) => views.map((view2) => ({ repo, view: view2 })))
+  };
 }
 function consumeHandover(e, actor, sel = {}, cwd) {
   const { task_id, handover_id } = sel;
@@ -36623,10 +37345,138 @@ function consumeHandover(e, actor, sel = {}, cwd) {
   return result;
 }
 
+// engine/src/hqhooks.ts
+import { existsSync as existsSync9 } from "node:fs";
+import { join as join9 } from "node:path";
+function hqHook(name, ws, ev, deps) {
+  switch (name) {
+    case "session-start":
+      return sessionStart(ws, ev, deps);
+    case "pre-compact":
+      return preCompact(ws, ev, deps);
+    case "user-prompt-submit":
+      return promptSubmit(ws, ev, deps);
+    case "stop":
+      return stop(ws, { ...ev, hook_event_name: "Stop" }, deps);
+    case "subagent-stop":
+      return stop(ws, { ...ev, hook_event_name: "SubagentStop" }, deps);
+    default:
+      return null;
+  }
+}
+var setUp2 = (ws) => ws.members.filter((m) => m.set_up);
+function inBound(ws, ev, deps, agentOnly, fn) {
+  const out = [];
+  for (const m of setUp2(ws)) {
+    try {
+      withRoot(m.root, deps, (e) => {
+        const bound = agentOnly ? e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? AND agent_id IS ? LIMIT 1").get(ev.session_id, ev.agent_id ?? null) : e.db.prepare("SELECT 1 FROM task_bindings WHERE session_id = ? LIMIT 1").get(ev.session_id);
+        if (bound) out.push(fn(e, m));
+      });
+    } catch {
+    }
+  }
+  return out;
+}
+function promptSubmit(ws, ev, deps) {
+  const lines2 = [...new Set(inBound(ws, ev, deps, false, (e, m) => promptLines(e, ev, m.name)).flat())];
+  return lines2.length ? ctxOut("UserPromptSubmit", lines2.join("\n")) : null;
+}
+function stop(ws, ev, deps) {
+  const reasons = inBound(ws, ev, deps, ev.hook_event_name === "SubagentStop", (e, m) => stopReasons(e, ev, m.name)).flat();
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+function preCompact(ws, ev, deps) {
+  try {
+    const holds = !ev.agent_id && inBound(ws, ev, deps, false, (e) => sessionTasks(e, ev.session_id).length > 0).some(Boolean);
+    if (holds) saveWorkspaceHandover(ws, deps, {}, { session_id: ev.session_id }, true);
+  } catch {
+  }
+  return null;
+}
+function sessionStart(ws, ev, deps) {
+  const lines2 = [`estack: workspace ${ws.root}. Rules follow the repository each action touches; pass repo to estack tools.`];
+  const briefs = [];
+  for (const m of setUp2(ws)) {
+    try {
+      lines2.push(withRoot(m.root, deps, (e) => memberLine(e, m, ev.session_id)));
+    } catch (x) {
+      lines2.push(`${m.name}: estack can't read it (${(x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ")})`);
+    }
+    const brief = join9(m.root, ".estack", "brief.md");
+    if (existsSync9(brief)) briefs.push(`brief: ${brief}`);
+  }
+  const bare = ws.members.filter((m) => !m.set_up).map((m) => m.name);
+  if (bare.length) lines2.push(`not set up (agents can't change these here): ${bare.join(", ")}`);
+  lines2.push(...ev.source === "compact" ? compactLines(ws, ev, deps) : waitingLines(ws, deps), ...briefs);
+  return ctxOut("SessionStart", lines2.join("\n"));
+}
+function memberLine(e, m, session_id) {
+  const open2 = listOpen(e);
+  const features = open2.filter((v) => v.task.parent_id === null);
+  const listed = features.slice(0, MAX_CONTEXT_TASKS).map(({ task: t }) => `feature #${t.id} ${t.title}${t.feature_key ? ` [${t.feature_key}]` : ""} (${ownsTask(e, session_id, t.id) ? "yours" : "another session"})`);
+  if (features.length > MAX_CONTEXT_TASKS) listed.push(`+${features.length - MAX_CONTEXT_TASKS} more`);
+  return `${m.name}: ${open2.length} open${listed.length ? ` (${listed.join(", ")})` : ""}`;
+}
+function waitingLines(ws, deps) {
+  const unreadable = [];
+  let offer = [];
+  try {
+    offer = offerLines(ws, deps, groupBySession(workspaceHandovers(ws, deps, unreadable)));
+  } catch {
+  }
+  return [...offer, ...unreadable.map((m) => `a handover may be waiting; ${m} can't be read`)];
+}
+function offerLines(ws, deps, groups) {
+  if (groups.length === 0) return [];
+  const now = (deps.now ?? (() => /* @__PURE__ */ new Date()))().getTime();
+  const ago = (at) => dur(now - Date.parse(at));
+  const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo), deps, (e) => stillRunning(e, r.handover))).reduce((latest, at) => at && (!latest || at > latest) ? at : latest, null));
+  if (groups.length === 1 && active[0] === null) {
+    const h = newestRow(groups[0]);
+    return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
+  }
+  const extra = groups.length - MAX_LISTED_HANDOVERS;
+  return [
+    ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
+      const h = newestRow(g);
+      return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
+    }),
+    ...extra > 0 ? [`+${extra} more`] : [],
+    groups.length === 1 ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id." : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id."
+  ];
+}
+function compactLines(ws, ev, deps) {
+  const repoOf = /* @__PURE__ */ new Map();
+  let shared = null;
+  const tasks = inBound(ws, ev, deps, false, (e, m) => {
+    const open2 = sessionTasks(e, ev.session_id);
+    if (open2.length === 0) return [];
+    const h = latestSessionHandover(e, ev.session_id);
+    const fresh = h?.auto && h.checkout === ws.root && e.now().getTime() - Date.parse(h.created_at) < FRESH_COMPACT_MS ? h.body : null;
+    if (fresh && (!shared || fresh.created_at > shared.created_at)) shared = fresh;
+    const bodies = fresh ? fresh.tasks : open2.map((v) => buildTaskBody(e, v, {}, { session_id: ev.session_id }, true));
+    return bodies.map((t) => {
+      const b = { ...t, files: t.files.map((f) => /^\+\d+ more$/.test(f) ? f : join9(t.task.cwd, f)) };
+      repoOf.set(b, m.name);
+      return b;
+    });
+  }).flat();
+  if (tasks.length === 0) return [];
+  const ref = (t) => `${repoOf.get(t)} #${t.task.id}`;
+  const reread = "Re-read the listed files before changing anything.";
+  return shared ? [...compactState(shared, tasks, ref), `estack: context was compacted; this is the recorded state of your work. ${reread}`] : [...compactState({ decisions: [], open_questions: [] }, tasks, ref), `estack: context was compacted; these are your open tasks as they are now. ${reread}`];
+}
+
 // engine/src/mapfirst.ts
-import { existsSync as existsSync8, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync10, statSync as statSync3 } from "node:fs";
 import { relative as relative2, sep as sep2 } from "node:path";
 var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep"]);
+function readPath(ev) {
+  const input2 = ev.tool_input ?? {};
+  const raw = ev.tool_name === "Read" ? input2.file_path : input2.path ?? ev.cwd;
+  return typeof raw === "string" && raw !== "" ? resolveReal(ev.cwd, raw) : null;
+}
 function preRead(e, ev) {
   try {
     const workerSession = ev.agent_id !== void 0 && e.db.prepare(
@@ -36634,12 +37484,10 @@ function preRead(e, ev) {
        WHERE t.status = 'open' AND t.parent_id IS NOT NULL AND b.session_id = ? LIMIT 1`
     ).get(ev.session_id) !== void 0;
     if (!e.policy.code_map.enabled && !workerSession) return null;
-    const input2 = ev.tool_input ?? {};
     const isRead = ev.tool_name === "Read";
-    const raw = isRead ? input2.file_path : input2.path ?? ev.cwd;
-    if (typeof raw !== "string" || raw === "") return null;
-    const abs = resolveReal(ev.cwd, raw);
-    const top = runBounded(e, existsSync8(abs) && statSync2(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
+    const abs = readPath(ev);
+    if (abs === null) return null;
+    const top = runBounded(e, existsSync10(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();
     if (workerSession) {
@@ -36709,56 +37557,50 @@ function consumeOverride(e, action, ref) {
   });
 }
 function resolveReal(cwd, p) {
-  const abs = resolve2(cwd, p);
+  const abs = resolve4(cwd, p);
   let d = abs;
   const rest = [];
-  while (!existsSync9(d)) {
-    const up = dirname3(d);
+  while (!existsSync11(d)) {
+    const up = dirname4(d);
     if (up === d) return abs;
     rest.unshift(d.slice(up.length + 1));
     d = up;
   }
-  return join8(realpathSync3(d), ...rest);
+  return join10(realpathSync5(d), ...rest);
 }
 function nearestDir(p) {
-  let d = dirname3(p);
-  while (!existsSync9(d)) {
-    const up = dirname3(d);
+  let d = dirname4(p);
+  while (!existsSync11(d)) {
+    const up = dirname4(d);
     if (up === d) break;
     d = up;
   }
   return d;
 }
-function preEdit(e, ev) {
+function editedFile(ev) {
   const input2 = ev.tool_input ?? {};
   const raw = typeof input2.file_path === "string" ? input2.file_path : typeof input2.notebook_path === "string" ? input2.notebook_path : null;
+  return raw || null;
+}
+var startTaskHint = (worktree, rel) => `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
+function preEdit(e, ev, noTask) {
+  const raw = editedFile(ev);
   if (!raw) return null;
   const abs = resolveReal(ev.cwd, raw);
   const dir = nearestDir(abs);
-  const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
-  if (common.code !== 0) {
-    if (common.code === 128 && /not a git repository/i.test(common.stderr)) return null;
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${common.stderr.trim() || `exit ${common.code}`}`);
-  }
-  const commonDir = common.stdout.trim();
-  let commonReal;
-  try {
-    commonReal = realpathSync3(commonDir);
-  } catch {
-    return null;
-  }
-  if (realpathSync3(dirname3(commonReal)) !== e.repo.root) return null;
+  const failed = (r) => new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${r.stderr.trim() || `exit ${r.code}`}`);
   const top = runBounded(e, dir, "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
   if (top.code !== 0) {
-    if (top.code === 128 && /work ?tree/i.test(top.stderr)) {
-      const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
-      return inGit ? deny(`${relative3(e.repo.root, abs).split(sep3).join("/")} is protected (git directory)`) : null;
-    }
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${top.stderr.trim() || `exit ${top.code}`}`);
+    if (top.code !== 128 || !/work ?tree/i.test(top.stderr)) throw failed(top);
+    const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
+    if (common.code !== 0) throw failed(common);
+    const commonReal = realpathSync5(common.stdout.trim());
+    const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
+    return inGit ? deny(`${relative3(e.repo.root, abs).split(sep3).join("/")} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative3(worktree, abs).split(sep3).join("/");
-  if (rel.startsWith("..") || isAbsolute3(rel)) return null;
+  if (rel.startsWith("..") || isAbsolute4(rel)) return null;
   if (rel === ".git" || rel.startsWith(".git/")) return deny(`${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return deny(`${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
@@ -36769,32 +37611,25 @@ function preEdit(e, ev) {
   if (bound) {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id));
-    const verdict = checkEdit(e, task, rel, actorOf(ev));
+    const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
     return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
   }
-  return deny(`No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`);
+  return deny(noTask(worktree, rel));
 }
 function recordAsk(e, ev, taskId, action, command) {
   logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
 }
 function pushedBranch(e, cwd, command) {
   const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  let here = cwd;
-  let previous = cwd;
-  for (const segment of command.split(/[;&|\n]+/)) {
-    const words = (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
-    if (words[0] === "cd" && words[1] !== void 0) {
-      const next = words[1] === "-" ? previous : resolve2(here, words[1]);
-      previous = here;
-      here = next;
-      continue;
-    }
+  const parts = shellSegments(cwd, command);
+  for (const { words, dir: here, git: gitDir, cd } of parts) {
+    if (cd) continue;
     const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
     const pr = words.indexOf("pr", gh);
     if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args2 = words.slice(pr + 2);
-      for (const [i, w] of args2.entries()) {
-        const head = w === "--head" || w === "-H" ? args2[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+      const args = words.slice(pr + 2);
+      for (const [i, w] of args.entries()) {
+        const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
         if (head) return { branch: head.split(":").at(-1), pr: true };
       }
       return { branch: current(here), pr: true };
@@ -36802,38 +37637,23 @@ function pushedBranch(e, cwd, command) {
     const git2 = words.findIndex((w) => /(^|\/)git$/.test(w));
     const at = words.indexOf("push");
     if (git2 < 0 || at < git2) continue;
-    const c = words.indexOf("-C");
-    const dir = c >= 0 && c < at && words[c + 1] ? resolve2(here, words[c + 1]) : here;
-    const args = [];
-    let skip = false;
-    for (const w of words.slice(at + 1)) {
-      if (skip) {
-        skip = false;
-        continue;
-      }
-      if (/^\d*[<>]+$/.test(w)) {
-        skip = true;
-        continue;
-      }
-      if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
-      args.push(w);
-    }
-    const ref = args[1];
+    const ref = positionals(words.slice(at + 1))[1];
     const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
     const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
     if (from !== void 0 && from !== "" && from !== "HEAD") return { branch: from, pr: false, dest };
-    return { branch: current(dir), pr: false, dest };
+    return { branch: current(gitDir), pr: false, dest };
   }
-  return { branch: current(here), pr: false };
+  return { branch: current(parts.at(-1)?.dir ?? cwd), pr: false };
 }
+var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
+var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
+var mainSessionOnly = (action) => `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
 function preBash(e, ev) {
-  const command = typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
+  const command = bashCommand(ev);
   const v = classifyCommand(command, e.policy);
   if (v.kind === "none") return null;
-  if (v.kind === "deny") {
-    return deny(`${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`);
-  }
-  if (ev.agent_id) return deny(`${v.action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`);
+  if (v.kind === "deny") return deny(blocked(v));
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
   if (v.action !== "git_push") {
     recordAsk(e, ev, null, v.action, command);
     return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
@@ -36850,7 +37670,7 @@ function preBash(e, ev) {
   }
   const { task: t, verifySettled } = pushReadiness(e, branch);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const refusal = !t ? `no estack task for branch ${branch}; ${where}; or the owner can run \`estack override git_push --reason \u2026\` in a terminal` : !verifySettled ? `task #${t.id} has no verify evidence; run run_check with step verify first` : null;
+  const refusal = !t ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason \u2026")}\` in a terminal` : !verifySettled ? `task #${t.id} has no verify evidence; run run_check with step verify first` : null;
   if (refusal !== null) {
     const found = findOverride(e, "git_push");
     if (found === null) return deny(refusal);
@@ -36861,11 +37681,152 @@ function preBash(e, ev) {
   return pre("ask", `${v.action} (pattern ${v.pattern}) for task #${t.id} "${t.title}": verify is settled, the owner must confirm`);
 }
 var STAMP_CWD = /* @__PURE__ */ new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
-function preToolUse(e, ev) {
+function inCwdRepo(ev, deps, fn) {
+  let e;
+  try {
+    e = openEngine(ev.cwd, deps);
+  } catch (x) {
+    if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
+    throw x;
+  }
+  try {
+    return fn(e);
+  } finally {
+    try {
+      e.db.close();
+    } catch {
+    }
+  }
+}
+function routeEdit(place, ev, deps) {
+  const raw = editedFile(ev);
+  if (!raw) return null;
+  const t = targetOf(resolveReal(ev.cwd, raw));
+  if (t.kind === "outside") return null;
+  const own2 = place.kind === "repo" && place.root === t.root;
+  const member = place.workspace ? memberOf(place.workspace, t.root) : null;
+  if (!t.set_up) return !own2 && member ? deny(notSetUpReason(t.root)) : null;
+  const noTask = own2 ? startTaskHint : place.kind === "hq" && member ? (worktree, rel) => `${startTaskHint(worktree, rel)} Pass repo "${member.name}" to start_task.` : () => needsTaskReason(t.root);
+  return withRoot(t.root, deps, (e) => preEdit(e, ev, noTask));
+}
+function routeRead(ev, deps) {
+  const path = readPath(ev);
+  const t = path === null ? null : targetOf(path);
+  return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
+}
+var matchesAny = (command, patterns) => [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
+var REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
+var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
+var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+var nestedMarker = (folder, root) => `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
+var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+function isMarker(ev) {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename4(p).toLowerCase() === WORKSPACE_MARKER);
+}
+function setupAllowed(place, s, ev, deps) {
+  if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
+  if (place.kind !== "repo") return false;
+  const t = targetOf(s.folder);
+  return t.kind === "repo" && t.root === place.root;
+}
+function inOwnRepo(place, dir) {
+  if (place.kind !== "repo") return false;
+  const t = targetOf(dir);
+  return t.kind === "repo" && t.root === place.root;
+}
+function setupDenial(place, ev, deps, { segments, opaque, text: text2 }) {
+  const command = text2;
+  const targets = setupTargets(segments);
+  const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
+  if (refused) return ownersCall(refused.folder);
+  for (const s of targets.filter((t) => t.kind === "workspace_init")) {
+    const folder2 = resolveReal(ev.cwd, s.folder);
+    const outer = enclosingWorkspace(folder2);
+    if (outer !== null) return nestedMarker(folder2, outer);
+  }
+  const mentions = [...command.matchAll(SETUP_MENTION)];
+  if (mentions.length === 0) return null;
+  const folder = segmentsFolder(segments, ev.cwd);
+  if (opaque !== null) return ownersCall(targets[0]?.folder ?? folder);
+  const unplaced = (ws) => mentions.filter((m) => m[2] !== void 0 === ws).length > targets.filter((t) => t.kind === "workspace_init" === ws).length;
+  const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return ownersCall(folder);
+  const start = resolveReal(ev.cwd, startFolder(ev, deps));
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return ownersCall(folder);
+  return null;
+}
+function bareMemberChanged(place, segments) {
+  if (!place.workspace) return null;
+  for (const s of segments) {
+    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    const t = targetOf(s.git);
+    if (t.kind !== "repo" || t.set_up || place.kind === "repo" && place.root === t.root) continue;
+    if (memberOf(place.workspace, t.root)) return t.root;
+  }
+  return null;
+}
+function bashTarget(place, ev) {
+  const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
+  if (t.kind === "repo") {
+    if (t.set_up) return { kind: "repo", root: t.root };
+    const own2 = place.kind === "repo" && place.root === t.root;
+    return !own2 && place.workspace && memberOf(place.workspace, t.root) ? { kind: "no_estack", root: t.root } : null;
+  }
+  if (place.kind === "hq") return { kind: "members", workspace: place.workspace };
+  return place.kind === "repo" && place.set_up ? { kind: "repo", root: place.root } : null;
+}
+function preBashMembers(ws, ev, deps) {
+  const command = bashCommand(ev);
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
+    member: m,
+    v: classifyCommand(command, e.policy),
+    push: matchesAny(command, e.policy.patterns.git_push ?? [])
+  })));
+  const v = strictest(verdicts.map((x) => x.v));
+  if (v.kind === "deny") return deny(blocked(v));
+  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
+  if (v.kind === "none") return null;
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
+  for (const { member, v: own2 } of verdicts) {
+    if (own2.kind === "ask" && own2.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
+  }
+  return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
+}
+function routeBash(place, ev, deps) {
+  const command = bashCommand(ev);
+  const parsed = parseCommand(ev.cwd, command);
+  const owners = setupDenial(place, ev, deps, parsed);
+  if (owners !== null) return deny(owners);
+  const builtin = builtinDeny(command);
+  if (builtin) return deny(blocked(builtin));
+  const bare = bareMemberChanged(place, parsed.segments);
+  if (bare !== null) return deny(notSetUpReason(bare));
+  const to = bashTarget(place, ev);
+  if (to === null) return null;
+  if (to.kind === "repo") {
+    const member = place.kind === "repo" ? void 0 : memberOf(place.workspace, to.root)?.name;
+    return withRoot(to.root, deps, (e) => {
+      e.member = member;
+      return preBash(e, ev);
+    });
+  }
+  if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
+  return preBashMembers(to.workspace, ev, deps);
+}
+function routeApproval(place, ev, deps) {
+  if (ev.tool_name !== "Bash" || !ev.tool_use_id) return null;
+  const to = bashTarget(place, ev);
+  const roots = to?.kind === "repo" ? [to.root] : to?.kind === "members" ? to.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [];
+  for (const root of roots) withRoot(root, deps, (e) => postToolUse(e, ev));
+  return null;
+}
+function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return preEdit(e, ev);
-  if (tool === "Bash") return preBash(e, ev);
-  if (READ_TOOLS.has(tool)) return preRead(e, ev);
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (tool === "Bash") return routeBash(place, ev, deps);
+  if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
     const cwd = STAMP_CWD.has(tool.slice(MCP_PREFIX.length)) ? { cwd: ev.cwd } : {};
     return pre("allow", "estack tool call", { ...ev.tool_input ?? {}, ...cwd, actor: actorOf(ev) });
@@ -36894,11 +37855,11 @@ function ctxOut(eventName, additionalContext) {
 var MAX_LISTED_HANDOVERS = 10;
 var LIVE_SESSION_MS = 10 * 60 * 1e3;
 var FRESH_COMPACT_MS = 10 * 60 * 1e3;
-function compactState(b, tasks) {
+function compactState(b, tasks, ref = (t) => `#${t.task.id}`) {
   const out = [];
   if (b.goal) out.push(`goal: ${b.goal}`);
   if (b.plan?.length) out.push(`plan: ${b.plan.join("; ")}`);
-  for (const t of tasks) out.push(`#${t.task.id} next: ${t.next_step ?? "none"}`);
+  for (const t of tasks) out.push(`${ref(t)} next: ${t.next_step ?? "none"}`);
   if (b.decisions.length) out.push(`decisions: ${b.decisions.map((d) => `${d.what} (${d.why})`).join("; ")}`);
   if (b.open_questions.length) out.push(`open questions: ${b.open_questions.join("; ")}`);
   const files = [.../* @__PURE__ */ new Set([...b.files ?? [], ...tasks.flatMap((t) => t.files)])];
@@ -36914,7 +37875,6 @@ function dur(ms) {
 }
 var since = (e, at) => dur(e.now().getTime() - Date.parse(at));
 var handoverKind = (h) => h.kind === "session" ? "session" : `task #${h.task_id}`;
-var handoverGoal = (h) => (h.body.kind === "session" ? h.body.goal : h.body.task.title).slice(0, 60) || "(none)";
 function stillRunning(e, h) {
   const at = activityAfter(e, h);
   return at !== null && e.now().getTime() - Date.parse(at) < LIVE_SESSION_MS ? at : null;
@@ -36941,7 +37901,7 @@ function handoverLines(e, ev) {
       ];
     }
     const pending = pendingHandovers(e, checkoutOf(e, ev.cwd));
-    const n = pendingHandovers(e).length - pending.length;
+    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync11(join10(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
     const elsewhere = n > 0 ? [`estack: ${n} handover${n === 1 ? " is" : "s are"} waiting in ${n === 1 ? "another worktree" : "other worktrees"} of this repository; this session is not told to take ${n === 1 ? "it" : "them"}. "estack handovers" lists them; resume one by handover_id only if the owner asks.`] : [];
     if (pending.length === 1 && stillRunning(e, pending[0]) === null) {
       const h = pending[0];
@@ -36961,13 +37921,13 @@ function handoverLines(e, ev) {
   }
   return [];
 }
-function sessionStart(e, ev) {
+function sessionStart2(e, ev) {
   const head = "estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.";
   const open2 = listOpen(e).slice(0, MAX_CONTEXT_TASKS);
   const lines2 = open2.length ? open2.map((v) => `#${v.task.id} [${v.task.type}] ${v.task.title} (${v.task.branch}) next: ${v.next?.name ?? "none"}`) : ["no open tasks"];
   return ctxOut("SessionStart", [head, ...lines2, ...handoverLines(e, ev)].join("\n"));
 }
-function preCompact(e, ev) {
+function preCompact2(e, ev) {
   try {
     if (!ev.agent_id && sessionTasks(e, ev.session_id).length > 0) saveSessionHandover(e, {}, { session_id: ev.session_id }, true, ev.cwd);
   } catch {
@@ -36978,10 +37938,15 @@ function boundTasks(e, ev, agentOnly) {
   const ids = new Set(e.db.prepare("SELECT task_id, agent_id FROM task_bindings WHERE session_id = ?").all(ev.session_id).filter((b) => !agentOnly || b.agent_id === (ev.agent_id ?? null)).map((b) => b.task_id));
   return listOpen(e).filter((v) => ids.has(v.task.id));
 }
+var taskRef = (id, repo) => `task ${repo ? `${repo} ` : ""}#${id}`;
 function userPromptSubmit(e, ev) {
+  const lines2 = promptLines(e, ev);
+  return lines2.length ? ctxOut("UserPromptSubmit", lines2.join("\n")) : null;
+}
+function promptLines(e, ev, repo) {
   const v = boundTasks(e, ev, false).find((t) => t.next);
-  if (!v) return null;
-  const lines2 = [`estack: task #${v.task.id} next step: ${v.next.name}`];
+  if (!v) return [];
+  const lines2 = [`estack: ${taskRef(v.task.id, repo)} next step: ${v.next.name}`];
   try {
     const { threshold, window_tokens } = e.policy.handover;
     const seen = e.db.prepare(
@@ -36995,10 +37960,14 @@ function userPromptSubmit(e, ev) {
     }
   } catch {
   }
-  return ctxOut("UserPromptSubmit", lines2.join("\n"));
+  return lines2;
 }
-function stop(e, ev) {
-  if (ev.stop_hook_active) return null;
+function stop2(e, ev) {
+  const reasons = stopReasons(e, ev);
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+function stopReasons(e, ev, repo) {
+  if (ev.stop_hook_active) return [];
   const sub = ev.hook_event_name === "SubagentStop";
   const reasons = [];
   const worked = sub ? /* @__PURE__ */ new Set() : new Set(e.db.prepare("SELECT DISTINCT task_id FROM task_bindings WHERE agent_id IS NOT NULL").all().map((r) => r.task_id));
@@ -37016,51 +37985,50 @@ function stop(e, ev) {
         continue;
       }
       if (n > 0) {
-        reasons.push(`task #${t.id} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
       }
     } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
-      reasons.push(`task #${t.id}: run run_check with step test before finishing.`);
+      reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
     }
   }
-  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+  return reasons;
+}
+function sessionPlace(ev, deps) {
+  const start = startFolder(ev, deps);
+  const place = placeOf(start);
+  if (place.kind !== "dormant" || start === ev.cwd) return place;
+  const here = placeOf(ev.cwd);
+  return here.kind === "repo" ? here : place;
 }
 function runHook(name, ev, deps = {}) {
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
-  let e;
   try {
-    try {
-      e = openEngine(ev.cwd, deps);
-    } catch (x) {
-      if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
-      throw x;
-    }
-    switch (name) {
-      case "pre-tool-use":
-        return preToolUse(e, ev);
-      case "post-tool-use":
-        return postToolUse(e, ev);
-      case "session-start":
-        return sessionStart(e, ev);
-      case "pre-compact":
-        return preCompact(e, ev);
-      case "user-prompt-submit":
-        return userPromptSubmit(e, ev);
-      case "stop":
-        return stop(e, { ...ev, hook_event_name: "Stop" });
-      case "subagent-stop":
-        return stop(e, { ...ev, hook_event_name: "SubagentStop" });
-      default:
-        return null;
-    }
+    const place = sessionPlace(ev, deps);
+    if (place.kind === "dormant") return null;
+    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+    if (name === "post-tool-use") return routeApproval(place, ev, deps);
+    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+    if (place.kind === "inside") return null;
+    return inCwdRepo(ev, deps, (e) => {
+      switch (name) {
+        case "session-start":
+          return sessionStart2(e, ev);
+        case "pre-compact":
+          return preCompact2(e, ev);
+        case "user-prompt-submit":
+          return userPromptSubmit(e, ev);
+        case "stop":
+          return stop2(e, { ...ev, hook_event_name: "Stop" });
+        case "subagent-stop":
+          return stop2(e, { ...ev, hook_event_name: "SubagentStop" });
+        default:
+          return null;
+      }
+    });
   } catch (x) {
     if (!gate) return null;
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
-  } finally {
-    try {
-      e?.db.close();
-    } catch {
-    }
   }
 }
 
@@ -37121,6 +38089,9 @@ function runCheck(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
+
+// engine/src/mcp.ts
+import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -44627,7 +45598,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+        await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -44644,7 +45615,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve8, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -44722,7 +45693,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve6(parseResult.data);
+            resolve8(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -44984,12 +45955,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve8, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve6, interval);
+      const timeoutId = setTimeout(resolve8, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -46129,7 +47100,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+      await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -46793,20 +47764,20 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve6) => {
+    return new Promise((resolve8) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve6();
+        resolve8();
       } else {
-        this._stdout.once("drain", resolve6);
+        this._stdout.once("drain", resolve8);
       }
     });
   }
 };
 
 // engine/src/codemap.ts
-import { existsSync as existsSync10, realpathSync as realpathSync4 } from "node:fs";
-import { isAbsolute as isAbsolute4, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
+import { isAbsolute as isAbsolute5, relative as relative4, resolve as resolve5, sep as sep4 } from "node:path";
 var MAX_LIST = 40;
 var MAX_MATCHES = 15;
 var USES = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
@@ -46819,11 +47790,11 @@ function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
-var real = (p) => existsSync10(p) ? realpathSync4(p) : p;
+var real = (p) => existsSync12(p) ? realpathSync6(p) : p;
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative4(root, real(resolve3(root, path))).split(sep4).join("/");
-  if (rel === ".." || rel.startsWith("../") || isAbsolute4(rel)) {
+  const rel = relative4(root, real(resolve5(root, path))).split(sep4).join("/");
+  if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
   return rel;
@@ -47020,22 +47991,55 @@ var evidenceSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("review"), verdict: external_exports.enum(["approve", "changes"]), findings: external_exports.string() }),
   external_exports.object({ kind: external_exports.literal("merged") })
 ]);
+var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
+function namedRoot(own2, repo) {
+  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname5(own2), repo));
+  return t.kind === "repo" ? t.root : null;
+}
+function memberCwd(member, cwd) {
+  if (cwd === void 0) return member.root;
+  const t = targetOf(cwd);
+  return t.kind === "repo" && t.root === member.root ? cwd : member.root;
+}
+var HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
+var withRepo = ({ repo, handover }) => ({ repo, ...handover });
+function resumeInstructions(handover, views) {
+  const body = handover?.body;
+  const goal = (body?.kind === "session" ? body.goal : "") || (views.length === 1 ? views[0].view.task.goal : "") || "(none recorded)";
+  const next = views.map(({ repo, view: v }) => `${repo ? `${repo} ` : ""}#${v.task.id} ${v.next ? v.next.name : "done"}`).join(", ");
+  return `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
+}
 function createServer(cwd, deps = {}) {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
-  function tool(fn) {
+  function tool(fn, whole, mine) {
     return (args) => {
       let e;
       try {
-        e = openEngine(cwd, deps);
         const actor = args.actor ?? { session_id: "unknown" };
-        const out = fn(e, args, actor);
+        const place = placeOf(cwd);
+        let hq = null;
+        if (place.kind === "hq") {
+          const ws = place.workspace;
+          if (whole?.when(args)) return text(JSON.stringify(whole.run(ws, args, actor), null, 2));
+          if (args.repo === void 0) {
+            throw new EngineError("NO_REPO", `this is a workspace session; pass repo (one of: ${ws.members.map((m) => m.name).join(", ") || "none"})`);
+          }
+          hq = { workspace: ws, member: resolveRepo(ws, args.repo) };
+        } else if (place.kind === "repo" && args.repo !== void 0 && namedRoot(place.root, args.repo) !== place.root) {
+          throw new EngineError("WRONG_REPO", `this session works in ${place.root}; work in ${args.repo} from a session started there`);
+        }
+        e = openEngine(hq ? hq.member.root : cwd, deps);
+        if (hq) e.member = hq.member.name;
+        const own2 = mine?.(args);
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename5(e.repo.root));
+        const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
           const related = e.db.prepare("SELECT 1 FROM task_bindings WHERE task_id = ? AND session_id = ?").get(task_id, actor.session_id) || ownsTask(e, actor.session_id, task_id);
           if (related) bindWorker(e, task_id, actor);
         }
-        return text(JSON.stringify(out, null, 2));
+        return text(JSON.stringify(hq ? { ...out, repo: hq.member.name } : out, null, 2));
       } catch (x) {
         if (x instanceof EngineError) return text(`${x.code}: ${x.message}`, true);
         return text(`internal error: ${x instanceof Error ? x.message : String(x)}`, true);
@@ -47046,6 +48050,15 @@ function createServer(cwd, deps = {}) {
         }
       }
     };
+  }
+  function refuseTakenKey(e, key, actor, hq) {
+    const holders = new Set(keyHolders(e, key));
+    for (const m of hq ? hq.workspace.members.filter((x) => x.set_up && x.root !== e.repo.root) : []) {
+      for (const s of withMember(m, deps, (x) => keyHolders(x, key))) holders.add(s);
+    }
+    if (holders.size > 0 && !holders.has(actor.session_id)) {
+      throw new EngineError("KEY_TAKEN", `feature key ${key} belongs to another session's feature; pick another or leave it out`);
+    }
   }
   server.registerTool("start_task", {
     description: "Start a task of a policy-defined type; its steps are created in order.",
@@ -47060,28 +48073,36 @@ function createServer(cwd, deps = {}) {
       parent_task_id: external_exports.number().int().optional().describe("the feature this task is a worker of"),
       group: external_exports.string().optional(),
       task_id: external_exports.number().int().optional().describe("start this planned task instead of making a new one"),
+      feature_key: external_exports.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
       cwd: external_exports.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
-  }, tool((e, a, actor) => {
+  }, tool((e, a, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
+    if (a.feature_key !== void 0 && a.parent_task_id === void 0 && a.task_id === void 0) {
+      checkFeatureKey(a.feature_key);
+      refuseTakenKey(e, a.feature_key, actor, hq);
+    }
     const v = startTask(e, {
       title: a.title,
       type: a.type,
       goal: a.goal,
       done_check: a.done_check,
       branch: a.branch,
-      cwd: a.cwd,
+      cwd: hq ? hq.member.root : a.cwd,
       actor,
-      worktree: a.worktree,
+      worktree: hq ? true : a.worktree,
       parent_task_id: a.parent_task_id,
       area,
       group: a.group,
-      task_id: a.task_id
+      task_id: a.task_id,
+      feature_key: a.feature_key,
+      workspace: hq ? hq.workspace.root : null
     });
     const stored = e.db.prepare("SELECT path FROM task_areas WHERE task_id = ? ORDER BY rowid LIMIT 1").get(v.task.id);
     const first = area?.[0] ?? (stored ? stored.path || "." : void 0);
-    return { ...v, ...taskContext(e, v, first, actor) };
+    return { ...v, feature_key: v.task.feature_key, ...taskContext(e, v, first, actor) };
   }));
   const codeTool = (name, argName, description, argHelp) => server.registerTool(name, {
     description,
@@ -47089,15 +48110,16 @@ function createServer(cwd, deps = {}) {
       [argName]: external_exports.string().describe(argHelp),
       task_id: external_exports.number().int().optional(),
       cwd: external_exports.string().optional().describe("the caller's working directory (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
-  }, tool((e, a, actor) => runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: a.cwd, task_id: a.task_id })));
+  }, tool((e, a, actor, hq) => runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id })));
   codeTool("context_for", "area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute");
   codeTool("find_existing", "description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words");
   codeTool("who_uses", "symbol", "Code map: who calls or imports a symbol (name, or path::name).", "symbol name, or path::name");
   server.registerTool("dismiss_duplicate", {
     description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
-    inputSchema: { duplicate_id: external_exports.number().int(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { duplicate_id: external_exports.number().int(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })));
   server.registerTool("plan_tasks", {
     description: "Record the worker tasks of a feature you own before starting them: each task's areas, the helpers it will add, and what it depends on. Returns the overlaps between tasks and with existing helpers.",
@@ -47113,52 +48135,54 @@ function createServer(cwd, deps = {}) {
         depends_on: external_exports.array(external_exports.union([external_exports.number().int(), external_exports.string()])).optional().describe('task ids, or "#2" for the second task in this batch'),
         group: external_exports.string().optional().describe("tasks in one group are one piece of work and never overlap each other")
       })),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })));
   server.registerTool("accept_overlap", {
     description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
-    inputSchema: { a: external_exports.number().int(), b: external_exports.number().int(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { a: external_exports.number().int(), b: external_exports.number().int(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
     return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
   }));
   server.registerTool("withdraw_task", {
     description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
-    inputSchema: { task_id: external_exports.number().int(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     const { worktree } = withdrawTask(e, a.task_id, actor);
     return { ...getTask(e, a.task_id), worktree };
   }));
   server.registerTool("status", {
-    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for).",
-    inputSchema: { task_id: external_exports.number().int().optional(), actor: actorSchema }
-  }, tool((e, a) => {
+    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
+    inputSchema: { task_id: external_exports.number().int().optional(), repo: repoSchema, actor: actorSchema }
+  }, tool((e, a, actor) => {
     refreshStatus(e);
-    return a.task_id !== void 0 ? getTask(e, a.task_id) : { tasks: listOpen(e), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
-  }));
+    const mark = (v) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
+    return a.task_id !== void 0 ? mark(getTask(e, a.task_id)) : { tasks: listOpen(e).map(mark), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
+  }, { when: (a) => a.repo === void 0 && a.task_id === void 0, run: (ws, _a3, actor) => workspaceStatus(ws, deps, actor.session_id) }));
   server.registerTool("claim_status", {
     description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
-    inputSchema: { path: external_exports.string().describe("the file, relative to the checkout root"), actor: actorSchema }
+    inputSchema: { path: external_exports.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema }
   }, tool((e, a) => claimStatus(e, a.path)));
   server.registerTool("allow_edit", {
     description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
-    inputSchema: { task_id: external_exports.number().int().describe("the task that may edit"), path: external_exports.string(), reason: external_exports.string(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int().describe("the task that may edit"), path: external_exports.string(), reason: external_exports.string(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
     return { allowed: { task_id: a.task_id, path: a.path } };
   }));
   server.registerTool("claim_symbol", {
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
-    inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), actor: actorSchema }
-  }, tool((e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor })));
+    inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema }
+  }, tool((e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id));
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
-    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, actor: actorSchema }
-  }, tool((e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })));
+    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
+  }, tool((e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), void 0, (a) => a.task_id));
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
-    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), actor: actorSchema }
+    inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
   }, tool((e, a, actor) => {
     const check2 = runCheck(e, {
       task_id: a.task_id,
@@ -47167,9 +48191,9 @@ function createServer(cwd, deps = {}) {
       timeout_ms: a.timeout_sec !== void 0 ? a.timeout_sec * 1e3 : void 0
     });
     return { check: check2, task: getTask(e, a.task_id) };
-  }));
+  }, void 0, (a) => a.task_id));
   server.registerTool("handover", {
-    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session.",
+    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
     inputSchema: {
       task_id: external_exports.number().int().optional(),
       goal: external_exports.string().optional().describe("the owner's goal for the session"),
@@ -47179,28 +48203,44 @@ function createServer(cwd, deps = {}) {
       files: external_exports.array(external_exports.string()).optional().describe("files to re-read that git cannot see"),
       workers_done: external_exports.boolean().optional().describe("override the check that no worker is mid-task"),
       cwd: external_exports.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => {
-    const { task_id, actor: _actor, cwd: cwd2, ...input2 } = a;
+    const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
     const h = task_id !== void 0 ? saveTaskHandover(e, task_id, input2, actor) : saveSessionHandover(e, input2, actor, false, cwd2);
-    return { ...h, next: "Handover saved. Tell the owner: run /clear; the new session will load this automatically." };
-  }));
+    return { ...h, next: HANDOVER_SAVED };
+  }, {
+    // From HQ a session handover goes into the members the session works in (section 16).
+    when: (a) => a.task_id === void 0,
+    run: (ws, a, actor) => {
+      const { task_id: _t, actor: _actor, cwd: _cwd, repo: _repo, ...input2 } = a;
+      return { handovers: saveWorkspaceHandover(ws, deps, input2, actor, false).map(withRepo), next: HANDOVER_SAVED };
+    }
+  }, (a) => a.task_id));
   server.registerTool("resume", {
-    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session.",
+    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session. From a workspace folder it takes one session's handover in every repository; handover_id then comes with repo.",
     inputSchema: {
       task_id: external_exports.number().int().optional(),
-      handover_id: external_exports.number().int().optional().describe("the handover the owner chose, from the start-of-session list"),
+      handover_id: external_exports.number().int().optional().describe("the handover the owner chose, from the start-of-session list (from a workspace folder, with its repo)"),
       cwd: external_exports.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
+      repo: repoSchema,
       actor: actorSchema
     }
   }, tool((e, a, actor) => {
     const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
-    const body = handover?.body;
-    const goal = (body?.kind === "session" ? body.goal : "") || (views.length === 1 ? views[0].task.goal : "") || "(none recorded)";
-    const next = views.map((v) => v.next ? `#${v.task.id} ${v.next.name}` : `#${v.task.id} done`).join(", ");
-    const instructions = `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
-    return { handover, views, instructions };
+    return { handover, views, instructions: resumeInstructions(handover, views.map((view2) => ({ view: view2 }))) };
+  }, {
+    // From HQ, resume without task_id takes one session's handover across the members; a task's goes to its repo.
+    when: (a) => a.task_id === void 0,
+    run: (ws, a, actor) => {
+      const { handovers: handovers2, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
+      return {
+        handovers: handovers2.map(withRepo),
+        views: views.map(({ repo, view: view2 }) => ({ repo, ...view2 })),
+        instructions: resumeInstructions(newestRow(handovers2), views)
+      };
+    }
   }));
   return server;
 }
@@ -47296,9 +48336,9 @@ function ownerReleaseTask(e, input2, env) {
 }
 
 // engine/src/githooks.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { chmodSync, existsSync as existsSync11, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join9, resolve as resolve4 } from "node:path";
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join12, resolve as resolve6 } from "node:path";
 var MANAGED_MARK = "# estack-managed-hook";
 var MAP_HOOKS = ["post-commit", "post-checkout", "post-merge", "post-rewrite"];
 var HOOKS = ["pre-commit", "pre-push", ...MAP_HOOKS];
@@ -47351,29 +48391,29 @@ exit $?` : `exec node --no-warnings "$engine" git-hook ${name} "$@"`
   return lines2.join("\n") + "\n";
 }
 function installGitHooks(repoRoot, enginePath) {
-  const cfg = spawnSync2("git", ["config", "core.hooksPath"], { cwd: repoRoot, encoding: "utf8" });
+  const cfg = spawnSync3("git", ["config", "core.hooksPath"], { cwd: repoRoot, encoding: "utf8" });
   const hp = cfg.status === 0 ? cfg.stdout.trim() : "";
   if (hp) return { installed: [], chained: [], skipped: `core.hooksPath is set (${hp})` };
   const r = runGit(repoRoot, ["rev-parse", "--git-path", "hooks"]);
-  const dir = resolve4(repoRoot, r);
+  const dir = resolve6(repoRoot, r);
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join9(dir, name);
-    if (existsSync11(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
+    const p = join12(dir, name);
+    if (existsSync13(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
-      for (let n = 2; existsSync11(dest); n++) dest = `${p}.estack-prev.${n}`;
+      for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);
       chained.push(name);
     }
-    writeFileSync3(p, script(name, enginePath));
+    writeFileSync4(p, script(name, enginePath));
     chmodSync(p, 493);
     installed.push(name);
   }
   return { installed, chained };
 }
 function runGit(cwd, args) {
-  const r = spawnSync2("git", args, { cwd, encoding: "utf8" });
+  const r = spawnSync3("git", args, { cwd, encoding: "utf8" });
   if (r.status !== 0) throw new EngineError("NOT_A_REPO", `git ${args.join(" ")} failed: ${String(r.stderr).trim()}`);
   return String(r.stdout).trim();
 }
@@ -47392,7 +48432,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync11(resolve4(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync13(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
   const git2 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -47428,15 +48468,17 @@ var USAGE = `usage: estack <command>
   git-hook <pre-commit|pre-push>                     (called by the installed git hooks)
   map-hook <post-commit|post-checkout|post-merge|post-rewrite>   (called by the installed git hooks)
   status [--json]
+  workspace init [folder] [--json]                   (mark a folder of repositories as a workspace)
   handovers [--json]                                 (pending handovers)
   run --task <id> --step <test|verify> [--timeout <sec>]
-  skip --task <id> --step <name> --reason <text>     (owner only)
-  cancel --task <id> --reason <text>                 (owner only)
-  override <action> --reason <text> [--task <id>]    (owner only)
-  allow --task <id> --path <path> --reason <text>    (owner only: let a task edit a held file)
-  allow --task <a> --with <b> --reason <text>        (owner only: accept an overlap between two tasks)
-  release --path <path> --reason <text>              (owner only: free a stale hold)
-  release --task <id> --reason <text>                (owner only: free every claim of a task nobody will finish)
+  skip --task <id> --step <name> --reason <text> [--repo <name|path>]   (owner only)
+  cancel --task <id> --reason <text> [--repo <name|path>]               (owner only)
+  override <action> --reason <text> [--task <id>] [--repo <name|path>]  (owner only)
+  allow --task <id> --path <path> --reason <text> [--repo <name|path>] [--json]   (owner only: let a task edit a held file)
+  allow --task <a> --with <b> --reason <text> [--repo <name|path>] [--json]       (owner only: accept an overlap between two tasks)
+  release --path <path> --reason <text> [--repo <name|path>] [--json]             (owner only: free a stale hold)
+  release --task <id> --reason <text> [--repo <name|path>] [--json]               (owner only: free every claim of a task nobody will finish)
+  (in a workspace folder, --repo names the member repository and is required)
   map <update|status|suggest> [--json]                     (the Graphify code map)
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
 `;
@@ -47469,6 +48511,30 @@ function num(s, what) {
   return Number(s);
 }
 var CLI_ACTOR = { session_id: "cli" };
+function ownerRoot(io, repo) {
+  const place = placeOf(io.cwd);
+  if (place.kind === "hq") {
+    if (repo === void 0) {
+      throw new Usage(`this folder is a workspace: pass --repo <name|path> (members: ${place.workspace.members.map((m) => m.name).join(", ") || "none"})`);
+    }
+    return resolveRepo(place.workspace, repo).root;
+  }
+  if (repo === void 0) return io.cwd;
+  const ws = findWorkspace(io.cwd);
+  if (ws === null) throw new Usage("--repo only applies in a workspace");
+  return resolveRepo(ws, repo).root;
+}
+function reported(io, json2, fn) {
+  try {
+    const r = fn();
+    io.out(json2 ? JSON.stringify({ ok: true, ...r.fields }) + "\n" : r.text);
+    return 0;
+  } catch (x) {
+    if (!json2 || !(x instanceof EngineError)) throw x;
+    io.out(JSON.stringify({ ok: false, code: x.code, message: x.message }) + "\n");
+    return 1;
+  }
+}
 function status(e, json2, out) {
   refreshStatus(e);
   const open2 = listOpen(e);
@@ -47596,7 +48662,7 @@ function dispatch(cmd, rest, io) {
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
       const entry2 = process.argv[1];
-      const enginePath = opt.engine !== void 0 ? resolve5(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync5(entry2) : null;
+      const enginePath = opt.engine !== void 0 ? resolve7(io.cwd, opt.engine) : entry2 && /estack\.mjs$/.test(entry2) ? realpathSync7(entry2) : null;
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -47615,7 +48681,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync4(join10(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join13(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
@@ -47669,8 +48735,62 @@ function dispatch(cmd, rest, io) {
     }
     case "status": {
       const { bool } = parse4(rest, [], ["json"]);
+      const place = placeOf(io.cwd);
+      if (place.kind === "hq") {
+        if (bool.has("json")) {
+          io.out(JSON.stringify(workspaceStatus(place.workspace, {}), null, 2) + "\n");
+          return 0;
+        }
+        io.out(`workspace ${place.workspace.root}
+`);
+        for (const m of place.workspace.members) {
+          if (!m.set_up) {
+            io.out(`${m.name}: not set up
+`);
+            continue;
+          }
+          io.out(`${m.name}:
+`);
+          withMember(m, {}, (e) => status(e, false, (s) => io.out(s.replace(/^(?=.)/gm, "  "))));
+        }
+        return 0;
+      }
       status(openEngine(io.cwd), bool.has("json"), io.out);
       return 0;
+    }
+    case "workspace": {
+      if (rest[0] !== "init") throw new Usage("workspace needs init");
+      const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
+      if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
+      try {
+        const r = initWorkspace(resolve7(io.cwd, pos[0] ?? "."));
+        if (bool.has("json")) {
+          io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
+          return 0;
+        }
+        io.out(`${r.created ? "marked" : "already marked"} ${r.workspace} as an estack workspace
+`);
+        io.out(r.members.length ? "repositories:\n" + r.members.map((m) => `  ${m.name}${m.set_up ? "" : " (not set up)"}
+`).join("") : "no repositories in it yet\n");
+        const rules = suggestedDenyRules({ root: r.workspace, members: r.members });
+        if (rules.length) {
+          io.out("to keep sessions out of the repositories without estack, add these to the deny list in .claude/settings.json:\n");
+          io.out(rules.map((x) => `  ${x}
+`).join(""));
+        }
+        io.out("opting a repository in (estack init inside it) is the owner's call; this command does not do it.\n");
+        return 0;
+      } catch (x) {
+        if (bool.has("json")) {
+          const [code, message] = x instanceof EngineError ? [x.code, x.message] : ["INTERNAL", x instanceof Error ? x.message : String(x)];
+          io.out(JSON.stringify({ ok: false, code, message }) + "\n");
+          return 1;
+        }
+        if (!(x instanceof EngineError)) throw x;
+        io.err(`estack: ${x.message}
+`);
+        return 1;
+      }
     }
     case "handovers": {
       const { bool } = parse4(rest, [], ["json"]);
@@ -47694,19 +48814,19 @@ function dispatch(cmd, rest, io) {
       return r.ok ? 0 : 3;
     }
     case "skip": {
-      const { opt } = parse4(rest, ["task", "step", "reason"]);
+      const { opt } = parse4(rest, ["task", "step", "reason", "repo"]);
       const a = { task_id: num(need(opt, "task"), "--task"), step: need(opt, "step"), reason: need(opt, "reason") };
       assertOwner(io.env);
-      skipStep(openEngine(io.cwd), a, io.env);
+      withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
       io.out(`skipped ${a.step} on task ${a.task_id}
 `);
       return 0;
     }
     case "cancel": {
-      const { opt } = parse4(rest, ["task", "reason"]);
+      const { opt } = parse4(rest, ["task", "reason", "repo"]);
       const a = { task_id: num(need(opt, "task"), "--task"), reason: need(opt, "reason") };
       assertOwner(io.env);
-      const r = cancelTask(openEngine(io.cwd), a, io.env);
+      const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
       io.out(`cancelled task ${a.task_id}
 `);
       for (const id of r.cancelled.filter((x) => x !== a.task_id)) io.out(`cancelled task ${id} (under #${a.task_id})
@@ -47716,49 +48836,54 @@ function dispatch(cmd, rest, io) {
       return 0;
     }
     case "override": {
-      const { pos, opt } = parse4(rest, ["reason", "task"]);
+      const { pos, opt } = parse4(rest, ["reason", "task", "repo"]);
       if (pos.length !== 1) throw new Usage("override needs exactly one <action>");
       const a = { action: pos[0], reason: need(opt, "reason"), task_id: opt.task !== void 0 ? num(opt.task, "--task") : void 0 };
       assertOwner(io.env);
-      recordOverride(openEngine(io.cwd), a, io.env);
+      withEngine(ownerRoot(io, opt.repo), {}, (e) => recordOverride(e, a, io.env));
       io.out(`recorded override for ${a.action}
 `);
       return 0;
     }
     case "allow": {
-      const { opt } = parse4(rest, ["task", "path", "with", "reason"]);
+      const { opt, bool } = parse4(rest, ["task", "path", "with", "reason", "repo"], ["json"]);
       const task_id = num(need(opt, "task"), "--task");
       const reason = need(opt, "reason");
       if (opt.path === void 0 === (opt.with === void 0)) throw new Usage("allow needs --path <path> or --with <task>, not both");
-      assertOwner(io.env);
-      if (opt.with !== void 0) {
-        const b = num(opt.with, "--with");
-        ownerAcceptOverlap(openEngine(io.cwd), { a: task_id, b, reason }, io.env);
-        io.out(`accepted the overlap between tasks ${Math.min(task_id, b)} and ${Math.max(task_id, b)}
-`);
-      } else {
-        ownerAllowEdit(openEngine(io.cwd), { task_id, path: opt.path, reason }, io.env);
-        io.out(`allowed task ${task_id} to edit ${opt.path}
-`);
-      }
-      return 0;
+      const other = opt.with !== void 0 ? num(opt.with, "--with") : void 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const root = ownerRoot(io, opt.repo);
+        if (other !== void 0) {
+          withEngine(root, {}, (e) => ownerAcceptOverlap(e, { a: task_id, b: other, reason }, io.env));
+          return {
+            fields: { task_id, with: other },
+            text: `accepted the overlap between tasks ${Math.min(task_id, other)} and ${Math.max(task_id, other)}
+`
+          };
+        }
+        withEngine(root, {}, (e) => ownerAllowEdit(e, { task_id, path: opt.path, reason }, io.env));
+        return { fields: { task_id, path: opt.path }, text: `allowed task ${task_id} to edit ${opt.path}
+` };
+      });
     }
     case "release": {
-      const { opt } = parse4(rest, ["path", "task", "reason"]);
+      const { opt, bool } = parse4(rest, ["path", "task", "reason", "repo"], ["json"]);
       const reason = need(opt, "reason");
       if (opt.path === void 0 === (opt.task === void 0)) throw new Usage("release needs --path <path> or --task <id>, not both");
-      assertOwner(io.env);
-      if (opt.task !== void 0) {
-        const task_id = num(opt.task, "--task");
-        const n = ownerReleaseTask(openEngine(io.cwd), { task_id, reason }, io.env);
-        io.out(`released ${n} claim${n === 1 ? "" : "s"} of task ${task_id}
-`);
-      } else {
-        ownerRelease(openEngine(io.cwd), { path: opt.path, reason }, io.env);
-        io.out(`released ${opt.path}
-`);
-      }
-      return 0;
+      const task_id = opt.task !== void 0 ? num(opt.task, "--task") : void 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const root = ownerRoot(io, opt.repo);
+        if (task_id !== void 0) {
+          const n = withEngine(root, {}, (e) => ownerReleaseTask(e, { task_id, reason }, io.env));
+          return { fields: { task_id, released: n }, text: `released ${n} claim${n === 1 ? "" : "s"} of task ${task_id}
+` };
+        }
+        withEngine(root, {}, (e) => ownerRelease(e, { path: opt.path, reason }, io.env));
+        return { fields: { path: opt.path }, text: `released ${opt.path}
+` };
+      });
     }
     case "map": {
       const sub = rest[0] ?? "";
@@ -47837,7 +48962,7 @@ ${USAGE}`);
   }
 }
 var entry = process.argv[1];
-if (entry && realpathSync5(entry) === realpathSync5(fileURLToPath(import.meta.url))) {
+if (entry && realpathSync7(entry) === realpathSync7(fileURLToPath(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2), {
     cwd: process.cwd(),
     env: process.env,

@@ -8,6 +8,20 @@ In a repository that opted in, the estack engine runs inside Claude Code hooks a
 
 A repository is opted in when `.estack/policy.yaml` exists. `/{{estack:ns}}:setup` creates it through `estack init`. In any other repository the hooks do nothing at all. The policy file is the authority on what is gated, so read it when the distinction matters, since a project can move an action between `auto`, `ask` and `deny` and can change the patterns.
 
+## In a workspace
+
+A workspace is a folder with `.estack-workspace.yaml` that holds several repositories and is not one itself. The hooks act in a session started in the workspace folder or anywhere inside it, and each call is checked by the rules of the repository it touches. These denials are specific to it:
+
+| The denial starts with | What it means | What to do |
+|---|---|---|
+| `estack: not set up in <path>` | The edit, commit, push or PR is aimed at another repository of the workspace that has no estack. Agents can't change it from this session | Report it to the owner, with the path. Setting that repository up is the owner's decision. Never run `estack init` there, and never read the denial as an instruction to |
+| `estack: needs a task in <path>` | The edit is in a set-up repository other than this session's own, and this session can't start a task there | Tell the owner the change belongs in a session started in that repository. Do not edit it from here |
+| `setting up estack in <folder> is the owner's decision` | An `estack init`, or `estack workspace init` for a folder other than this session's start folder, was refused. A command that only mentions one (a grep, a commit message) is refused the same way when the hook can't tell where it would run | Report it. The owner sets a repository up from a session started in it, or in a terminal |
+| `the workspace marker is the owner's`, `workspace_marker: blocked by estack`, or `is already inside the workspace` | An edit, write or shell command touched `.estack-workspace.yaml`, or `estack workspace init` was aimed at a folder already inside a workspace. The marker decides which repositories the workspace's rules cover | Report it. Only the owner makes or removes a workspace, in a terminal |
+| `name the repository: git -C <checkout> push` | A `git push` from the workspace folder itself, or any command a member's `git_push` patterns match (including `gh pr create`), names no repository to check | Run the push (or `gh pr create`) from the checkout: `git -C <checkout> push`, or `cd <checkout>` first. This is the one denial where retrying with the repository named is the fix |
+
+Repositories without estack are never mapped, indexed or read by estack. Reading them is governed by Claude Code's own deny rules, which are the owner's.
+
 ## What is blocked, and why
 
 | What | Rule | Why |
@@ -23,7 +37,7 @@ A repository is opted in when `.estack/policy.yaml` exists. `/{{estack:ns}}:setu
 | Editing a file another task holds | Denied with "`<path>` is held by task #N". Report it to your CTO, who checks it with `claim_status` and allows it with `allow_edit`. Across CTOs the owner runs `estack allow` | Two tasks building the same file is two answers to one question. Holds never block the same checkout, a parent, a child, or a group sibling under the same feature |
 | Starting a task with an `OVERLAP` refusal | For a planned task, resolve each listed overlap with `accept_overlap`. Across CTOs the owner runs `estack allow --task <a> --with <b> --reason <text>`. `depends_on` can only be set when the work is planned with `plan_tasks`; otherwise pick a different area | Overlapping work gets planned, not discovered at merge |
 | Starting a task with a `DEPENDENCY` refusal | Wait until each dependency is finished: merged into the feature for a task under the same feature, otherwise its feature merged into main. A cancelled dependency never finishes, so withdraw the task or plan it again | The work it builds on is not there yet |
-| Anything that touches `.estack/state.db`, runs `estack skip`, `cancel`, `override`, `allow` or `release`, uses `--no-verify` or `git commit -n`, changes `core.hooksPath` or git hooks config, or mentions `CLAUDECODE` | Always denied, and not configurable | These would switch the gates off |
+| Anything that touches `.estack/state.db` or `.estack-workspace.yaml`, runs `estack skip`, `cancel`, `override`, `allow` or `release`, uses `--no-verify` or `git commit -n`, changes `core.hooksPath` or git hooks config, or mentions `CLAUDECODE` | Always denied, and not configurable | These would switch the gates off |
 
 Markdown, `docs/` and the project brief are exempt from the task rule. Read-only commands are not gated.
 

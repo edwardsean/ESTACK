@@ -1,19 +1,23 @@
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkEdit, heldMessage } from "./claims";
 import { contextRatio } from "./context";
 import { checkoutOf } from "./graph";
-import type { Engine } from "./engine";
 import {
-  activityAfter, buildTaskBody, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
+  activityAfter, buildTaskBody, handoverGoal, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
   type Handover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
-import { openEngine } from "./engine";
-import type { Exec } from "./exec";
-import { READ_TOOLS, preRead } from "./mapfirst";
-import { classifyCommand, isExempt, isProtected } from "./match";
+import { openEngine, ownerCommand, type Engine } from "./engine";
+import { hqHook } from "./hqhooks";
+import { READ_TOOLS, preRead, readPath } from "./mapfirst";
+import {
+  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
+  segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
+} from "./match";
+import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
+import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
 
 export interface HookEvent {
   hook_event_name: string; session_id: string; cwd: string; agent_id?: string; agent_type?: string;
@@ -87,29 +91,38 @@ export function nearestDir(p: string): string {
   return d;
 }
 
-function preEdit(e: Engine, ev: HookEvent): HookOutput {
+/** The file a file tool writes, as the call gives it. */
+function editedFile(ev: HookEvent): string | null {
   const input = ev.tool_input ?? {};
   const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : null;
+  return raw || null;
+}
+
+/** The denial for an edit that needs a task the session doesn't hold in that worktree. */
+type NoTask = (worktree: string, rel: string) => string;
+const startTaskHint: NoTask = (worktree, rel) =>
+  `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
+
+/**
+ * The edit rules of `e`'s repository for the file the call writes. routeEdit has already placed the file in that
+ * repository (targetOf), so only its worktree is looked up here.
+ */
+function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
+  const raw = editedFile(ev);
   if (!raw) return null;
   const abs = resolveReal(ev.cwd, raw);
   const dir = nearestDir(abs);
-  const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
-  if (common.code !== 0) {
-    if (common.code === 128 && /not a git repository/i.test(common.stderr)) return null;
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${common.stderr.trim() || `exit ${common.code}`}`);
-  }
-  const commonDir = common.stdout.trim();
-  let commonReal: string;
-  try { commonReal = realpathSync(commonDir); } catch { return null; }
-  if (realpathSync(dirname(commonReal)) !== e.repo.root) return null;
+  const failed = (r: { code: number | null; stderr: string }) =>
+    new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${r.stderr.trim() || `exit ${r.code}`}`);
   const top = runBounded(e, dir, "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
   if (top.code !== 0) {
+    if (top.code !== 128 || !/work ?tree/i.test(top.stderr)) throw failed(top);
     // Inside a git directory (.git, .git/hooks, .git/worktrees/<n>/...): hooks and config live here.
-    if (top.code === 128 && /work ?tree/i.test(top.stderr)) {
-      const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
-      return inGit ? deny(`${relative(e.repo.root, abs).split(sep).join("/")} is protected (git directory)`) : null;
-    }
-    throw new EngineError("NOT_A_REPO", `git failed while checking ${raw}: ${top.stderr.trim() || `exit ${top.code}`}`);
+    const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
+    if (common.code !== 0) throw failed(common);
+    const commonReal = realpathSync(common.stdout.trim());
+    const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
+    return inGit ? deny(`${relative(e.repo.root, abs).split(sep).join("/")} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative(worktree, abs).split(sep).join("/");
@@ -124,10 +137,10 @@ function preEdit(e: Engine, ev: HookEvent): HookOutput {
   if (bound) {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id)) as unknown as Task;
-    const verdict = checkEdit(e, task, rel, actorOf(ev));
+    const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
     return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
   }
-  return deny(`No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`);
+  return deny(noTask(worktree, rel));
 }
 
 function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string): void {
@@ -142,16 +155,9 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
 function pushedBranch(e: Engine, cwd: string, command: string): { branch: string; pr: boolean; dest?: string } {
   const current = (dir: string) =>
     runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  let here = cwd;
-  let previous = cwd;   // what `cd -` returns to: the directory before the last cd, the event's cwd when there was none
-  for (const segment of command.split(/[;&|\n]+/)) {
-    const words = (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
-    if (words[0] === "cd" && words[1] !== undefined) {
-      const next = words[1] === "-" ? previous : resolve(here, words[1]);
-      previous = here;
-      here = next;
-      continue;
-    }
+  const parts = shellSegments(cwd, command);
+  for (const { words, dir: here, git: gitDir, cd } of parts) {
+    if (cd) continue;
     const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
     const pr = words.indexOf("pr", gh);
     if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
@@ -166,34 +172,28 @@ function pushedBranch(e: Engine, cwd: string, command: string): { branch: string
     const git = words.findIndex((w) => /(^|\/)git$/.test(w));
     const at = words.indexOf("push");
     if (git < 0 || at < git) continue;
-    const c = words.indexOf("-C");
-    const dir = c >= 0 && c < at && words[c + 1] ? resolve(here, words[c + 1]) : here;
-    const args: string[] = [];
-    let skip = false;
-    for (const w of words.slice(at + 1)) {
-      if (skip) { skip = false; continue; }
-      if (/^\d*[<>]+$/.test(w)) { skip = true; continue; }   // a bare redirection operator takes the next word
-      if (/^\d*[<>]/.test(w) || w.startsWith("-")) continue;
-      args.push(w);
-    }
-    const ref = args[1];
+    const ref = positionals(words.slice(at + 1))[1];
     // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
     const [from, to] = ref === undefined ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
     const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
     if (from !== undefined && from !== "" && from !== "HEAD") return { branch: from, pr: false, dest };
-    return { branch: current(dir), pr: false, dest };
+    return { branch: current(gitDir), pr: false, dest };
   }
-  return { branch: current(here), pr: false };
+  return { branch: current(parts.at(-1)?.dir ?? cwd), pr: false };
 }
 
+const bashCommand = (ev: HookEvent): string => (typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "");
+const blocked = (v: Extract<CommandVerdict, { kind: "deny" }>) =>
+  `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
+const mainSessionOnly = (action: string) =>
+  `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
+
 function preBash(e: Engine, ev: HookEvent): HookOutput {
-  const command = typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
+  const command = bashCommand(ev);
   const v = classifyCommand(command, e.policy);
   if (v.kind === "none") return null;
-  if (v.kind === "deny") {
-    return deny(`${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`);
-  }
-  if (ev.agent_id) return deny(`${v.action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`);
+  if (v.kind === "deny") return deny(blocked(v));
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
   if (v.action !== "git_push") {
     recordAsk(e, ev, null, v.action, command);
     return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
@@ -210,7 +210,7 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
     ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>"
     : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
   const refusal = !t
-    ? `no estack task for branch ${branch}; ${where}; or the owner can run \`estack override git_push --reason …\` in a terminal`
+    ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason …")}\` in a terminal`
     : !verifySettled
       ? `task #${t.id} has no verify evidence; run run_check with step verify first`
       : null;
@@ -227,11 +227,221 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
 
 const STAMP_CWD = new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
 
-export function preToolUse(e: Engine, ev: HookEvent): HookOutput {
+/** A session estack acts in: one started in a repository, an HQ session, or one started in another folder of a workspace. */
+type ActivePlace = Exclude<Place, { kind: "dormant" }>;
+
+/** Run `fn` on the engine of the event cwd's repository, as every hook did before workspaces; nothing when it has no estack. */
+function inCwdRepo(ev: HookEvent, deps: EngineDeps, fn: (e: Engine) => HookOutput): HookOutput {
+  let e: Engine;
+  try {
+    e = openEngine(ev.cwd, deps);
+  } catch (x) {
+    if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
+    throw x;
+  }
+  try {
+    return fn(e);
+  } finally {
+    try { e.db.close(); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * A file tool follows the file's repository (section 16): that repository's rules when it is set up, a denial when it is
+ * another member of the session's workspace without estack, nothing otherwise. The no-task denial says how this session
+ * can get a task there: in its own repository as before, from HQ with `repo`, from any other session (one started inside
+ * the workspace but in no repository among them) not at all.
+ */
+function routeEdit(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  const raw = editedFile(ev);
+  if (!raw) return null;
+  const t = targetOf(resolveReal(ev.cwd, raw));
+  if (t.kind === "outside") return null;
+  const own = place.kind === "repo" && place.root === t.root;
+  const member = place.workspace ? memberOf(place.workspace, t.root) : null;
+  if (!t.set_up) return !own && member ? deny(notSetUpReason(t.root)) : null;
+  const noTask: NoTask = own ? startTaskHint
+    : place.kind === "hq" && member ? (worktree, rel) => `${startTaskHint(worktree, rel)} Pass repo "${member.name}" to start_task.`
+    : () => needsTaskReason(t.root);
+  return withRoot(t.root, deps, (e) => preEdit(e, ev, noTask));
+}
+
+/** Read and Grep: the map-first rule of the path's repository when it is set up; nothing otherwise. */
+function routeRead(ev: HookEvent, deps: EngineDeps): HookOutput {
+  const path = readPath(ev);
+  const t = path === null ? null : targetOf(path);
+  return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
+}
+
+/** Whether a command, as given or normalised, matches one of the patterns, as classifyCommand matches a policy's. */
+const matchesAny = (command: string, patterns: readonly string[]): boolean =>
+  [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
+
+/** What agents can't do in another member of the workspace that has no estack. */
+const REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
+const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
+const ownersCall = (folder: string) =>
+  `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
+const nestedMarker = (folder: string, root: string) =>
+  `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
+const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+
+/** Whether a file tool's path is a workspace marker, by its name or (through a symlink) the file it reaches. */
+function isMarker(ev: HookEvent): boolean {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename(p).toLowerCase() === WORKSPACE_MARKER);
+}
+
+type HookDeps = EngineDeps & { projectDir?: string };
+
+/**
+ * Setting a repository up is the owner's call (section 16): an agent may run `estack init` only in the session's own
+ * repository (so never from HQ), and `estack workspace init` only for the session's start folder.
+ */
+function setupAllowed(place: ActivePlace, s: SetupTarget, ev: HookEvent, deps: HookDeps): boolean {
+  if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
+  if (place.kind !== "repo") return false;
+  const t = targetOf(s.folder);
+  return t.kind === "repo" && t.root === place.root;
+}
+
+/** Whether a folder is in the session's own repository. */
+function inOwnRepo(place: ActivePlace, dir: string): boolean {
+  if (place.kind !== "repo") return false;
+  const t = targetOf(dir);
+  return t.kind === "repo" && t.root === place.root;
+}
+
+/**
+ * The reason a Bash command's setup is the owner's call, or null when it may run (section 16). Each
+ * `estack init` and `estack workspace init` the parser finds must be one the session may run (setupAllowed). A command
+ * whose text mentions either anywhere, even in quotes or in a string a shell runs, is scanned too, failing closed: the
+ * parser must have met nothing it can't follow (else the named folder, or the command's), and a mention it didn't find
+ * as a setup command of its own is allowed only when every part of the command runs, git included, in the session's
+ * own repository (init) or its start folder (workspace init).
+ */
+function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segments, opaque, text }: ParsedCommand): string | null {
+  // The text the parser read: here-document bodies are data unless a shell in the command may run them (R29).
+  const command = text;
+  const targets = setupTargets(segments);
+  const refused = targets.find((s) => !setupAllowed(place, s, ev, deps));
+  if (refused) return ownersCall(refused.folder);
+  // A folder already inside a workspace is never marked: its marker would re-home the sessions below it (R28).
+  for (const s of targets.filter((t) => t.kind === "workspace_init")) {
+    const folder = resolveReal(ev.cwd, s.folder);
+    const outer = enclosingWorkspace(folder);
+    if (outer !== null) return nestedMarker(folder, outer);
+  }
+  const mentions = [...command.matchAll(SETUP_MENTION)];
+  if (mentions.length === 0) return null;
+  const folder = segmentsFolder(segments, ev.cwd);
+  if (opaque !== null) return ownersCall(targets[0]?.folder ?? folder);
+  const unplaced = (ws: boolean) =>
+    mentions.filter((m) => (m[2] !== undefined) === ws).length > targets.filter((t) => (t.kind === "workspace_init") === ws).length;
+  const dirs = [...new Set(segments.flatMap((s) => [s.dir, s.git]))];
+  if (unplaced(false) && !dirs.every((d) => inOwnRepo(place, d))) return ownersCall(folder);
+  const start = resolveReal(ev.cwd, startFolder(ev, deps));
+  if (unplaced(true) && !dirs.every((d) => resolveReal(ev.cwd, d) === start)) return ownersCall(folder);
+  return null;
+}
+
+/**
+ * The first member of the session's workspace without estack, other than the session's own repository, that a part of
+ * the command commits, pushes or opens a PR in, wherever that part sits in the command; null when there is none.
+ */
+function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | null {
+  if (!place.workspace) return null;
+  for (const s of segments) {
+    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    const t = targetOf(s.git);
+    if (t.kind !== "repo" || t.set_up || (place.kind === "repo" && place.root === t.root)) continue;
+    if (memberOf(place.workspace, t.root)) return t.root;
+  }
+  return null;
+}
+
+/** Where a Bash command is checked: a set-up repository, another member without estack, or every set-up member. */
+type BashTarget = { kind: "repo"; root: string } | { kind: "no_estack"; root: string } | { kind: "members"; workspace: Workspace } | null;
+
+/**
+ * The repository of the folder the command names (section 16). A repository without estack counts only when it is another
+ * member of the session's workspace. Outside every repository, an HQ command meets every set-up member's rules, a
+ * repository session's command its own repository's (ruling R10), and a command of a session with no repository of its
+ * own (`inside`) nothing but the built-in denies.
+ */
+function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
+  const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
+  if (t.kind === "repo") {
+    if (t.set_up) return { kind: "repo", root: t.root };
+    const own = place.kind === "repo" && place.root === t.root;
+    return !own && place.workspace && memberOf(place.workspace, t.root) ? { kind: "no_estack", root: t.root } : null;
+  }
+  if (place.kind === "hq") return { kind: "members", workspace: place.workspace };
+  return place.kind === "repo" && place.set_up ? { kind: "repo", root: place.root } : null;
+}
+
+/**
+ * An HQ command outside every repository: the strictest verdict of the set-up members' policies. Its ask is recorded, under
+ * the call's tool_use_id, in each member whose own verdict was that ask. A push there names no repository to check: any
+ * `git push`, and any command a member's git_push patterns match, whatever that policy asks first.
+ */
+function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  const command = bashCommand(ev);
+  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
+    member: m, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
+  })));
+  const v = strictest(verdicts.map((x) => x.v));
+  if (v.kind === "deny") return deny(blocked(v));
+  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
+  if (v.kind === "none") return null;
+  if (ev.agent_id) return deny(mainSessionOnly(v.action));
+  for (const { member, v: own } of verdicts) {
+    if (own.kind === "ask" && own.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
+  }
+  return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
+}
+
+/** Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). */
+function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
+  const command = bashCommand(ev);
+  const parsed = parseCommand(ev.cwd, command);
+  const owners = setupDenial(place, ev, deps, parsed);
+  if (owners !== null) return deny(owners);
+  const builtin = builtinDeny(command);
+  if (builtin) return deny(blocked(builtin));
+  const bare = bareMemberChanged(place, parsed.segments);
+  if (bare !== null) return deny(notSetUpReason(bare));
+  const to = bashTarget(place, ev);
+  if (to === null) return null;
+  if (to.kind === "repo") {
+    // From a session with no repository of its own, the owner's command names the member.
+    const member = place.kind === "repo" ? undefined : memberOf(place.workspace, to.root)?.name;
+    return withRoot(to.root, deps, (e) => {
+      e.member = member;
+      return preBash(e, ev);
+    });
+  }
+  if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
+  return preBashMembers(to.workspace, ev, deps);
+}
+
+/** PostToolUse records the owner's approval where PreToolUse recorded the call's ask. */
+function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  if (ev.tool_name !== "Bash" || !ev.tool_use_id) return null;
+  const to = bashTarget(place, ev);
+  const roots = to?.kind === "repo" ? [to.root] : to?.kind === "members" ? to.workspace.members.filter((m) => m.set_up).map((m) => m.root) : [];
+  for (const root of roots) withRoot(root, deps, (e) => postToolUse(e, ev));
+  return null;
+}
+
+/** File tools, reads and Bash go to the repository they touch. */
+export function preToolUse(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return preEdit(e, ev);
-  if (tool === "Bash") return preBash(e, ev);
-  if (READ_TOOLS.has(tool)) return preRead(e, ev);
+  // The marker decides which sessions a workspace covers, so only the owner makes or changes it (R28).
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (tool === "Bash") return routeBash(place, ev, deps);
+  if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
     // start_task records the caller's worktree, so stamp the real cwd too (the MCP server's own cwd may differ).
     const cwd = STAMP_CWD.has(tool.slice(MCP_PREFIX.length)) ? { cwd: ev.cwd } : {};
@@ -257,24 +467,25 @@ export function postToolUse(e: Engine, ev: HookEvent): HookOutput {
   return null;
 }
 
-const MAX_CONTEXT_TASKS = 20;
+export const MAX_CONTEXT_TASKS = 20;
 
-function ctxOut(eventName: string, additionalContext: string): HookOutput {
+export function ctxOut(eventName: string, additionalContext: string): HookOutput {
   return { hookSpecificOutput: { hookEventName: eventName, additionalContext } };
 }
 
-const MAX_LISTED_HANDOVERS = 10;
+export const MAX_LISTED_HANDOVERS = 10;
 /** A handover's session that logged anything within this long may still be running. */
 const LIVE_SESSION_MS = 10 * 60 * 1000;
 /** A PreCompact handover younger than this was written for the compaction now being restored. */
-const FRESH_COMPACT_MS = 10 * 60 * 1000;
+export const FRESH_COMPACT_MS = 10 * 60 * 1000;
 
-function compactState(b: { goal?: string; plan?: string[]; decisions: { what: string; why: string }[]; open_questions: string[]; files?: string[] },
-  tasks: TaskHandoverBody[]): string[] {
+/** The recorded state after a compaction. `ref` names a task (from HQ, with its repository). */
+export function compactState(b: { goal?: string; plan?: string[]; decisions: { what: string; why: string }[]; open_questions: string[]; files?: string[] },
+  tasks: TaskHandoverBody[], ref: (t: TaskHandoverBody) => string = (t) => `#${t.task.id}`): string[] {
   const out: string[] = [];
   if (b.goal) out.push(`goal: ${b.goal}`);
   if (b.plan?.length) out.push(`plan: ${b.plan.join("; ")}`);
-  for (const t of tasks) out.push(`#${t.task.id} next: ${t.next_step ?? "none"}`);
+  for (const t of tasks) out.push(`${ref(t)} next: ${t.next_step ?? "none"}`);
   if (b.decisions.length) out.push(`decisions: ${b.decisions.map((d) => `${d.what} (${d.why})`).join("; ")}`);
   if (b.open_questions.length) out.push(`open questions: ${b.open_questions.join("; ")}`);
   const files = [...new Set([...(b.files ?? []), ...tasks.flatMap((t) => t.files)])];
@@ -283,7 +494,7 @@ function compactState(b: { goal?: string; plan?: string[]; decisions: { what: st
 }
 
 /** Elapsed time as "45s", "12m", "3h" or "2d". */
-function dur(ms: number): string {
+export function dur(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
@@ -293,11 +504,9 @@ function dur(ms: number): string {
 const since = (e: Engine, at: string) => dur(e.now().getTime() - Date.parse(at));
 
 const handoverKind = (h: Handover) => h.kind === "session" ? "session" : `task #${h.task_id}`;
-const handoverGoal = (h: Handover) =>
-  (h.body.kind === "session" ? (h.body as SessionHandoverBody).goal : (h.body as TaskHandoverBody).task.title).slice(0, 60) || "(none)";
 
 /** When the handover's session was active after saving it, and recently enough that it may still be running. */
-function stillRunning(e: Engine, h: Handover): string | null {
+export function stillRunning(e: Engine, h: Handover): string | null {
   const at = activityAfter(e, h);
   return at !== null && e.now().getTime() - Date.parse(at) < LIVE_SESSION_MS ? at : null;
 }
@@ -325,7 +534,8 @@ function handoverLines(e: Engine, ev: HookEvent): string[] {
         `estack: context was compacted; these are your open tasks as they are now. ${reread}`];
     }
     const pending = pendingHandovers(e, checkoutOf(e, ev.cwd));
-    const n = pendingHandovers(e).length - pending.length;
+    // An HQ session's rows, saved from its workspace folder, are for a session started there, not for another worktree.
+    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync(join(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
     const elsewhere = n > 0
       ? [`estack: ${n} handover${n === 1 ? " is" : "s are"} waiting in ${n === 1 ? "another worktree" : "other worktrees"} of this repository; this session is not told to take ${
         n === 1 ? "it" : "them"}. "estack handovers" lists them; resume one by handover_id only if the owner asks.`]
@@ -373,10 +583,19 @@ function boundTasks(e: Engine, ev: HookEvent, agentOnly: boolean): TaskView[] {
   return listOpen(e).filter((v) => ids.has(v.task.id));
 }
 
+/** A task as the hooks name it: from HQ, with its repository, since task ids repeat across members. */
+const taskRef = (id: number, repo?: string) => `task ${repo ? `${repo} ` : ""}#${id}`;
+
 export function userPromptSubmit(e: Engine, ev: HookEvent): HookOutput {
+  const lines = promptLines(e, ev);
+  return lines.length ? ctxOut("UserPromptSubmit", lines.join("\n")) : null;
+}
+
+/** The bound task's next step, and the handover nudge once the context is full enough. `repo` names the repository from HQ. */
+export function promptLines(e: Engine, ev: HookEvent, repo?: string): string[] {
   const v = boundTasks(e, ev, false).find((t) => t.next);
-  if (!v) return null;
-  const lines = [`estack: task #${v.task.id} next step: ${v.next!.name}`];
+  if (!v) return [];
+  const lines = [`estack: ${taskRef(v.task.id, repo)} next step: ${v.next!.name}`];
   try {
     const { threshold, window_tokens } = e.policy.handover;
     // Cheap check first: once this session was nudged on this step, the transcript need not be read.
@@ -390,11 +609,17 @@ export function userPromptSubmit(e: Engine, ev: HookEvent): HookOutput {
       lines.push(`estack: context is ${Math.round(ratio * 100)}% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.`);
     }
   } catch { /* fail open */ }
-  return ctxOut("UserPromptSubmit", lines.join("\n"));
+  return lines;
 }
 
 export function stop(e: Engine, ev: HookEvent): HookOutput {
-  if (ev.stop_hook_active) return null;
+  const reasons = stopReasons(e, ev);
+  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+}
+
+/** Why the session (SubagentStop: the agent) may not stop yet. `repo` names the repository from HQ. */
+export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
+  if (ev.stop_hook_active) return [];
   const sub = ev.hook_event_name === "SubagentStop";
   const reasons: string[] = [];
   // The main session's stop skips tasks a worker agent is bound to: they run in the background and SubagentStop checks them.
@@ -412,41 +637,52 @@ export function stop(e: Engine, ev: HookEvent): HookOutput {
         if (r.code === 0) n = Number(r.stdout.trim()) || 0;
       } catch { continue; } // timeout: fail open for this task
       if (n > 0) {
-        reasons.push(`task #${t.id} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
       }
     } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
-      reasons.push(`task #${t.id}: run run_check with step test before finishing.`);
+      reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
     }
   }
-  return reasons.length ? { decision: "block", reason: reasons.join("\n") } : null;
+  return reasons;
 }
 
-export function runHook(name: string, ev: HookEvent, deps: { exec?: Exec; now?: () => Date } = {}): HookOutput {
+/**
+ * Where the session sits. One started where estack doesn't act (an unmarked folder that isn't a repository) still gets
+ * the rules of a repository its cwd is in, as it did before workspaces.
+ */
+function sessionPlace(ev: HookEvent, deps: { projectDir?: string }): Place {
+  const start = startFolder(ev, deps);
+  const place = placeOf(start);
+  if (place.kind !== "dormant" || start === ev.cwd) return place;
+  const here = placeOf(ev.cwd);
+  return here.kind === "repo" ? here : place;
+}
+
+export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookOutput {
   // Read and Grep fail open; every other PreToolUse path fails closed.
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
-  let e: Engine | undefined;
   try {
-    try {
-      e = openEngine(ev.cwd, deps);
-    } catch (x) {
-      if (x instanceof EngineError && (x.code === "NOT_OPTED_IN" || x.code === "NOT_A_REPO")) return null;
-      throw x;
-    }
-    switch (name) {
-      case "pre-tool-use": return preToolUse(e, ev);
-      case "post-tool-use": return postToolUse(e, ev);
-      case "session-start": return sessionStart(e, ev);
-      case "pre-compact": return preCompact(e, ev);
-      case "user-prompt-submit": return userPromptSubmit(e, ev);
-      case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
-      case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
-      default: return null;
-    }
+    const place = sessionPlace(ev, deps);
+    if (place.kind === "dormant") return null;
+    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+    if (name === "post-tool-use") return routeApproval(place, ev, deps);
+    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
+    // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
+    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+    if (place.kind === "inside") return null;
+    return inCwdRepo(ev, deps, (e) => {
+      switch (name) {
+        case "session-start": return sessionStart(e, ev);
+        case "pre-compact": return preCompact(e, ev);
+        case "user-prompt-submit": return userPromptSubmit(e, ev);
+        case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
+        case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
+        default: return null;
+      }
+    });
   } catch (x) {
     if (!gate) return null;
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
-  } finally {
-    try { e?.db.close(); } catch { /* ignore */ }
   }
 }

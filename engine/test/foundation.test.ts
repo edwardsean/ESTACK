@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, test } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, openDb } from "../src/db";
+import { MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, openDb } from "../src/db";
 import { realExec } from "../src/exec";
 import { DEFAULT_POLICY_YAML, initRepo, loadPolicy, parsePolicy } from "../src/policy";
 import { findRepo } from "../src/repo";
@@ -72,7 +72,7 @@ test("openDb twice is idempotent and sets WAL", () => {
   openDb(path).close();
   const db = openDb(path);
   expect((db.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("wal");
-  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "5" });
+  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "6" });
   db.close();
 });
 
@@ -111,7 +111,7 @@ test("a version-2 database upgrades to 3 and keeps its rows", () => {
   old.prepare("INSERT INTO handovers (kind, task_id, from_session, created_at, auto, body_json) VALUES ('k', 1, 's1', 't', 0, '{}')").run();
   old.close();
   const db = openDb(path);
-  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "5" });
+  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "6" });
   for (const t of ["code_queries", "duplicates"]) {
     expect(db.prepare("SELECT COUNT(*) c FROM " + t).get()).toMatchObject({ c: 0 });
   }
@@ -131,7 +131,7 @@ test("a version-3 database upgrades to 4: handovers gain a checkout, old rows ke
   old.prepare("INSERT INTO handovers (kind, task_id, from_session, created_at, auto, body_json) VALUES ('session', NULL, 's1', 't', 0, '{}')").run();
   old.close();
   const db = openDb(path);
-  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "5" });
+  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "6" });
   expect(db.prepare("SELECT checkout FROM handovers").get()).toMatchObject({ checkout: null });
   db.close();
 });
@@ -183,7 +183,7 @@ test("a version-4 database upgrades to 5 and keeps its rows", () => {
   old.prepare("INSERT INTO handovers (kind, task_id, from_session, created_at, auto, body_json) VALUES ('k', 1, 's1', 't', 0, '{}')").run();
   old.close();
   const db = openDb(path);
-  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "5" });
+  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "6" });
   expect(db.prepare("SELECT parent_id, task_group FROM tasks").get()).toMatchObject({ parent_id: null, task_group: null });
   expect(db.prepare("SELECT COUNT(*) c FROM handovers").get()).toMatchObject({ c: 1 });
   for (const t of ["task_areas", "task_deps", "plan_items", "overlap_accepts", "claims", "claim_grants"]) {
@@ -221,4 +221,18 @@ test("policy has claims.exempt and worktree_setup defaults", () => {
 test("merge is a known step", () => {
   const yaml = DEFAULT_POLICY_YAML.replace(/^task_types:\n(?:  .*\n)+/m, "task_types:\n  worker: [implement, merge]\n");
   expect(parsePolicy(yaml).task_types.worker).toEqual(["implement", "merge"]);
+});
+
+test("a version-5 database upgrades to 6 with feature_key null and reader_version 1", () => {
+  const path = join(tempDir("estack-mig6-"), "state.db");
+  const old = new DatabaseSync(path);
+  for (const m of [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5]) old.exec(m);
+  old.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '5')").run();
+  old.prepare(NEW_TASK).run(1);
+  old.close();
+  const db = openDb(path);
+  expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({ value: "6" });
+  expect(db.prepare("SELECT value FROM meta WHERE key='reader_version'").get()).toMatchObject({ value: "1" });
+  expect(db.prepare("SELECT feature_key FROM tasks").get()).toMatchObject({ feature_key: null });
+  db.close();
 });

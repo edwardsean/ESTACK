@@ -210,6 +210,18 @@ In a repository that opted in, the engine makes the worktrees and holds the file
 
 Outside an estack repository there is no engine to make worktrees, so pass `isolation: "worktree"` on the `Agent` call yourself.
 
+### Work across repositories (HQ)
+
+In a session started in a workspace folder (it holds `.estack-workspace.yaml` and several repositories), you are HQ. You run a feature across repositories.
+
+1. **Pass `repo` on every engine tool.** Use the member's folder name. Only `status`, `resume` and a session `handover` go without it. Every result names its `repo`, because task ids repeat across repositories.
+2. **One feature task per repository.** Call `start_task` in each repository the feature touches. Take the `feature_key` from the first `start_task` result and pass it to the others, so the studio and `status` show them as one feature. Do not make up a key.
+3. **Plan and start the workers per repository.** Call `plan_tasks` and `start_task` with that repository's `repo`, under that repository's feature task. Workers inherit the key.
+4. **Give each worker its absolute worktree path.** The worktrees are under `<repository>/.estack/worktrees/`, and a worker does not change directory. Use `git -C <worktree>` for git.
+5. **A repository without estack is read-only.** An edit, commit or push there is denied. If a denial says `not set up in`, report it to the owner. Never set the repository up.
+6. **A change that belongs in another repository.** From a session started in a repository, that change goes to a session started in the other repository. An edit there is denied with `needs a task in`. Tell the owner, and do not work around it.
+7. **Another HQ's features.** `status` marks each task `mine`. Do not start work under a feature that is not yours.
+
 ## Delivery pipeline
 
 Work is not done when the code is written. These fourteen steps are the path from an implementation to a change running in production, and the chain playbooks hand off here rather than ending at a green test run.

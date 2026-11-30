@@ -15,7 +15,11 @@ export function findRepo(cwd: string): Repo {
   } catch {
     throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
   }
-  const root = realpathSync(dirname(common));
+  return repoAt(realpathSync(dirname(common)));
+}
+
+/** The Repo of a main checkout already known by its realpath (targetOf gives it, and a workspace member's root): no git runs. */
+export function repoAt(root: string): Repo {
   const estackDir = join(root, ".estack");
   return { root, estackDir, optedIn: existsSync(join(estackDir, "policy.yaml")) };
 }

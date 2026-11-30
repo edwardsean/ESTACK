@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
+/** The reader version this engine writes to meta; a later engine may refuse databases newer than it can read. */
+export const READER_VERSION = 1;
 
 export const MIGRATION_1 = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -76,7 +78,13 @@ CREATE TABLE claim_grants (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL REF
 CREATE INDEX claim_grants_task_path ON claim_grants(task_id, path);
 `;
 
-const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5];
+/** Phase 7: the feature a task belongs to (workspace mode), and the reader version. */
+export const MIGRATION_6 = `
+ALTER TABLE tasks ADD COLUMN feature_key TEXT;
+INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
+`;
+
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
 
 /** Open (creating if needed) the state database, apply pragmas and pending migrations. */
 export function openDb(path: string): DatabaseSync {
