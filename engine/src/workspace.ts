@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { HOOK_GIT_TIMEOUT_MS } from "./tasks";
 import { EngineError } from "./types";
@@ -138,7 +138,36 @@ export function enclosingWorkspace(folder: string): string | null {
   return ws === null || ws.root === realpathSync(folder) ? null : ws.root;
 }
 
-/** Mark a folder as a workspace. An existing marker is left as it is. A folder inside another workspace is refused (R28). */
+/**
+ * A folder up to three levels below `root` that holds a workspace marker, nearest first, or null. A marker that far down
+ * is in reach of one in `root`, which as the outermost would take its workspace over. To stay cheap the scan doesn't
+ * look inside git repositories, dot-folders or node_modules, and follows no symlink (a session reaching a workspace
+ * through one starts from its real path).
+ */
+function workspaceBelow(root: string): string | null {
+  let level = [root];
+  for (let depth = 1; depth <= MARKER_LEVELS; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      let entries: Dirent[];
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const d of entries) {
+        if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
+        const sub = join(dir, d.name);
+        if (existsSync(join(sub, ".git"))) continue;
+        if (existsSync(join(sub, WORKSPACE_MARKER))) return sub;
+        next.push(sub);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+
+/**
+ * Mark a folder as a workspace. An existing marker is left as it is. A folder inside another workspace is refused (R28),
+ * and so is a new marker that would take over a workspace below it.
+ */
 export function initWorkspace(folder: string): { workspace: string; created: boolean; members: Member[] } {
   if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
   const root = realpathSync(folder);
@@ -149,7 +178,13 @@ export function initWorkspace(folder: string): { workspace: string; created: boo
   if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
   const marker = join(root, WORKSPACE_MARKER);
   const created = !existsSync(marker);
-  if (created) writeFileSync(marker, MARKER_CONTENT);
+  if (created) {
+    const inner = workspaceBelow(root);
+    if (inner !== null) {
+      throw new EngineError("BAD_INPUT", `${root} contains the workspace ${inner}; a marker here would take it over. Remove ${inner}'s marker first, or choose another folder`);
+    }
+    writeFileSync(marker, MARKER_CONTENT);
+  }
   return { workspace: root, created, members: listMembers(root) };
 }
 

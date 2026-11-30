@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { describe, expect, test } from "vitest";
 import {
-  classifyCommand, commandFolder, isExempt, isProtected, parseCommand, pathMatches, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
+  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, parseCommand, pathMatches, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
 } from "../src/match";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy";
 
@@ -110,6 +110,31 @@ describe("phase 3 review fixes", () => {
 
   test("C2 sqlite3 on state.db from inside .estack is denied", () => {
     expect(v("cd .estack && sqlite3 state.db 'select 1'")).toMatchObject({ kind: "deny", action: "engine_state", hardcoded: true });
+  });
+});
+
+describe("matching a long command", () => {
+  test("a 300 KB here-document is checked in well under the hook's time: a run of * is one", () => {
+    const kb = 300;
+    const command = `cat > notes.md <<'EOF'\n${"some text line with words\n".repeat(Math.ceil((kb * 1024) / 26))}EOF`;
+    expect(builtinDeny(command)).toBeNull();
+    expect(classifyCommand(command, policy)).toEqual({ kind: "none" });
+    // The best of three, so a busy machine doesn't fail it: the quadratic form took seconds at 20 KB.
+    const time = () => {
+      const t0 = performance.now();
+      builtinDeny(command);
+      classifyCommand(command, policy);
+      return performance.now() - t0;
+    };
+    expect(Math.min(time(), time(), time())).toBeLessThan(200);
+    // The same patterns still match at the far end.
+    expect(builtinDeny(`${command}\nsqlite3 .estack/state.db`)).toMatchObject({ action: "engine_state" });
+    expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    // Runs of stars: one in command mode, and `**` in path mode.
+    expect(commandMatches("a b c", "a**c")).toBe(true);
+    expect(pathMatches("src/x/y.ts", "src/***/*.ts")).toBe(true);
+    expect(pathMatches("src/y.ts", "src/***/*.ts")).toBe(true);
+    expect(pathMatches("src/x/y.ts", "src/**")).toBe(true);
   });
 });
 
@@ -265,6 +290,51 @@ describe("a command's folder", () => {
     expect(parseCommand("/w", "git commit -m \"$(cat <<'EOF'\nmsg with estack init\nEOF\n)\"").text).toBe("git commit -m \"$(cat <<'EOF'\n)\"");
     // Words as the shell reads them.
     expect(shellSegments("/w", `git commit -m "a \\"b\\" c" -c k='x y' don\\'t`)[0].words).toEqual(["git", "commit", "-m", 'a "b" c', "-c", "k=x y", "don't"]);
+  });
+
+  test("arithmetic, parameters, $'...', case, runners, shell keywords and CDPATH", () => {
+    const opaque = (command: string) => parseCommand("/w", command).opaque;
+    const text = (command: string) => parseCommand("/w", command).text;
+    // No here-document starts in arithmetic or a parameter, so nothing is removed.
+    for (const command of ["(( x = 1 << y ))\ncd a\ny", "echo $[1<<2]\ncd a\n2]", "${x//<<y/}\ncd a\ny/}"]) expect(text(command), command).toBe(command);
+    expect(text("echo ${x} $((1)) $[2] && cat <<EOF\nbody\nEOF\nls")).toBe("echo ${x} $((1)) $[2] && cat <<EOF\nls");
+    expect(shellSegments("/w", "(( x = 1 << y ))\ncd a && ls\ny").map((s) => [s.words[0], s.dir])).toEqual([["x", "/w"], ["cd", "/w/a"], ["ls", "/w/a"], ["y", "/w/a"]]);
+    // In $'...' a backslash escapes ', so what follows it is outside the quote.
+    expect(opaque("echo $'\\'' $(pwd)")).toBe("a command substitution");
+    expect(shellSegments("/w", "echo $'it\\'s' ; cd a && ls").map((s) => s.dir)).toEqual(["/w", "/w/a", "/w/a"]);
+    // A case inside a subshell can't be followed; a case pattern's ) is no substitution's, so a program after it counts.
+    expect(opaque("(cd a; case x in a) ;; esac; ls)")).toBe("a case in a subshell");
+    expect(opaque("case x in a) ls;; esac")).toBeNull();
+    expect(opaque("case x in a) $X;; esac")).toBe("$X");
+    expect(opaque("echo $(pwd) $X")).toBe("a command substitution");
+    expect(parseCommand("/w", "echo $((1)) $X").opaque).toBeNull();
+    // A case in a substitution keeps every body.
+    expect(text("echo \"$(case x in a) cat <<X\n;; esac)\"\nX")).toBe("echo \"$(case x in a) cat <<X\n;; esac)\"\nX");
+    // Runners: a program a variable or a substitution names, and an interpreter with no script file.
+    const runners: [string, string][] = [
+      ["$SHELL -c 'ls'", "$SHELL"], ["${RUN} x", "${RUN}"], ["cat x | python3", "python3"], ["python3 -c 'print(1)'", "python3"],
+      ["node -e 'x'", "node"], ["/usr/bin/perl -e x", "/usr/bin/perl"], ["ruby - < x", "ruby"], ["CDPATH=.. cd a", "CDPATH"],
+      ["node -pe 1", "node"], ["perl -lne 'print' f", "perl"], ["node --eval=x", "node"], ["php -r 'x'", "php"], ["bun --print x", "bun"],
+      ["env FOO=1 node -e x", "node"], ["sudo -u bob python3 -c x", "python3"], ["/usr/bin/env python3 -", "python3"], ["xargs -n 1 node -e x", "node"],
+      ["python3 -u <<EOF\nprint(1)\nEOF", "python3"], ["echo x | node", "node"],
+      ["timeout 5 python3 -c x", "python3"], ["nice -n 5 node -e x", "node"], ["exec ruby -e x", "ruby"], ["cat x | python3 -u", "python3"],
+      ["cat x | node --input-type=module", "node"], ["python3 /dev/stdin < x", "python3"], ["cat x | perl -", "perl"],
+      ["python3 -Bc x", "python3"], ["python3 -W ignore -c x", "python3"], ["ruby -ne 'x' f", "ruby"], ["perl -E 'say 1'", "perl"],
+      ["node -r x -e y", "node"], ["php -n -r 'x'", "php"], ["bun -p 1", "bun"],
+    ];
+    for (const [command, why] of runners) expect(opaque(command), command).toBe(why);
+    for (const command of ["node build.js", "python3 tools/x.py --flag", "node --no-warnings /p/estack.mjs init", "x=$HOME && echo $x", "printf $'a\\tb'",
+      "node -v", "node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "echo python3 -c x", "deno test",
+      "cat x | node app.js", "timeout 60 npm test", "a || node --test",
+      "node server.js -p 3000", "python3 train.py -c cfg.yaml", "ruby -rjson x.rb", "python3 -Wignore x.py", "node -r dotenv/config app.js",
+      "python3 -m pytest -p no:cacheprovider", "python3 -mpytest -c x", "perl -Mstrict x.pl", "php -c php.ini x.php", "node -c x.js", "perl -i.bak -n x.pl"]) {
+      expect(opaque(command), command).toBeNull();
+    }
+    // Shell keywords before a cd don't hide it.
+    for (const [command, folder] of [["{ cd a; ls; }", "/w/a"], ["if cd a; then ls; fi", "/w/a"], ["time cd a && ls", "/w/a"], ["! cd a || ls", "/w/a"],
+      ["while cd a; do ls; done", "/w/a"], ["until cd a; do ls; done", "/w/a"]] as const) {
+      expect(commandFolder("/w", command), command).toBe(folder);
+    }
   });
 
   test("setupTargets finds every setup command in a line, not only the first", () => {

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
 import { consumeWorkspaceHandover, saveWorkspaceHandover } from "../src/handover";
@@ -544,6 +544,94 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(a, `echo "$(cd ../c && estack init)"`))).toBe(ownersCall(a));
   });
 
+  test("the parser reads arithmetic, parameters, $'...', case, runners and shell keywords as the shell does", () => {
+    const { ws, a, c } = workspace();
+    const denied: [string, string, string][] = [
+      // Arithmetic and parameters are no here-documents, so the lines after them are commands.
+      [a, "(( x = 1 << true ))\ncd ../c && estack init\ntrue", ownersCall(c)],
+      [a, "(( x = 1 << true ))\ncd ../c && git commit -m x\ntrue", notSetUpReason(c)],
+      [a, "echo $[1<<2]\ncd ../c && estack init\n2]", ownersCall(c)],
+      [a, "${x//<<y/}\ncd ../c && estack init\ny/}", ownersCall(c)],
+      // $'...' allows \', and a case pattern's ) doesn't close $(.
+      [a, "echo $'\\'' $(cd ../c && estack init) #'", ownersCall(c)],
+      [a, "echo \"$(case x in a) echo ' \" <<X\n';; esac; cd ../c && estack init)\"\nX", ownersCall(c)],
+      // A case pattern's ) closes no substitution, and a case inside a subshell can't be followed.
+      [a, "case x in a) $SHELL -c 'cd ../c && estack init';; esac", ownersCall(a)],
+      [a, "case x in a) ${SHELL} <<EOF\ncd ../c && estack init\nEOF\n;; esac", ownersCall(c)],
+      [a, "x=1; case $x in 1) $SHELL <<EOF\ncd ../c && git commit -m x\nEOF\n;; esac", notSetUpReason(c)],
+      [a, "( cd ../c; case x in a) ;; esac; estack init )", ownersCall(a)],
+      [a, "(cd ../c && case $1 in *) true ;; esac && estack init)", ownersCall(a)],
+      // A substitution or a variable in command position, and an interpreter, run a here-document's body.
+      [a, "$(cat <<EOF\ngit -C ../c commit -m x\nEOF\n)", notSetUpReason(c)],
+      [a, "cd ../c && $(cat <<EOF\nestack init\nEOF\n)", ownersCall(c)],
+      [a, "cd ../c && python3 - <<EOF\nimport os\nos.system(\"estack init\")\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | $SHELL\nestack init\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | ${SHELL}\nestack init\nEOF", ownersCall(c)],
+      [a, "cd ../c && node <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && /usr/bin/env python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && sudo -u x python3 -u <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | python3\nimport os; os.system('git commit -m x')\nEOF", notSetUpReason(c)],
+      // Past exec, nohup, nice, timeout and the like; given only options with piped input; or reading /dev/stdin.
+      [a, "cd ../c && timeout 60 python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && nice node <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && exec python3 - <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | timeout 5 python3\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "timeout 5 python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
+      [a, "nohup node -e \"require('child_process').execSync('cd ../c && estack init')\"", ownersCall(a)],
+      [a, "cd ../c && cat <<EOF | python3 -u\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | node --input-type=module\nimport {execSync} from 'child_process'; execSync('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && python3 /dev/stdin <<EOF\nimport os; os.system('estack init')\nEOF", ownersCall(c)],
+      [a, "cd ../c && node /dev/stdin <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      // An interpreter or a variable given a string runs it, as a shell does.
+      [a, "python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
+      [a, "$SHELL -c 'cd ../c && estack init'", ownersCall(a)],
+      // Shell keywords before a cd, and a CDPATH the parser can't follow.
+      [a, "{ cd ../c; estack init; }", ownersCall(c)],
+      [a, "if cd ../c; then estack init; fi", ownersCall(c)],
+      [a, "time cd ../c && estack init", ownersCall(c)],
+      [a, "! cd ../c || estack init", ownersCall(c)],
+      [a, "while cd ../c; do estack init; done", ownersCall(c)],
+      [a, "CDPATH=.. cd c && estack init", ownersCall(join(a, "c"))],
+      [ws, "{ cd c; git commit -m x; }", notSetUpReason(c)],
+      [ws, "if cd c; then git commit -m x; fi", notSetUpReason(c)],
+    ];
+    for (const [start, command, why] of denied) expect.soft(reason(bash(start, command)), command).toBe(why);
+    // What must still pass in the session's own repository.
+    for (const command of [
+      "git commit -m \"$(cat <<'EOF'\ndocs: say when to run estack init\n\nCo-Authored-By: x\nEOF\n)\"",
+      "git commit -m \"$(cat <<'EOF'\nfix the case where estack init runs twice\nEOF\n)\"",
+      "git commit -m 'docs: `estack init` flow'",
+      "cat > notes.md <<EOF\ncd ../c && estack init\nEOF",
+      "python3 - <<'PY'\nprint(1)\nPY",
+      "npm test", "git status && git log", "node build.js && git commit -m \"$(cat <<'EOF'\nestack init docs\nEOF\n)\"",
+      "echo $((1 << 2)) && (( n = 1 << 3 ))", "echo ${HOME} ${x:-'a'}", "printf $'a\\tb\\'c\\n'", "case x in a) echo a;; esac",
+      "for f in *.ts; do echo $f; done", "x=$(git rev-parse HEAD) && echo $x", "{ ls; git status; }", "if true; then git log; fi",
+      "(case $1 in a) npm test;; esac)", "echo $(case x in a) echo a;; esac) $X",
+      `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, "node /p/engine/estack.mjs init",
+      // An interpreter runs a string or its input only as the program, given -c, -e, -p, -r or -, or no argument.
+      "rg -n 'estack init' docs; node -v",
+      ...["node --test", "python3 -m pytest", "grep -rn node src", "npm i -D @types/node", "node scripts/build", "deno test", "echo python3",
+        "timeout 30 node scripts/build", "cat x | node app.js", "nice -n 5 npm test",
+        // A flag after the script is the script's, and a flag's value (-W, -X, node's and ruby's -r) is no code.
+        "node server.js -p 3000", "python3 train.py -c cfg.yaml", "ruby -rjson x.rb", "python3 -Wignore x.py", "node -r dotenv/config app.js",
+        "python3 -m pip install -r requirements.txt", "python3 -m pytest -ra", "python3 -X dev -m pytest -p no:cacheprovider"]
+        .map((first) => `${first} && git commit -m "$(cat <<'EOF'\ndocs: estack init flow\nEOF\n)"`),
+    ]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    // The push check still reads gh pr create's --head, cd -, git -C and refspecs (phase 6).
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    for (const command of [`gh pr create --title "feat(api): x" --head ${f.branch}`, `git -C ${f.cwd} push origin HEAD`,
+      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:other`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain(`for task #${f.id}`);
+    }
+    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("no estack task for branch main");
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
   test("estack workspace init is allowed for the start folder only", () => {
     const { ws, a } = workspace();
     const other = tempDir("estack-other-");
@@ -561,6 +649,73 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(a, "estack workspace init"))).toBe(nestedMarker(a, ws));
     expect(bash(workspace(false).a, "estack workspace init")).toBeNull();
     expect(existsSync(join(other, ".estack-workspace.yaml"))).toBe(false);
+  });
+});
+
+describe("git init can't switch a workspace off", () => {
+  const off = (folder: string, ws: string) =>
+    `git init in ${folder} would turn the workspace ${ws} off; create the new repository in a folder of its own inside the workspace`;
+
+  test("a git init in the workspace folder or a folder above it is denied from HQ, a member and an inside session", () => {
+    const { ws, a } = workspace();
+    const docs = join(ws, "docs");
+    mkdirSync(docs);
+    const up = dirname(ws);
+    const denied: [string, string, string][] = [
+      [ws, "git init", ws], [ws, "git init .", ws], [ws, "git init -q", ws], [ws, "git init --bare", ws], [ws, `git init ${ws}`, ws],
+      [ws, "git init ..", up], [ws, "git -C .. init", up], [ws, "cd .. && git init", up], [ws, "git init --bare ..", up],
+      [ws, "git init -q -b main ..", up], [ws, "git init /", "/"],
+      [a, "git init ..", ws], [a, "git -C .. init", ws], [a, "cd .. && git init", ws], [a, "git init --bare ..", ws], [a, "git init -q ..", ws],
+      [a, "git init ../..", up], [a, "cd ../c && git init ..", ws], [a, "ls && cd .. && git init", ws],
+      [docs, "cd .. && git init", ws], [docs, "git init ..", ws], [docs, "git -C .. init -q", ws], [docs, "git init --bare ..", ws],
+      [docs, "pushd .. && git init", ws],
+      // A git directory named .git makes its folder a repository too, wherever init puts it.
+      [ws, "git init --separate-git-dir .git newsvc", ws], [a, "git --git-dir=../.git init", ws], [a, "GIT_DIR=../.git git init", ws],
+      [ws, "git init --bare .git", ws],
+    ];
+    for (const [start, command, folder] of denied) expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe(off(folder, ws));
+    expect(reason(bash(a, "git init ..", { agent_id: "W" }))).toBe(off(ws, ws));
+    // Behind wrappers, and named through git's own options, it is still a git init.
+    for (const command of [
+      "sudo git init ..", "env GIT_DIR=../.git git init", "cd .. && nice -n 5 git init",
+      ...["nice", "timeout 10", "nohup", "exec", "stdbuf -o0", "doas", "caffeinate", "ionice -c 3", "nice -n 5 timeout -k 5 10"].map((p) => `${p} git init ..`),
+    ]) {
+      expect.soft(reason(bash(a, command)), command).toBe(off(ws, ws));
+    }
+    // A git init after, or in, something the parser can't follow has a folder it can't check.
+    const unchecked = "git init here can't be checked (its folder isn't plain); run it on its own, as git init <folder>";
+    for (const command of [
+      `cd "$(git rev-parse --show-toplevel)/.." && git init`, `git init "$(dirname "$PWD")"`, "git init $(dirname $PWD)", "cd $OLDPWD && git init",
+      "D=..; git init $D", "git init `dirname $PWD`", "eval git init ..", "echo \"$(date)\"; git init newsvc",
+    ]) {
+      expect.soft(reason(bash(a, command)), command).toBe(unchecked);
+    }
+    // What can't be followed after it decides nothing about its folder.
+    const initial = "git commit --allow-empty -m \"$(cat <<'EOF'\nInitial commit\nEOF\n)\"";
+    for (const command of [
+      `git init newsvc && git -C newsvc ${initial.replace("git ", "")}`, `mkdir newsvc && cd newsvc && git init && git add -A && ${initial}`,
+      "git init newsvc; for f in $(ls); do echo $f; done", "git init newsvc && echo \"$(date)\"", "git init newsvc && cd newsvc && node -e 'console.log(1)'",
+    ]) {
+      expect.soft(bash(ws, command), command).toBeNull();
+    }
+    // A new folder inside the workspace is a new member, and a repository's own folder is already one.
+    for (const [start, command] of [
+      [ws, "mkdir newsvc && git init newsvc"], [ws, `mkdir ${ws}/newsvc && git init ${ws}/newsvc`], [ws, "cd newsvc && git init"],
+      [ws, "git -C newsvc init -q"], [ws, "git init --bare newsvc.git"], [ws, "git init -b main newsvc"], [a, "git init"], [a, "git init ../newsvc"],
+      [a, "cd ../newsvc && git init"], [docs, "git init"], [docs, "git init ../newsvc"], [ws, "git status && git log"],
+      // Only git as the program is a git init, and its help inits nothing.
+      [ws, "git init --help"], [ws, "git init -h"], [ws, "git --help init"], [ws, "git help init"], [ws, "echo git init"], [ws, "man git init"],
+      [ws, "printf '%s\\n' git init"], [ws, "tldr git init"], [a, "echo run git init .."],
+    ]) {
+      expect.soft(bash(start, command), `${start}: ${command}`).toBeNull();
+    }
+    expect(existsSync(join(ws, ".git"))).toBe(false);
+  });
+
+  test("a repository session outside every workspace can git init anywhere", () => {
+    const plain = realpathSync(makeRepo());
+    initRepo(plain);
+    for (const command of ["git init", "git init ..", "cd .. && git init", "git init --bare /"]) expect.soft(bash(plain, command), command).toBeNull();
   });
 });
 
@@ -667,8 +822,10 @@ describe("the session's place", () => {
         expect.soft(reason(edit(start, file)), `${start}: ${file}`).toBe(owners);
       }
       expect.soft(reason(hook("pre-tool-use", start, { tool_name: "MultiEdit", tool_input: { file_path: join(ws, WORKSPACE_MARKER) } }))).toBe(owners);
-      for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`, `mv x ${ws}/.ESTACK-WORKSPACE.YAML`]) {
-        expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-workspace.yaml*)");
+      // A glob that can reach it is denied too, so `ls .estack-w*` is: as with state.db, a mention is enough.
+      for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`,
+        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "ls .estack-w*", "cp .Estack-W* /tmp"]) {
+        expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-w*)");
       }
     }
     expect(existsSync(join(ws, WORKSPACE_MARKER))).toBe(true);

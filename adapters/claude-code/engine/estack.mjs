@@ -34643,28 +34643,29 @@ function openRepo(repo, cwd, deps) {
 
 // engine/src/hooks.ts
 import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/claims.ts
 import { existsSync as existsSync7 } from "node:fs";
-import { basename as basename2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 
 // engine/src/match.ts
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname as dirname2, resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
-      if (mode === "path" && glob[i + 1] === "*") {
-        if (glob[i + 2] === "/") {
+      const start = i;
+      while (glob[i + 1] === "*") i++;
+      if (mode === "path" && i > start) {
+        if (glob[i + 1] === "/") {
           out += "(?:.*/)?";
-          i += 2;
+          i += 1;
         } else {
           out += ".*";
-          i += 1;
         }
       } else {
         out += mode === "path" ? "[^/]*" : ".*";
@@ -34690,7 +34691,8 @@ var COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 var HARDCODED_DENY = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
-  { action: "workspace_marker", pattern: "*.estack-workspace.yaml*" },
+  // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
+  { action: "workspace_marker", pattern: "*.estack-w*" },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -34744,14 +34746,20 @@ function shellText(command) {
   let i = 0;
   const n = command.length;
   const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  const enter = (ctx, opener) => {
+    stack.push(ctx);
+    text2 += opener;
+    i += opener.length;
+  };
   while (i < n) {
     const ctx = stack[stack.length - 1];
     const ch = command[i];
     const two = command.slice(i, i + 2);
-    if (ctx.kind === "single") {
+    if (ctx.kind === "single" || ctx.kind === "ansi") {
+      const step = ctx.kind === "ansi" && ch === "\\" ? 2 : 1;
       if (ch === "'") stack.pop();
-      text2 += ch;
-      i++;
+      text2 += command.slice(i, i + step);
+      i += step;
       continue;
     }
     if (ch === "\\") {
@@ -34760,16 +34768,16 @@ function shellText(command) {
       continue;
     }
     if (command.startsWith("$((", i)) {
-      stack.push({ kind: "arith", depth: 1 });
-      text2 += "$((";
-      i += 3;
+      enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "$((");
+      continue;
+    }
+    if (two === "$[") {
+      enter({ kind: "arith", depth: 0, open: "[", close: "]" }, "$[");
       continue;
     }
     if (two === "$(" || ctx.kind !== "double" && (two === "<(" || two === ">(")) {
       substitution = true;
-      stack.push({ kind: "sub", depth: 0 });
-      text2 += two;
-      i += 2;
+      enter({ kind: "sub", depth: 0, open: "(", close: ")" }, two);
       continue;
     }
     if (ch === "`") substitution = true;
@@ -34779,18 +34787,32 @@ function shellText(command) {
       i++;
       continue;
     }
+    const code = ctx.kind === "top" || ctx.kind === "sub";
+    if (two === "${") {
+      enter({ kind: "param", depth: 0, open: "{", close: "}" }, "${");
+      continue;
+    }
+    if (two === "$'") {
+      enter({ kind: "ansi", depth: 0 }, "$'");
+      continue;
+    }
+    if (code && two === "((" && atWordStart()) {
+      enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "((");
+      continue;
+    }
+    if (ctx.kind === "sub" && atWordStart() && /^case\s/.test(command.slice(i, i + 5))) return { text: command, substitution };
     if (ch === "'") stack.push({ kind: "single", depth: 0 });
     else if (ch === '"') stack.push({ kind: "double", depth: 0 });
-    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
-    else if (ch === ")" && ctx.kind !== "top") {
+    else if (ch === ctx.open) ctx.depth++;
+    else if (ch === ctx.close) {
       if (ctx.depth === 0) stack.pop();
       else ctx.depth--;
-    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+    } else if (ch === "#" && code && atWordStart()) {
       const end = command.indexOf("\n", i);
       text2 += command.slice(i, end < 0 ? n : end);
       i = end < 0 ? n : end;
       continue;
-    } else if (two === "<<" && ctx.kind !== "arith") {
+    } else if (two === "<<" && code) {
       if (command[i + 2] === "<") {
         text2 += "<<<";
         i += 3;
@@ -34844,31 +34866,42 @@ function shellText(command) {
   return { text: text2, substitution };
 }
 var GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
-function cut(command) {
+function cut(command, quotes = true) {
   const parts = [];
+  const piped = [];
+  let pipe2 = false;
+  const push = (p) => {
+    parts.push(p);
+    piped.push(pipe2);
+    if (p.trim() !== "" && p !== "(") pipe2 = false;
+  };
   let part = "";
   let quote = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
-    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+    if (quotes && ch === "\\" && quote !== "'" && i + 1 < command.length) {
       part += ch + command[++i];
     } else if (quote !== null) {
       part += ch;
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
+      if (ch === quote.at(-1)) quote = null;
+    } else if (quotes && ch === "$" && command[i + 1] === "'") {
+      quote = "$'";
+      part += command[i] + command[++i];
+    } else if (quotes && (ch === '"' || ch === "'")) {
       quote = ch;
       part += ch;
     } else if (ch === "(" || ch === ")") {
-      parts.push(part, ch);
+      push(part);
+      push(ch);
       part = "";
     } else if (";&|\n".includes(ch)) {
-      parts.push(part);
+      push(part);
       part = "";
+      if (ch === "|" && command[i - 1] !== "|" && command[i + 1] !== "|") pipe2 = true;
     } else part += ch;
   }
-  parts.push(part);
-  if (quote === null) return { parts, open: false };
-  return { parts: command.split(/([()])|[;&|\n]/).filter((p) => p !== void 0), open: true };
+  push(part);
+  return quote === null ? { parts, open: false, piped } : { ...cut(command, false), open: true };
 }
 function expand(s, i, here) {
   const m = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![A-Za-z0-9_]))/.exec(s.slice(i));
@@ -34928,11 +34961,89 @@ function wordsOf(part, here) {
   return out;
 }
 var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+var INTERPRETERS = [
+  { name: /^python[0-9.]*$/, runs: "c", values: "WXm", ends: "m" },
+  { name: /^node$/, runs: "ep", values: "rC" },
+  { name: /^bun$/, runs: "ep", values: "r", skip: ["run"] },
+  { name: /^ruby$/, runs: "e", values: "rICEF", joined: "xK", digits: "0WT" },
+  { name: /^perl$/, runs: "eE", values: "", joined: "IMmixFdDC", digits: "0l" },
+  { name: /^php$/, runs: "rBRE", values: "cdzfFSt" },
+  { name: /^deno$/, runs: "", values: "", skip: ["run"] }
+];
+var LONG_RUNS = /^--(?:eval|print)(?:=|$)/;
+var LONG_VALUES = /* @__PURE__ */ new Set(["--require", "--import", "--loader", "--experimental-loader", "--conditions", "--env-file", "--input-type", "--preload"]);
+var WRAPPERS = /* @__PURE__ */ new Map([
+  ["env", { values: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"] }],
+  ["sudo", { values: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-U", "--other-user"] }],
+  ["doas", { values: ["-u", "-C"] }],
+  ["xargs", { values: ["-n", "--max-args", "-L", "--max-lines", "-P", "--max-procs", "-s", "--max-chars", "-I", "-E", "-d", "--delimiter", "-a", "--arg-file"] }],
+  ["command", { values: [] }],
+  ["eval", { values: [] }],
+  ["exec", { values: ["-a"] }],
+  ["nohup", { values: [] }],
+  ["nice", { values: ["-n", "--adjustment"] }],
+  ["timeout", { values: ["-s", "--signal", "-k", "--kill-after"], words: 1 }],
+  ["stdbuf", { values: ["-i", "-o", "-e", "--input", "--output", "--error"] }],
+  ["ionice", { values: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"] }],
+  ["caffeinate", { values: ["-w", "-t"] }]
+]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
 function programAt(words) {
   let i = 0;
-  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  while (i < words.length && (KEYWORDS.has(words[i]) || ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
   return i;
+}
+function runAt(words, at) {
+  let i = at;
+  for (let w = WRAPPERS.get(basename(words[i] ?? "")); w !== void 0; w = WRAPPERS.get(basename(words[i] ?? ""))) {
+    for (i++; i < words.length && (words[i].startsWith("-") || ASSIGNMENT.test(words[i])); i++) if (w.values.includes(words[i])) i++;
+    i += w.words ?? 0;
+  }
+  return i;
+}
+function interpreterRuns(spec, args, piped) {
+  let input2 = piped;
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k];
+    const redirect = /^\d*([<>])/.exec(w);
+    if (redirect !== null) {
+      input2 ||= redirect[1] === "<";
+      if (/^\d*[<>]+$/.test(w)) k++;
+      continue;
+    }
+    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w.startsWith("--")) {
+      if (LONG_VALUES.has(w)) k++;
+      continue;
+    }
+    if (w.startsWith("-")) {
+      for (let j = 1; j < w.length; j++) {
+        const f = w[j];
+        if (spec.runs.includes(f)) return true;
+        if (spec.values.includes(f)) {
+          if (j === w.length - 1) k++;
+          if (spec.ends?.includes(f)) return false;
+          break;
+        }
+        if (spec.joined?.includes(f)) break;
+        if (spec.digits?.includes(f)) while (/\d/.test(w[j + 1] ?? "")) j++;
+      }
+      continue;
+    }
+    if (spec.skip?.includes(w)) continue;
+    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
+  }
+  return input2 || args.length === 0;
+}
+function runnerOf(words, at, program, piped) {
+  const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
+  if (shell !== void 0 || !program) return shell;
+  if (words[at] === "source" || words[at] === ".") return words[at];
+  const run = runAt(words, at);
+  const w = words[run] ?? "";
+  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
@@ -34951,35 +35062,40 @@ function parseCommand(cwd, command, bodies = false) {
   const note = (why) => {
     opaque ??= why;
   };
-  const stripped = shellText(command);
-  const text2 = bodies ? command : stripped.text;
-  const substitution = stripped.substitution;
-  const { parts, open: open2 } = cut(text2);
+  const text2 = bodies ? command : shellText(command).text;
+  const { parts, open: open2, piped } = cut(text2);
   if (open2) note("an unterminated quote");
-  if (substitution) note("a command substitution");
   let shell = false;
   let here = cwd;
   let previous = cwd;
   let pushed = [];
   const outer = [];
+  const subs = [];
+  let closedSub = false;
   const folder = (from, dir, what) => {
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
     return resolve(from, dir);
   };
-  for (const part of parts) {
+  for (const [k, part] of parts.entries()) {
     if (part === "(") {
+      subs.push(/[$<>]$/.test(parts[k - 1] ?? ""));
       outer.push([here, previous, pushed]);
       pushed = [...pushed];
       continue;
     }
     if (part === ")") {
+      closedSub = subs.pop() ?? false;
       [here, previous, pushed] = outer.pop() ?? [here, previous, pushed];
       continue;
     }
+    const opens = /[$<>]$/.test(part) && parts[k + 1] === "(" && !(part.endsWith("$") && parts[k + 2] === "" && parts[k + 3] === "(");
+    if (opens || shellText(part).substitution) note("a command substitution");
     const words = wordsOf(part, here);
     if (words.length === 0) continue;
     const at = programAt(words);
     const program = words[at];
+    if (program === "case" && outer.length > 0) note("a case in a subshell");
+    if (words.some((w) => w.startsWith("CDPATH="))) note("CDPATH");
     if (program === "cd" || program === "pushd" || program === "popd") {
       const args = words.slice(at + 1);
       let next = here;
@@ -34987,10 +35103,10 @@ function parseCommand(cwd, command, bodies = false) {
         if (args.length > 0) note(`popd ${args.join(" ")}`);
         else next = pushed.pop() ?? here;
       } else {
-        let k = 0;
-        if (program === "cd") while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
-        if (args[k] === "--") k++;
-        const target = args[k];
+        let k2 = 0;
+        if (program === "cd") while (k2 < args.length && /^-[LPe@]+$/.test(args[k2])) k2++;
+        if (args[k2] === "--") k2++;
+        const target = args[k2];
         if (target === void 0) {
           if (program === "cd") next = homedir();
           else note("pushd with no folder");
@@ -35003,10 +35119,10 @@ function parseCommand(cwd, command, bodies = false) {
       }
       previous = here;
       here = next;
-      segments.push({ words, dir: here, git: here, cd: true });
+      segments.push({ words, dir: here, git: here, cd: true, unfollowed: opaque });
       continue;
     }
-    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : void 0);
+    const runs = runnerOf(words, at, !(parts[k - 1] === ")" && closedSub), piped[k]);
     if (runs !== void 0) {
       note(runs);
       shell = true;
@@ -35023,7 +35139,7 @@ function parseCommand(cwd, command, bodies = false) {
       if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git: git2, cd: false });
+    segments.push({ words, dir, git: git2, cd: false, unfollowed: opaque });
   }
   if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text: text2 };
@@ -35067,6 +35183,35 @@ function setupTargets(segments) {
   }
   return out;
 }
+var INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
+function gitInits(segments) {
+  const out = [];
+  const valueOf = (words, k, name) => words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : void 0;
+  for (const { words, git: dir, cd, unfollowed } of segments) {
+    const g = runAt(words, programAt(words));
+    if (cd || !/(^|\/)git$/.test(words[g] ?? "") || words.slice(g + 1).some((w) => w === "-h" || w === "--help")) continue;
+    const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
+    let i = g + 1;
+    for (; i < words.length && words[i].startsWith("-"); i++) {
+      const d = valueOf(words, i, "--git-dir");
+      if (d !== void 0) gitDirs.push(d);
+      if (GIT_VALUE_OPTS.has(words[i])) i++;
+    }
+    if (words[i] !== "init") continue;
+    const args = [];
+    for (let k = i + 1; k < words.length; k++) {
+      const d = valueOf(words, k, "--separate-git-dir");
+      if (d !== void 0) gitDirs.push(d);
+      if (INIT_VALUE_OPTS.has(words[k])) k++;
+      else args.push(words[k]);
+    }
+    const named = positionals(args)[0];
+    const plain = unfollowed === null && ![named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
+    const folders = [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))];
+    out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname2(f)] : [f]), followed: plain });
+  }
+  return out;
+}
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
   if (pattern.includes("/")) return re.test(relPath);
@@ -35085,7 +35230,7 @@ import { join as join6 } from "node:path";
 
 // engine/src/graph.ts
 import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename, join as join5 } from "node:path";
+import { basename as basename2, join as join5 } from "node:path";
 
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
@@ -35095,7 +35240,7 @@ import { existsSync as existsSync5 } from "node:fs";
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname3, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 
 // engine/src/worktree.ts
 import { existsSync as existsSync3 } from "node:fs";
@@ -35198,7 +35343,7 @@ function subjectOf(e, t) {
 }
 function realish(p) {
   if (existsSync4(p)) return realpathSync2(p);
-  const up = dirname2(p);
+  const up = dirname3(p);
   return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
@@ -36179,7 +36324,7 @@ function loadGraph(checkout) {
     if (!n.source_file) continue;
     const label = n.label ?? n.id;
     const line = lineOf(n.source_location);
-    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename(n.source_file)) ? "file" : "symbol";
+    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename2(n.source_file)) ? "file" : "symbol";
     nodes.set(n.id, { id: n.id, label, name: label.replace(/\(\)$/, "").replace(/^\./, ""), file: n.source_file, line, kind });
   }
   const edges = (raw.links ?? []).map((l) => ({
@@ -36740,7 +36885,7 @@ function strayWorktrees(e) {
   const known = new Set(e.db.prepare("SELECT cwd FROM tasks WHERE status IN ('planned','starting','open','done') AND cwd != ''").all().map((r) => r.cwd));
   const starting = e.db.prepare("SELECT id FROM tasks WHERE status = 'starting'").all().map((r) => `${r.id}-`);
   const kept = new Set(keptWorktrees(e).map((k) => k.path));
-  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename2(p).startsWith(s)));
+  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename3(p).startsWith(s)));
 }
 function keptWorktrees(e) {
   const rows = e.db.prepare(
@@ -36812,7 +36957,7 @@ import { realpathSync as realpathSync4 } from "node:fs";
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
 var WORKSPACE_MARKER = ".estack-workspace.yaml";
 var MARKER_LEVELS = 3;
 var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
@@ -36839,7 +36984,7 @@ function strictCommonRoot(dir) {
   const stderr = (r.stderr ?? "").trim();
   if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
   const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (common) return realpathSync3(dirname3(common));
+  if (common) return realpathSync3(dirname4(common));
   const timedOut = r.error?.code === "ETIMEDOUT";
   if (timedOut || r.signal !== null) {
     throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
@@ -36857,13 +37002,13 @@ var setUp = (root) => existsSync8(join8(root, ".estack", "policy.yaml"));
 function nearestFolder(path) {
   let p = resolve3(path);
   while (!isDir(p)) {
-    const up = dirname3(p);
+    const up = dirname4(p);
     if (up === p) break;
     p = up;
   }
   return realpathSync3(p);
 }
-var isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join8(real2, ".git"));
+var isMemberRoot = (base, real2) => dirname4(real2) === base && isDir(join8(real2, ".git"));
 function listMembers(root) {
   const base = realpathSync3(root);
   const members2 = [];
@@ -36881,7 +37026,7 @@ function listMembers(root) {
 }
 function findWorkspace(start, here) {
   const dirs = [nearestFolder(start)];
-  while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
+  while (dirs.length <= MARKER_LEVELS && dirname4(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname4(dirs.at(-1)));
   for (let level = dirs.length - 1; level >= 0; level--) {
     const dir = dirs[level];
     if (!existsSync8(join8(dir, WORKSPACE_MARKER))) continue;
@@ -36899,7 +37044,7 @@ function memberOf(ws, root) {
     real2 = realpathSync3(root);
   } catch {
   }
-  return isMemberRoot(ws.root, real2) ? { name: basename3(real2), root: real2, set_up: setUp(real2) } : null;
+  return isMemberRoot(ws.root, real2) ? { name: basename4(real2), root: real2, set_up: setUp(real2) } : null;
 }
 var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
 var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
@@ -36920,6 +37065,29 @@ function enclosingWorkspace(folder) {
   const ws = findWorkspace(folder);
   return ws === null || ws.root === realpathSync3(folder) ? null : ws.root;
 }
+function workspaceBelow(root) {
+  let level = [root];
+  for (let depth = 1; depth <= MARKER_LEVELS; depth++) {
+    const next = [];
+    for (const dir of level) {
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const d of entries) {
+        if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
+        const sub = join8(dir, d.name);
+        if (existsSync8(join8(sub, ".git"))) continue;
+        if (existsSync8(join8(sub, WORKSPACE_MARKER))) return sub;
+        next.push(sub);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
 function initWorkspace(folder) {
   if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
   const root = realpathSync3(folder);
@@ -36930,7 +37098,13 @@ function initWorkspace(folder) {
   if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
   const marker = join8(root, WORKSPACE_MARKER);
   const created = !existsSync8(marker);
-  if (created) writeFileSync3(marker, MARKER_CONTENT);
+  if (created) {
+    const inner = workspaceBelow(root);
+    if (inner !== null) {
+      throw new EngineError("BAD_INPUT", `${root} contains the workspace ${inner}; a marker here would take it over. Remove ${inner}'s marker first, or choose another folder`);
+    }
+    writeFileSync3(marker, MARKER_CONTENT);
+  }
   return { workspace: root, created, members: listMembers(root) };
 }
 function suggestedDenyRules(ws) {
@@ -37561,7 +37735,7 @@ function resolveReal(cwd, p) {
   let d = abs;
   const rest = [];
   while (!existsSync11(d)) {
-    const up = dirname4(d);
+    const up = dirname5(d);
     if (up === d) return abs;
     rest.unshift(d.slice(up.length + 1));
     d = up;
@@ -37569,9 +37743,9 @@ function resolveReal(cwd, p) {
   return join10(realpathSync5(d), ...rest);
 }
 function nearestDir(p) {
-  let d = dirname4(p);
+  let d = dirname5(p);
   while (!existsSync11(d)) {
-    const up = dirname4(d);
+    const up = dirname5(d);
     if (up === d) break;
     d = up;
   }
@@ -37723,7 +37897,7 @@ var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace i
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
-  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename4(p).toLowerCase() === WORKSPACE_MARKER);
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename5(p).toLowerCase() === WORKSPACE_MARKER);
 }
 function setupAllowed(place, s, ev, deps) {
   if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
@@ -37767,6 +37941,19 @@ function bareMemberChanged(place, segments) {
   }
   return null;
 }
+var GIT_INIT_UNCHECKED = "git init here can't be checked (its folder isn't plain); run it on its own, as git init <folder>";
+function workspaceOffDenial(place, ev, segments) {
+  const ws = place.workspace;
+  if (!ws) return null;
+  const inits = gitInits(segments);
+  for (const folder of inits.filter((i) => i.followed).flatMap((i) => i.folders)) {
+    const real2 = resolveReal(ev.cwd, folder);
+    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) {
+      return `git init in ${real2} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+    }
+  }
+  return inits.some((i) => !i.followed) ? GIT_INIT_UNCHECKED : null;
+}
 function bashTarget(place, ev) {
   const t = targetOf(commandFolder(ev.cwd, bashCommand(ev)));
   if (t.kind === "repo") {
@@ -37801,6 +37988,8 @@ function routeBash(place, ev, deps) {
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
+  const off = workspaceOffDenial(place, ev, parsed.segments);
+  if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
@@ -38091,7 +38280,7 @@ function runCheck(e, input2) {
 }
 
 // engine/src/mcp.ts
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute6, join as join11 } from "node:path";
+import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join11 } from "node:path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -47994,7 +48183,7 @@ var evidenceSchema = external_exports.discriminatedUnion("kind", [
 var repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname5(own2), repo));
+  const t = targetOf(isAbsolute6(repo) ? repo : join11(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -48032,7 +48221,7 @@ function createServer(cwd, deps = {}) {
         e = openEngine(hq ? hq.member.root : cwd, deps);
         if (hq) e.member = hq.member.name;
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename5(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename6(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
