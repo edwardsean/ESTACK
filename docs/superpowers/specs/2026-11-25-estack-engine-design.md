@@ -942,6 +942,8 @@ orchestrator) waits on this phase.
 - **`estack workspace init`.**
   - It refuses inside a git repository, and in a folder already inside another workspace
     (ruling R28, 2026-11-30).
+  - It refuses a folder holding a workspace up to three folders below it, which the new
+    marker, as the outermost, would take over (follow-up, 2026-11-30).
   - It writes the marker and lists the members, set up or not.
   - It prints, without writing them, Claude Code `permissions.deny` rules the owner can
     add to keep members without estack unreadable, for example `Read(./kni-ocr/**)`.
@@ -950,8 +952,8 @@ orchestrator) waits on this phase.
     map.
   - Run again on a workspace, it leaves the marker as it is and reports the members.
   - Exit codes: 0 when the folder is a workspace afterwards; 1 when refused (inside a git
-    repository, inside another workspace, or no such folder), with the message on stderr;
-    2 for bad usage.
+    repository, inside another workspace, holding a workspace, or no such folder), with the
+    message on stderr; 2 for bad usage.
   - With `--json` it prints one object on stdout. On success that is `{"ok": true,
     "workspace", "created", "members": [{"name", "path", "set_up"}]}`; on failure,
     `{"ok": false, "code", "message"}`.
@@ -1013,6 +1015,10 @@ Risks for why.
     whole repository, so this keeps `kni-ocr` from being mapped by an agent. The owner
     sets a repository up from a session started in it (`/estack:setup`, as today), or
     in a terminal.
+  - **A `git init` in the workspace folder or a folder above it** is denied in every
+    session inside the workspace, since a marker inside a git repository is ignored and
+    the workspace would switch off. A `git init` for a new folder inside it passes: that is
+    a new member (follow-up, 2026-11-30).
   - **Folder outside every repository** (the workspace folder itself):
     - the command is checked against every set-up member's patterns, and the strictest
       result wins: deny, then ask, then allow;
