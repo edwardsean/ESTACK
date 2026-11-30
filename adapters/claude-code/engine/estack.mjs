@@ -35140,10 +35140,12 @@ function setupTargets(segments) {
 var INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
 function gitInitFolders(segments) {
   const out = [];
+  let found = false;
+  let followed = true;
   const valueOf = (words, k, name) => words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : void 0;
   for (const { words, git: dir, cd } of segments) {
-    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
-    if (cd || g < 0) continue;
+    const g = runAt(words, programAt(words));
+    if (cd || !/(^|\/)git$/.test(words[g] ?? "") || words.slice(g + 1).some((w) => w === "-h" || w === "--help")) continue;
     const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
     let i = g + 1;
     for (; i < words.length && words[i].startsWith("-"); i++) {
@@ -35160,11 +35162,13 @@ function gitInitFolders(segments) {
       else args.push(words[k]);
     }
     const named = positionals(args)[0];
+    found = true;
+    if ([named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"))) followed = false;
     for (const f of [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
       out.push(f, ...basename(f) === ".git" ? [dirname2(f)] : []);
     }
   }
-  return out;
+  return found ? { folders: out, followed } : null;
 }
 function pathMatches(relPath, pattern) {
   const re = globToRegExp(pattern, "path");
@@ -37895,14 +37899,15 @@ function bareMemberChanged(place, segments) {
   }
   return null;
 }
-function workspaceOffDenial(place, ev, segments) {
+function workspaceOffDenial(place, ev, { segments, opaque }) {
   const ws = place.workspace;
-  if (!ws) return null;
-  for (const folder of gitInitFolders(segments)) {
+  const init = ws ? gitInitFolders(segments) : null;
+  if (!ws || init === null) return null;
+  const off = (folder) => `git init in ${folder} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+  if (opaque !== null || !init.followed) return off(resolveReal(ev.cwd, segmentsFolder(segments, ev.cwd)));
+  for (const folder of init.folders) {
     const real2 = resolveReal(ev.cwd, folder);
-    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) {
-      return `git init in ${real2} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
-    }
+    if (ws.root === real2 || ws.root.startsWith(real2.endsWith(sep3) ? real2 : real2 + sep3)) return off(real2);
   }
   return null;
 }
@@ -37940,7 +37945,7 @@ function routeBash(place, ev, deps) {
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
-  const off = workspaceOffDenial(place, ev, parsed.segments);
+  const off = workspaceOffDenial(place, ev, parsed);
   if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));

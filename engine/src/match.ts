@@ -596,18 +596,22 @@ export function setupTargets(segments: Segment[]): SetupTarget[] {
 const INIT_VALUE_OPTS = new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
 
 /**
- * The folders each `git init` among the segments makes part of a repository: the directory it names, resolved against
- * the folder its git runs in (after cd, pushd and `git -C`), else that folder; and the git directory `--separate-git-dir`,
- * git's `--git-dir` or `GIT_DIR=` names. A git directory named `.git` makes the folder holding it a repository too.
+ * The `git init`s among the segments (git as a part's program, past WRAPPERS; not `-h` or `--help`), or null when there
+ * are none. `folders` are those they make part of a repository: the directory each names, resolved against the folder
+ * its git runs in (after cd, pushd and `git -C`), else that folder; and the git directory `--separate-git-dir`, git's
+ * `--git-dir` or `GIT_DIR=` names. A git directory named `.git` makes the folder holding it a repository too. `followed`
+ * is false when a directory one names still holds `$`, a backtick or `~` after expansion.
  */
-export function gitInitFolders(segments: Segment[]): string[] {
+export function gitInitFolders(segments: Segment[]): { folders: string[]; followed: boolean } | null {
   const out: string[] = [];
+  let found = false;
+  let followed = true;
   /** The value of option `name` at words[k], as `name value` or `name=value`. */
   const valueOf = (words: string[], k: number, name: string): string | undefined =>
     words[k] === name ? words[k + 1] : words[k].startsWith(`${name}=`) ? words[k].slice(name.length + 1) : undefined;
   for (const { words, git: dir, cd } of segments) {
-    const g = words.findIndex((w) => /(^|\/)git$/.test(w));
-    if (cd || g < 0) continue;
+    const g = runAt(words, programAt(words));
+    if (cd || !/(^|\/)git$/.test(words[g] ?? "") || words.slice(g + 1).some((w) => w === "-h" || w === "--help")) continue;
     const gitDirs = words.slice(0, g).flatMap((w) => /^GIT_DIR=(.+)$/.exec(w)?.[1] ?? []);
     let i = g + 1;
     for (; i < words.length && words[i].startsWith("-"); i++) {
@@ -624,11 +628,13 @@ export function gitInitFolders(segments: Segment[]): string[] {
       else args.push(words[k]);
     }
     const named = positionals(args)[0];
+    found = true;
+    if ([named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"))) followed = false;
     for (const f of [named === undefined ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))]) {
       out.push(f, ...(basename(f) === ".git" ? [dirname(f)] : []));
     }
   }
-  return out;
+  return found ? { folders: out, followed } : null;
 }
 
 /** The first of setupTargets in a command, or null. */

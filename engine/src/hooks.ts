@@ -363,16 +363,18 @@ function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | nu
 
 /**
  * The denial for a `git init` that makes the session's workspace folder, or a folder above it, part of a repository: a
- * marker inside a repository is ignored, so the workspace would switch off. A new folder inside it is a new member.
+ * marker inside a repository is ignored, so the workspace would switch off. A new folder inside it is a new member. A
+ * git init in a command the parser can't follow, or for a folder it can't, is denied too, naming the command's folder.
  */
-function workspaceOffDenial(place: ActivePlace, ev: HookEvent, segments: Segment[]): string | null {
+function workspaceOffDenial(place: ActivePlace, ev: HookEvent, { segments, opaque }: ParsedCommand): string | null {
   const ws = place.workspace;
-  if (!ws) return null;
-  for (const folder of gitInitFolders(segments)) {
+  const init = ws ? gitInitFolders(segments) : null;
+  if (!ws || init === null) return null;
+  const off = (folder: string) => `git init in ${folder} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
+  if (opaque !== null || !init.followed) return off(resolveReal(ev.cwd, segmentsFolder(segments, ev.cwd)));
+  for (const folder of init.folders) {
     const real = resolveReal(ev.cwd, folder);
-    if (ws.root === real || ws.root.startsWith(real.endsWith(sep) ? real : real + sep)) {
-      return `git init in ${real} would turn the workspace ${ws.root} off; create the new repository in a folder of its own inside the workspace`;
-    }
+    if (ws.root === real || ws.root.startsWith(real.endsWith(sep) ? real : real + sep)) return off(real);
   }
   return null;
 }
@@ -426,7 +428,7 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   if (owners !== null) return deny(owners);
   const builtin = builtinDeny(command);
   if (builtin) return deny(blocked(builtin));
-  const off = workspaceOffDenial(place, ev, parsed.segments);
+  const off = workspaceOffDenial(place, ev, parsed);
   if (off !== null) return deny(off);
   const bare = bareMemberChanged(place, parsed.segments);
   if (bare !== null) return deny(notSetUpReason(bare));

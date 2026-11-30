@@ -660,11 +660,21 @@ describe("git init can't switch a workspace off", () => {
     ];
     for (const [start, command, folder] of denied) expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe(off(folder, ws));
     expect(reason(bash(a, "git init ..", { agent_id: "W" }))).toBe(off(ws, ws));
+    // A git init whose folder the parser can't follow is denied, naming the command's folder.
+    for (const [command, folder] of [
+      [`cd "$(git rev-parse --show-toplevel)/.." && git init`, a], [`git init "$(dirname "$PWD")"`, a], ["cd $OLDPWD && git init", join(a, "$OLDPWD")],
+      ["D=..; git init $D", a], ["git init `dirname $PWD`", a], ["sudo git init ..", ws], ["env GIT_DIR=../.git git init", ws],
+    ]) {
+      expect.soft(reason(bash(a, command)), command).toBe(off(folder, ws));
+    }
     // A new folder inside the workspace is a new member, and a repository's own folder is already one.
     for (const [start, command] of [
       [ws, "mkdir newsvc && git init newsvc"], [ws, `mkdir ${ws}/newsvc && git init ${ws}/newsvc`], [ws, "cd newsvc && git init"],
       [ws, "git -C newsvc init -q"], [ws, "git init --bare newsvc.git"], [ws, "git init -b main newsvc"], [a, "git init"], [a, "git init ../newsvc"],
       [a, "cd ../newsvc && git init"], [docs, "git init"], [docs, "git init ../newsvc"], [ws, "git status && git log"],
+      // Only git as the program is a git init, and its help inits nothing.
+      [ws, "git init --help"], [ws, "git init -h"], [ws, "git --help init"], [ws, "git help init"], [ws, "echo git init"], [ws, "man git init"],
+      [ws, "printf '%s\\n' git init"], [ws, "tldr git init"], [a, "echo run git init .."],
     ]) {
       expect.soft(bash(start, command), `${start}: ${command}`).toBeNull();
     }

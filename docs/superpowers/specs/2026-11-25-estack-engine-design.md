@@ -1017,8 +1017,8 @@ Risks for why.
     in a terminal.
   - **A `git init` in the workspace folder or a folder above it** is denied in every
     session inside the workspace, since a marker inside a git repository is ignored and
-    the workspace would switch off. A `git init` for a new folder inside it passes: that is
-    a new member (follow-up, 2026-11-30).
+    the workspace would switch off, and so is one the hook can't follow. A `git init` for a
+    new folder inside it passes: that is a new member (follow-up, 2026-11-30).
   - **Folder outside every repository** (the workspace folder itself):
     - the command is checked against every set-up member's patterns, and the strictest
       result wins: deny, then ask, then allow;

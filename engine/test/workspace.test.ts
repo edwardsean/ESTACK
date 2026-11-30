@@ -146,7 +146,12 @@ test("initWorkspace refuses a folder holding a workspace up to three levels belo
     writeFileSync(join(far, d, WORKSPACE_MARKER), MARKER);
   }
   git(join(far, "repo"), "init", "-q");
+  // A workspace reached through a symlink isn't taken over: its sessions start from its real path.
+  const linked = tempDir("estack-linked-");
+  writeFileSync(join(linked, WORKSPACE_MARKER), MARKER);
+  symlinkSync(linked, join(far, "link"));
   expect(initWorkspace(far).created).toBe(true);
+  expect(findWorkspace(linked)?.root).toBe(linked);
 });
 
 test("a workspace reached through a symlinked path finds the same members", () => {
