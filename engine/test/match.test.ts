@@ -267,6 +267,34 @@ describe("a command's folder", () => {
     expect(shellSegments("/w", `git commit -m "a \\"b\\" c" -c k='x y' don\\'t`)[0].words).toEqual(["git", "commit", "-m", 'a "b" c', "-c", "k=x y", "don't"]);
   });
 
+  test("arithmetic, parameters, $'...', case, runners, shell keywords and CDPATH", () => {
+    const opaque = (command: string) => parseCommand("/w", command).opaque;
+    const text = (command: string) => parseCommand("/w", command).text;
+    // No here-document starts in arithmetic or a parameter, so nothing is removed.
+    for (const command of ["(( x = 1 << y ))\ncd a\ny", "echo $[1<<2]\ncd a\n2]", "${x//<<y/}\ncd a\ny/}"]) expect(text(command), command).toBe(command);
+    expect(text("echo ${x} $((1)) $[2] && cat <<EOF\nbody\nEOF\nls")).toBe("echo ${x} $((1)) $[2] && cat <<EOF\nls");
+    expect(shellSegments("/w", "(( x = 1 << y ))\ncd a && ls\ny").map((s) => [s.words[0], s.dir])).toEqual([["x", "/w"], ["cd", "/w/a"], ["ls", "/w/a"], ["y", "/w/a"]]);
+    // In $'...' a backslash escapes ', so what follows it is outside the quote.
+    expect(opaque("echo $'\\'' $(pwd)")).toBe("a command substitution");
+    expect(shellSegments("/w", "echo $'it\\'s' ; cd a && ls").map((s) => s.dir)).toEqual(["/w", "/w/a", "/w/a"]);
+    // A case in a substitution keeps every body.
+    expect(text("echo \"$(case x in a) cat <<X\n;; esac)\"\nX")).toBe("echo \"$(case x in a) cat <<X\n;; esac)\"\nX");
+    // Runners: a program a variable or a substitution names, and an interpreter with no script file.
+    const runners: [string, string][] = [
+      ["$SHELL -c 'ls'", "$SHELL"], ["${RUN} x", "${RUN}"], ["cat x | python3", "python3"], ["python3 -c 'print(1)'", "python3"],
+      ["node -e 'x'", "node"], ["/usr/bin/perl -e x", "/usr/bin/perl"], ["ruby - < x", "ruby"], ["CDPATH=.. cd a", "CDPATH"],
+    ];
+    for (const [command, why] of runners) expect(opaque(command), command).toBe(why);
+    for (const command of ["node build.js", "python3 tools/x.py --flag", "node --no-warnings /p/estack.mjs init", "x=$HOME && echo $x", "printf $'a\\tb'"]) {
+      expect(opaque(command), command).toBeNull();
+    }
+    // Shell keywords before a cd don't hide it.
+    for (const [command, folder] of [["{ cd a; ls; }", "/w/a"], ["if cd a; then ls; fi", "/w/a"], ["time cd a && ls", "/w/a"], ["! cd a || ls", "/w/a"],
+      ["while cd a; do ls; done", "/w/a"], ["until cd a; do ls; done", "/w/a"]] as const) {
+      expect(commandFolder("/w", command), command).toBe(folder);
+    }
+  });
+
   test("setupTargets finds every setup command in a line, not only the first", () => {
     expect(setupTargets(shellSegments("/w", "estack init; cd a && estack init && estack workspace init ../b"))).toEqual([
       { kind: "init", folder: "/w" }, { kind: "init", folder: "/w/a" }, { kind: "workspace_init", folder: "/w/b" },

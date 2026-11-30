@@ -544,6 +544,65 @@ describe("Bash follows its named folder", () => {
     expect(reason(bash(a, `echo "$(cd ../c && estack init)"`))).toBe(ownersCall(a));
   });
 
+  test("the parser reads arithmetic, parameters, $'...', case, runners and shell keywords as the shell does", () => {
+    const { ws, a, c } = workspace();
+    const denied: [string, string, string][] = [
+      // Arithmetic and parameters are no here-documents, so the lines after them are commands.
+      [a, "(( x = 1 << true ))\ncd ../c && estack init\ntrue", ownersCall(c)],
+      [a, "(( x = 1 << true ))\ncd ../c && git commit -m x\ntrue", notSetUpReason(c)],
+      [a, "echo $[1<<2]\ncd ../c && estack init\n2]", ownersCall(c)],
+      [a, "${x//<<y/}\ncd ../c && estack init\ny/}", ownersCall(c)],
+      // $'...' allows \', and a case pattern's ) doesn't close $(.
+      [a, "echo $'\\'' $(cd ../c && estack init) #'", ownersCall(c)],
+      [a, "echo \"$(case x in a) echo ' \" <<X\n';; esac; cd ../c && estack init)\"\nX", ownersCall(c)],
+      // A substitution or a variable in command position, and an interpreter, run a here-document's body.
+      [a, "$(cat <<EOF\ngit -C ../c commit -m x\nEOF\n)", notSetUpReason(c)],
+      [a, "cd ../c && $(cat <<EOF\nestack init\nEOF\n)", ownersCall(c)],
+      [a, "cd ../c && python3 - <<EOF\nimport os\nos.system(\"estack init\")\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | $SHELL\nestack init\nEOF", ownersCall(c)],
+      [a, "cd ../c && cat <<EOF | ${SHELL}\nestack init\nEOF", ownersCall(c)],
+      [a, "cd ../c && node <<EOF\nrequire('child_process').execSync('estack init')\nEOF", ownersCall(c)],
+      // An interpreter or a variable given a string runs it, as a shell does.
+      [a, "python3 -c 'import os; os.system(\"cd ../c && estack init\")'", ownersCall(a)],
+      [a, "$SHELL -c 'cd ../c && estack init'", ownersCall(a)],
+      // Shell keywords before a cd, and a CDPATH the parser can't follow.
+      [a, "{ cd ../c; estack init; }", ownersCall(c)],
+      [a, "if cd ../c; then estack init; fi", ownersCall(c)],
+      [a, "time cd ../c && estack init", ownersCall(c)],
+      [a, "! cd ../c || estack init", ownersCall(c)],
+      [a, "while cd ../c; do estack init; done", ownersCall(c)],
+      [a, "CDPATH=.. cd c && estack init", ownersCall(join(a, "c"))],
+      [ws, "{ cd c; git commit -m x; }", notSetUpReason(c)],
+      [ws, "if cd c; then git commit -m x; fi", notSetUpReason(c)],
+    ];
+    for (const [start, command, why] of denied) expect.soft(reason(bash(start, command)), command).toBe(why);
+    // What must still pass in the session's own repository.
+    for (const command of [
+      "git commit -m \"$(cat <<'EOF'\ndocs: say when to run estack init\n\nCo-Authored-By: x\nEOF\n)\"",
+      "git commit -m \"$(cat <<'EOF'\nfix the case where estack init runs twice\nEOF\n)\"",
+      "git commit -m 'docs: `estack init` flow'",
+      "cat > notes.md <<EOF\ncd ../c && estack init\nEOF",
+      "python3 - <<'PY'\nprint(1)\nPY",
+      "npm test", "git status && git log", "node build.js && git commit -m \"$(cat <<'EOF'\nestack init docs\nEOF\n)\"",
+      "echo $((1 << 2)) && (( n = 1 << 3 ))", "echo ${HOME} ${x:-'a'}", "printf $'a\\tb\\'c\\n'", "case x in a) echo a;; esac",
+      "for f in *.ts; do echo $f; done", "x=$(git rev-parse HEAD) && echo $x", "{ ls; git status; }", "if true; then git log; fi",
+      `node --no-warnings "/p/engine/estack.mjs" init --engine "/p/engine/estack.mjs"`, "node /p/engine/estack.mjs init",
+    ]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    // The push check still reads gh pr create's --head, cd -, git -C and refspecs (phase 6).
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    for (const command of [`gh pr create --title "feat(api): x" --head ${f.branch}`, `git -C ${f.cwd} push origin HEAD`,
+      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:other`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain(`for task #${f.id}`);
+    }
+    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("no estack task for branch main");
+    expect(existsSync(join(c, ".estack"))).toBe(false);
+  });
+
   test("estack workspace init is allowed for the start folder only", () => {
     const { ws, a } = workspace();
     const other = tempDir("estack-other-");

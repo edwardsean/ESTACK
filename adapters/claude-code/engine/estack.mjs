@@ -34745,14 +34745,20 @@ function shellText(command) {
   let i = 0;
   const n = command.length;
   const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  const enter = (ctx, opener) => {
+    stack.push(ctx);
+    text2 += opener;
+    i += opener.length;
+  };
   while (i < n) {
     const ctx = stack[stack.length - 1];
     const ch = command[i];
     const two = command.slice(i, i + 2);
-    if (ctx.kind === "single") {
+    if (ctx.kind === "single" || ctx.kind === "ansi") {
+      const step = ctx.kind === "ansi" && ch === "\\" ? 2 : 1;
       if (ch === "'") stack.pop();
-      text2 += ch;
-      i++;
+      text2 += command.slice(i, i + step);
+      i += step;
       continue;
     }
     if (ch === "\\") {
@@ -34761,16 +34767,16 @@ function shellText(command) {
       continue;
     }
     if (command.startsWith("$((", i)) {
-      stack.push({ kind: "arith", depth: 1 });
-      text2 += "$((";
-      i += 3;
+      enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "$((");
+      continue;
+    }
+    if (two === "$[") {
+      enter({ kind: "arith", depth: 0, open: "[", close: "]" }, "$[");
       continue;
     }
     if (two === "$(" || ctx.kind !== "double" && (two === "<(" || two === ">(")) {
       substitution = true;
-      stack.push({ kind: "sub", depth: 0 });
-      text2 += two;
-      i += 2;
+      enter({ kind: "sub", depth: 0, open: "(", close: ")" }, two);
       continue;
     }
     if (ch === "`") substitution = true;
@@ -34780,18 +34786,32 @@ function shellText(command) {
       i++;
       continue;
     }
+    const code = ctx.kind === "top" || ctx.kind === "sub";
+    if (two === "${") {
+      enter({ kind: "param", depth: 0, open: "{", close: "}" }, "${");
+      continue;
+    }
+    if (two === "$'") {
+      enter({ kind: "ansi", depth: 0 }, "$'");
+      continue;
+    }
+    if (code && two === "((" && atWordStart()) {
+      enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "((");
+      continue;
+    }
+    if (ctx.kind === "sub" && atWordStart() && /^case\s/.test(command.slice(i, i + 5))) return { text: command, substitution };
     if (ch === "'") stack.push({ kind: "single", depth: 0 });
     else if (ch === '"') stack.push({ kind: "double", depth: 0 });
-    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
-    else if (ch === ")" && ctx.kind !== "top") {
+    else if (ch === ctx.open) ctx.depth++;
+    else if (ch === ctx.close) {
       if (ctx.depth === 0) stack.pop();
       else ctx.depth--;
-    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+    } else if (ch === "#" && code && atWordStart()) {
       const end = command.indexOf("\n", i);
       text2 += command.slice(i, end < 0 ? n : end);
       i = end < 0 ? n : end;
       continue;
-    } else if (two === "<<" && ctx.kind !== "arith") {
+    } else if (two === "<<" && code) {
       if (command[i + 2] === "<") {
         text2 += "<<<";
         i += 3;
@@ -34855,7 +34875,10 @@ function cut(command) {
       part += ch + command[++i];
     } else if (quote !== null) {
       part += ch;
-      if (ch === quote) quote = null;
+      if (ch === quote.at(-1)) quote = null;
+    } else if (ch === "$" && command[i + 1] === "'") {
+      quote = "$'";
+      part += command[i] + command[++i];
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       part += ch;
@@ -34929,11 +34952,20 @@ function wordsOf(part, here) {
   return out;
 }
 var SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+var INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
+var SCRIPT = /\.(?:[cm]?js|ts|py|rb|pl|php)$/;
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
 function programAt(words) {
   let i = 0;
-  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  while (i < words.length && (KEYWORDS.has(words[i]) || ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
   return i;
+}
+function runnerOf(words, program) {
+  const shell = words.find((w) => SHELL.test(w) || w === "eval");
+  if (shell !== void 0) return shell;
+  if (program === "source" || program === "." || /^[$`]/.test(program ?? "")) return program;
+  return words.find((w, i) => INTERPRETER.test(w) && !SCRIPT.test(positionals(words.slice(i + 1))[0] ?? ""));
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
@@ -34967,7 +34999,7 @@ function parseCommand(cwd, command, bodies = false) {
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
     return resolve(from, dir);
   };
-  for (const part of parts) {
+  for (const [k, part] of parts.entries()) {
     if (part === "(") {
       outer.push([here, previous, pushed]);
       pushed = [...pushed];
@@ -34981,6 +35013,7 @@ function parseCommand(cwd, command, bodies = false) {
     if (words.length === 0) continue;
     const at = programAt(words);
     const program = words[at];
+    if (words.some((w) => w.startsWith("CDPATH="))) note("CDPATH");
     if (program === "cd" || program === "pushd" || program === "popd") {
       const args = words.slice(at + 1);
       let next = here;
@@ -34988,10 +35021,10 @@ function parseCommand(cwd, command, bodies = false) {
         if (args.length > 0) note(`popd ${args.join(" ")}`);
         else next = pushed.pop() ?? here;
       } else {
-        let k = 0;
-        if (program === "cd") while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
-        if (args[k] === "--") k++;
-        const target = args[k];
+        let k2 = 0;
+        if (program === "cd") while (k2 < args.length && /^-[LPe@]+$/.test(args[k2])) k2++;
+        if (args[k2] === "--") k2++;
+        const target = args[k2];
         if (target === void 0) {
           if (program === "cd") next = homedir();
           else note("pushd with no folder");
@@ -35007,7 +35040,7 @@ function parseCommand(cwd, command, bodies = false) {
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : void 0);
+    const runs = runnerOf(words, parts[k - 1] === ")" ? void 0 : program);
     if (runs !== void 0) {
       note(runs);
       shell = true;

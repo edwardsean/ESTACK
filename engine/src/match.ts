@@ -131,9 +131,9 @@ export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
 export interface Segment { words: string[]; dir: string; git: string; cd: boolean }
 
 /**
- * A command as the parser read it. `opaque` names the first thing in it the parser can't follow, or is null: a shell or
- * `eval` (they run a string), `env -C`, a command or process substitution, a folder that still holds `$`, a backtick or
- * `~` after expansion, a `pushd`/`popd` form it doesn't track, or an unterminated quote.
+ * A command as the parser read it. `opaque` names the first thing in it the parser can't follow, or is null: a runner
+ * (runnerOf: they run a string), `env -C`, a command or process substitution, a folder that still holds `$`, a backtick
+ * or `~` after expansion, a `pushd`/`popd` form it doesn't track, a `CDPATH=`, or an unterminated quote.
  */
 export interface ParsedCommand {
   segments: Segment[];
@@ -144,13 +144,16 @@ export interface ParsedCommand {
 
 /**
  * A command's text with each here-document body removed, since it is data: the lines after a `<<WORD`, `<<'WORD'`,
- * `<<"WORD"` or `<<-WORD` operator, through the closing WORD line. An operator only counts outside quotes and comments
- * (and not as `<<<` or a shift in `$((...))`), and a body whose closing line never comes is kept, so what is removed is
- * never a command. `substitution` says whether a command or process substitution runs: `$(` or a backtick outside single
- * quotes, or `<(` or `>(` outside any quotes (R29).
+ * `<<"WORD"` or `<<-WORD` operator, through the closing WORD line. An operator only counts outside quotes, comments,
+ * arithmetic (`$((...))`, `$[...]`, and `((...))` at a word's start) and parameters (`${...}`), and not as `<<<`; a body
+ * whose closing line never comes is kept, so what is removed is never a command. In `$'...'` a backslash escapes `'`.
+ * `substitution` says whether a command or process substitution runs: `$(` or a backtick outside single quotes, or `<(`
+ * or `>(` outside any quotes (R29). A `case` inside `$(...)` isn't followed (a pattern's `)` would seem to close the
+ * substitution), so the command is then returned whole, every body kept.
  */
 export function shellText(command: string): { text: string; substitution: boolean } {
-  type Ctx = { kind: "top" | "sub" | "arith" | "single" | "double"; depth: number };
+  // An arithmetic, substitution or parameter context ends at `close`; each `open` inside it nests one level deeper.
+  type Ctx = { kind: "top" | "sub" | "arith" | "param" | "single" | "ansi" | "double"; depth: number; open?: string; close?: string };
   const stack: Ctx[] = [{ kind: "top", depth: 0 }];
   let pending: { word: string; tabs: boolean }[] = [];
   let substitution = false;
@@ -158,14 +161,20 @@ export function shellText(command: string): { text: string; substitution: boolea
   let i = 0;
   const n = command.length;
   const atWordStart = () => i === 0 || /[\s;&|()]/.test(command[i - 1]);
+  const enter = (ctx: Ctx, opener: string) => {
+    stack.push(ctx);
+    text += opener;
+    i += opener.length;
+  };
   while (i < n) {
     const ctx = stack[stack.length - 1];
     const ch = command[i];
     const two = command.slice(i, i + 2);
-    if (ctx.kind === "single") {
+    if (ctx.kind === "single" || ctx.kind === "ansi") {
+      const step = ctx.kind === "ansi" && ch === "\\" ? 2 : 1;
       if (ch === "'") stack.pop();
-      text += ch;
-      i++;
+      text += command.slice(i, i + step);
+      i += step;
       continue;
     }
     if (ch === "\\") {
@@ -173,12 +182,11 @@ export function shellText(command: string): { text: string; substitution: boolea
       i += 2;
       continue;
     }
-    if (command.startsWith("$((", i)) { stack.push({ kind: "arith", depth: 1 }); text += "$(("; i += 3; continue; }
+    if (command.startsWith("$((", i)) { enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "$(("); continue; }
+    if (two === "$[") { enter({ kind: "arith", depth: 0, open: "[", close: "]" }, "$["); continue; }
     if (two === "$(" || (ctx.kind !== "double" && (two === "<(" || two === ">("))) {
       substitution = true;
-      stack.push({ kind: "sub", depth: 0 });
-      text += two;
-      i += 2;
+      enter({ kind: "sub", depth: 0, open: "(", close: ")" }, two);
       continue;
     }
     if (ch === "`") substitution = true;
@@ -188,19 +196,24 @@ export function shellText(command: string): { text: string; substitution: boolea
       i++;
       continue;
     }
-    // Unquoted: at the top level, in a substitution, or in arithmetic.
+    // Unquoted: at the top level, in a substitution, in arithmetic or in a parameter. Only the first two hold commands.
+    const code = ctx.kind === "top" || ctx.kind === "sub";
+    if (two === "${") { enter({ kind: "param", depth: 0, open: "{", close: "}" }, "${"); continue; }
+    if (two === "$'") { enter({ kind: "ansi", depth: 0 }, "$'"); continue; }
+    if (code && two === "((" && atWordStart()) { enter({ kind: "arith", depth: 1, open: "(", close: ")" }, "(("); continue; }
+    if (ctx.kind === "sub" && atWordStart() && /^case\s/.test(command.slice(i, i + 5))) return { text: command, substitution };
     if (ch === "'") stack.push({ kind: "single", depth: 0 });
     else if (ch === '"') stack.push({ kind: "double", depth: 0 });
-    else if (ch === "(" && ctx.kind !== "top") ctx.depth++;
-    else if (ch === ")" && ctx.kind !== "top") {
+    else if (ch === ctx.open) ctx.depth++;
+    else if (ch === ctx.close) {
       if (ctx.depth === 0) stack.pop();
       else ctx.depth--;
-    } else if (ch === "#" && ctx.kind !== "arith" && atWordStart()) {
+    } else if (ch === "#" && code && atWordStart()) {
       const end = command.indexOf("\n", i);
       text += command.slice(i, end < 0 ? n : end);
       i = end < 0 ? n : end;
       continue;
-    } else if (two === "<<" && ctx.kind !== "arith") {
+    } else if (two === "<<" && code) {
       if (command[i + 2] === "<") { text += "<<<"; i += 3; continue; }
       let j = i + 2;
       const tabs = command[j] === "-";
@@ -253,8 +266,9 @@ const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 
 /**
  * A command cut at its unquoted `;`, `&`, `|` and newlines, with each unquoted parenthesis a part of its own. A backslash
- * outside single quotes keeps the next character from ending a part or a quote. With a quote left open, `open` is set and
- * the command is cut at every one of those characters, quoted or not, as the plain split before quotes were followed.
+ * outside single quotes (in `$'...'` too) keeps the next character from ending a part or a quote. With a quote left open,
+ * `open` is set and the command is cut at every one of those characters, quoted or not, as the plain split before quotes
+ * were followed.
  */
 function cut(command: string): { parts: string[]; open: boolean } {
   const parts: string[] = [];
@@ -266,7 +280,10 @@ function cut(command: string): { parts: string[]; open: boolean } {
       part += ch + command[++i];
     } else if (quote !== null) {
       part += ch;
-      if (ch === quote) quote = null;
+      if (ch === quote.at(-1)) quote = null;
+    } else if (ch === "$" && command[i + 1] === "'") {
+      quote = "$'";
+      part += command[i] + command[++i];
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       part += ch;
@@ -346,13 +363,29 @@ function wordsOf(part: string, here: string): string[] {
 }
 
 const SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+const INTERPRETER = /(^|\/)(python[0-9.]*|node|ruby|perl|php|deno|bun)$/;
+const SCRIPT = /\.(?:[cm]?js|ts|py|rb|pl|php)$/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** Shell keywords that may come before a part's program. */
+const KEYWORDS = new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
 
-/** Where a part's program is: past leading variable assignments, `builtin` and `command`. */
+/** Where a part's program is: past leading shell keywords, variable assignments, `builtin` and `command`. */
 function programAt(words: string[]): number {
   let i = 0;
-  while (i < words.length && (ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
+  while (i < words.length && (KEYWORDS.has(words[i]) || ASSIGNMENT.test(words[i]) || words[i] === "builtin" || words[i] === "command")) i++;
   return i;
+}
+
+/**
+ * What in a part may run text as code, or undefined: a shell or `eval` anywhere in it; `source`, `.`, or a program that
+ * a variable or a substitution names (`$SHELL`, `${X}`, `$(...)`, a backtick); an interpreter given no script file, so
+ * that it runs a string (`-c`, `-e`) or its input.
+ */
+function runnerOf(words: string[], program: string | undefined): string | undefined {
+  const shell = words.find((w) => SHELL.test(w) || w === "eval");
+  if (shell !== undefined) return shell;
+  if (program === "source" || program === "." || /^[$`]/.test(program ?? "")) return program;
+  return words.find((w, i) => INTERPRETER.test(w) && !SCRIPT.test(positionals(words.slice(i + 1))[0] ?? ""));
 }
 
 /** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */
@@ -370,8 +403,9 @@ function envDir(args: string[]): string | undefined {
 
 /**
  * Read a command into its parts, each with the folder it runs in, and say what in it the parser can't follow. A
- * here-document body is data and is not read, unless a shell, `eval`, `source` or `.` in the command may run it as code:
- * then the whole text is read, body lines included (R29).
+ * here-document body is data and is not read, unless a runner in the command (runnerOf: a shell, `eval`, `source`, `.`,
+ * a program a variable or substitution names, an interpreter with no script file) may run it as code: then the whole
+ * text is read, body lines included (R29).
  */
 export function parseCommand(cwd: string, command: string, bodies = false): ParsedCommand {
   const segments: Segment[] = [];
@@ -393,13 +427,15 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
     return resolve(from, dir);
   };
-  for (const part of parts) {
+  for (const [k, part] of parts.entries()) {
     if (part === "(") { outer.push([here, previous, pushed]); pushed = [...pushed]; continue; }
     if (part === ")") { [here, previous, pushed] = outer.pop() ?? [here, previous, pushed]; continue; }
     const words = wordsOf(part, here);
     if (words.length === 0) continue;
     const at = programAt(words);
     const program = words[at];
+    // CDPATH changes where a relative cd goes, which the parser doesn't follow.
+    if (words.some((w) => w.startsWith("CDPATH="))) note("CDPATH");
     if (program === "cd" || program === "pushd" || program === "popd") {
       const args = words.slice(at + 1);
       let next = here;
@@ -426,7 +462,8 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       segments.push({ words, dir: here, git: here, cd: true });
       continue;
     }
-    const runs = words.find((w) => SHELL.test(w) || w === "eval") ?? (program === "source" || program === "." ? program : undefined);
+    // A part right after a `)` holds the words after a `$(...)` or `$((...))` (cut splits at its parentheses): no program.
+    const runs = runnerOf(words, parts[k - 1] === ")" ? undefined : program);
     if (runs !== undefined) {
       note(runs);
       shell = true;
