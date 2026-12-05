@@ -579,13 +579,18 @@ function handoverLines(e: Engine, ev: HookEvent): string[] {
   return [];
 }
 
+/** The fixed first line of a repository session's start context: the studio reads it as "the gates are live". */
+export const hooksActiveLine = (root: string) => `estack: hooks active in ${root}`;
+/** The same for a session at or inside a workspace. */
+export const workspaceActiveLine = (root: string) => `estack: hooks active in workspace ${root}`;
+
 export function sessionStart(e: Engine, ev: HookEvent): HookOutput {
   const head = "estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.";
   const open = listOpen(e).slice(0, MAX_CONTEXT_TASKS);
   const lines = open.length
     ? open.map((v) => `#${v.task.id} [${v.task.type}] ${v.task.title} (${v.task.branch}) next: ${v.next?.name ?? "none"}`)
     : ["no open tasks"];
-  return ctxOut("SessionStart", [head, ...lines, ...handoverLines(e, ev)].join("\n"));
+  return ctxOut("SessionStart", [hooksActiveLine(e.repo.root), head, ...lines, ...handoverLines(e, ev)].join("\n"));
 }
 
 /** Save an auto session handover before compaction, if the session has open tasks. Never blocks. */
@@ -691,7 +696,7 @@ export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookO
     // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
     // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
     if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
-    if (place.kind === "inside") return null;
+    if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
     return inCwdRepo(ev, deps, (e) => {
       switch (name) {
         case "session-start": return sessionStart(e, ev);

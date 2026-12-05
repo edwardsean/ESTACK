@@ -6,7 +6,7 @@ import {
   type MemberHandover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
 import {
-  FRESH_COMPACT_MS, MAX_CONTEXT_TASKS, MAX_LISTED_HANDOVERS, compactState, ctxOut, dur, promptLines, stillRunning, stopReasons,
+  FRESH_COMPACT_MS, MAX_CONTEXT_TASKS, MAX_LISTED_HANDOVERS, compactState, ctxOut, dur, promptLines, stillRunning, stopReasons, workspaceActiveLine,
   type HookEvent, type HookOutput,
 } from "./hooks";
 import { withMember, withRoot, type EngineDeps } from "./place";
@@ -68,7 +68,7 @@ function preCompact(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput 
 }
 
 function sessionStart(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
-  const lines = [`estack: workspace ${ws.root}. Rules follow the repository each action touches; pass repo to estack tools.`];
+  const lines = [workspaceActiveLine(ws.root), `estack: workspace ${ws.root}. Rules follow the repository each action touches; pass repo to estack tools.`];
   const briefs: string[] = [];
   for (const m of setUp(ws)) {
     try {

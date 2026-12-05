@@ -770,8 +770,11 @@ describe("the session's place", () => {
     expect(asks(a)).toMatchObject([{ task_id: null, tool_use_id: "tu1", action: "deploy" }]);
     expect(postBash(docs, "cd ../a && npm run deploy")).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: "cd ../a && npm run deploy" }]);
-    // The session hooks have no tasks to speak of, even with the cwd in a member.
-    for (const n of ["session-start", "user-prompt-submit", "pre-compact", "stop", "subagent-stop"]) {
+    // The session hooks have no tasks to speak of, even with the cwd in a member; session start says only that the hooks are active.
+    for (const cwd of [docs, a]) {
+      expect((hook("session-start", docs, { cwd, hook_event_name: "SessionStart", source: "startup" }) as any)?.hookSpecificOutput?.additionalContext, `session-start in ${cwd}`).toBe(`estack: hooks active in workspace ${ws}`);
+    }
+    for (const n of ["user-prompt-submit", "pre-compact", "stop", "subagent-stop"]) {
       for (const cwd of [docs, a]) expect(hook(n, docs, { cwd, hook_event_name: n, source: "startup" }), `${n} in ${cwd}`).toBeNull();
     }
     expect(existsSync(join(c, ".estack"))).toBe(false);
@@ -906,6 +909,7 @@ describe("the session hooks in an HQ session", () => {
     const r = hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" });
     expect(r.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(ctx(r).split("\n")).toEqual([
+      `estack: hooks active in workspace ${ws}`,
       `estack: workspace ${ws}. Rules follow the repository each action touches; pass repo to estack tools.`,
       `a: 2 open (feature #${mine.id} Cart [shop-cart] (yours))`,
       `b: 1 open (feature #${theirs.id} Search [search-box] (another session))`,
@@ -916,16 +920,16 @@ describe("the session hooks in an HQ session", () => {
     ]);
     // Another session's view of the same workspace: nothing is its own.
     const other = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup", session_id: "hq3" })).split("\n");
-    expect(other[1]).toBe(`a: 2 open (feature #${mine.id} Cart [shop-cart] (another session))`);
+    expect(other[2]).toBe(`a: 2 open (feature #${mine.id} Cart [shop-cart] (another session))`);
   });
 
   test("HQ SessionStart names a member whose estack it can't read, and still lists the others", () => {
     const { ws, b } = workspace();
     editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
     const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
-    expect(lines[1]).toBe("a: 0 open");
-    expect(lines[2]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
-    expect(lines[3]).toBe("not set up (agents can't change these here): c");
+    expect(lines[2]).toBe("a: 0 open");
+    expect(lines[3]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
+    expect(lines[4]).toBe("not set up (agents can't change these here): c");
   });
 
   test("HQ SessionStart still offers the handovers it can read when a member can't be opened, and says one may be missing", () => {

@@ -2,7 +2,7 @@ export type ErrorCode =
   | "NOT_OPTED_IN" | "NOT_A_REPO" | "NO_TASK" | "OUT_OF_ORDER" | "BAD_EVIDENCE"
   | "TASK_CLOSED" | "OWNER_ONLY" | "POLICY_INVALID" | "MAP_OFF" | "MAP_BROKEN"
   | "HELD" | "OVERLAP" | "DEPENDENCY"
-  | "NO_REPO" | "NOT_SET_UP" | "WRONG_REPO" | "NOT_YOURS" | "KEY_TAKEN" | "BAD_INPUT";
+  | "NO_REPO" | "NOT_SET_UP" | "WRONG_REPO" | "NOT_YOURS" | "KEY_TAKEN" | "BAD_INPUT" | "HOOKS_OFF";
 
 export class EngineError extends Error {
   constructor(public code: ErrorCode, message: string) {

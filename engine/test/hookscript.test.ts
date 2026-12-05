@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { copyFileSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
@@ -65,6 +65,14 @@ describe("the hook script, as shipped", { timeout: 60_000 }, () => {
       if (out !== "") expect(() => JSON.parse(out)).not.toThrow();
     });
   }
+
+  test("session-start prints a context that starts with the hooks-active line", () => {
+    const dir = repo();
+    const r = run("session-start", dir, { hook_event_name: "SessionStart", source: "startup" });
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout.trim());
+    expect(out.hookSpecificOutput.additionalContext.split("\n")[0]).toBe(`estack: hooks active in ${realpathSync(dir)}`);
+  });
 
   test("an approved Bash call is recorded once", () => {
     const dir = repo();

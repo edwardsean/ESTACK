@@ -69,6 +69,20 @@ function resumeInstructions(handover: Handover | null, views: { repo?: string; v
   return `Re-read every file listed in the handover before changing anything; do not trust a summary of code. Goal: ${goal}. Next: ${next}.`;
 }
 
+/** The tools that change a task: without the hook's stamp they fail rather than run unguarded. */
+const TASK_CHANGING = new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
+const HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
+
+/**
+ * The self-check for an engine tool call in a set-up repository (call it once the engine has opened): a call with no
+ * stamped actor means the hooks did not run. A task-changing tool throws HOOKS_OFF; a read tool gets the warning back.
+ */
+export function checkStamped(tool: string, actor: Actor | undefined): string | null {
+  if (actor !== undefined) return null;
+  if (TASK_CHANGING.has(tool)) throw new EngineError("HOOKS_OFF", HOOKS_OFF_MESSAGE);
+  return `hooks may be off: ${HOOKS_OFF_MESSAGE}`;
+}
+
 export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date } = {}): McpServer {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
 
@@ -78,7 +92,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
    * `repo`, unless `whole` takes it for the whole workspace. `mine` names the task the call changes, if any: the caller's
    * session must own or be bound to it (NOT_YOURS), checked before the tool runs. A repository session's `repo` must name its own repository.
    */
-  function tool<A extends { actor?: Actor; repo?: string }>(fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>, mine?: (a: A) => number | undefined) {
+  function tool<A extends { actor?: Actor; repo?: string }>(name: string, fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>, mine?: (a: A) => number | undefined) {
     return (args: A): Result => {
       let e: Engine | undefined;
       try {
@@ -97,6 +111,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
         }
         e = openEngine(hq ? hq.member.root : cwd, deps);
         if (hq) e.member = hq.member.name;
+        const warning = checkStamped(name, args.actor);
         const own = mine?.(args);
         if (own !== undefined) assertMayChange(e, actor.session_id, own, hq ? hq.member.name : basename(e.repo.root));
         const out = fn(e, args, actor, hq);
@@ -107,7 +122,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
             || ownsTask(e, actor.session_id, task_id);
           if (related) bindWorker(e, task_id, actor);
         }
-        return text(JSON.stringify(hq ? { ...(out as object), repo: hq.member.name } : out, null, 2));
+        return text(JSON.stringify(hq || warning ? { ...(out as object), ...(hq ? { repo: hq.member.name } : {}), ...(warning ? { warning } : {}) } : out, null, 2));
       } catch (x) {
         if (x instanceof EngineError) return text(`${x.code}: ${x.message}`, true);
         return text(`internal error: ${x instanceof Error ? x.message : String(x)}`, true);
@@ -145,7 +160,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       cwd: z.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
+  }, tool("start_task", (e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
     const area = typeof a.area === "string" ? [a.area] : a.area;
     // A feature's key is checked for form, then against other sessions' features (R20). A worker or a planned task
     // inherits its feature's key, which startTask checks, so it opens no other member.
@@ -173,7 +188,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
         task_id: z.number().int().optional(), cwd: z.string().optional().describe("the caller's working directory (stamped by the hook)"),
         repo: repoSchema, actor: actorSchema,
       },
-    }, tool((e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor, hq) =>
+    }, tool(name, (e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor, hq) =>
       runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id })));
   codeTool("context_for", "area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute");
   codeTool("find_existing", "description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words");
@@ -182,7 +197,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   server.registerTool("dismiss_duplicate", {
     description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
     inputSchema: { duplicate_id: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { duplicate_id: number; reason: string; actor?: Actor }, actor) =>
+  }, tool("dismiss_duplicate", (e, a: { duplicate_id: number; reason: string; actor?: Actor }, actor) =>
     dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })));
 
   server.registerTool("plan_tasks", {
@@ -198,13 +213,13 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       })),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { parent_task_id: number; tasks: PlanTaskInput[]; actor?: Actor }, actor) =>
+  }, tool("plan_tasks", (e, a: { parent_task_id: number; tasks: PlanTaskInput[]; actor?: Actor }, actor) =>
     planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })));
 
   server.registerTool("accept_overlap", {
     description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
     inputSchema: { a: z.number().int(), b: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { a: number; b: number; reason: string; actor?: Actor }, actor) => {
+  }, tool("accept_overlap", (e, a: { a: number; b: number; reason: string; actor?: Actor }, actor) => {
     acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
     return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
   }));
@@ -212,7 +227,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   server.registerTool("withdraw_task", {
     description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
     inputSchema: { task_id: z.number().int(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id: number; actor?: Actor }, actor) => {
+  }, tool("withdraw_task", (e, a: { task_id: number; actor?: Actor }, actor) => {
     const { worktree } = withdrawTask(e, a.task_id, actor);
     return { ...getTask(e, a.task_id), worktree };
   }));
@@ -220,7 +235,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   server.registerTool("status", {
     description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
     inputSchema: { task_id: z.number().int().optional(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id?: number; repo?: string; actor?: Actor }, actor) => {
+  }, tool("status", (e, a: { task_id?: number; repo?: string; actor?: Actor }, actor) => {
     refreshStatus(e);
     const mark = (v: TaskView) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
     return a.task_id !== undefined ? mark(getTask(e, a.task_id))
@@ -230,12 +245,12 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   server.registerTool("claim_status", {
     description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
     inputSchema: { path: z.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { path: string; actor?: Actor }) => claimStatus(e, a.path)));
+  }, tool("claim_status", (e, a: { path: string; actor?: Actor }) => claimStatus(e, a.path)));
 
   server.registerTool("allow_edit", {
     description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
     inputSchema: { task_id: z.number().int().describe("the task that may edit"), path: z.string(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id: number; path: string; reason: string; actor?: Actor }, actor) => {
+  }, tool("allow_edit", (e, a: { task_id: number; path: string; reason: string; actor?: Actor }, actor) => {
     allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
     return { allowed: { task_id: a.task_id, path: a.path } };
   }));
@@ -243,19 +258,19 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
   server.registerTool("claim_symbol", {
     description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
     inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
+  }, tool("claim_symbol", (e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
     claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), undefined, (a) => a.task_id));
 
   server.registerTool("complete_step", {
     description: "Complete the task's next step with evidence of the kind that step requires.",
     inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
+  }, tool("complete_step", (e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
     completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), undefined, (a) => a.task_id));
 
   server.registerTool("run_check", {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
     inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
-  }, tool((e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
+  }, tool("run_check", (e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
     const check = runCheck(e, {
       task_id: a.task_id, step: a.step, actor,
       timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
@@ -276,7 +291,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       cwd: z.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: HandoverArgs, actor) => {
+  }, tool("handover", (e, a: HandoverArgs, actor) => {
     const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
     const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
     return { ...h, next: HANDOVER_SAVED };
@@ -297,7 +312,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       cwd: z.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
       repo: repoSchema, actor: actorSchema,
     },
-  }, tool((e, a: { task_id?: number; handover_id?: number; cwd?: string; repo?: string; actor?: Actor }, actor) => {
+  }, tool("resume", (e, a: { task_id?: number; handover_id?: number; cwd?: string; repo?: string; actor?: Actor }, actor) => {
     const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
     return { handover, views, instructions: resumeInstructions(handover, views.map((view) => ({ view }))) };
   }, {

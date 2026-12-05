@@ -45,6 +45,22 @@ describe("mcp server", () => {
     expect(names).toEqual(["accept_overlap", "allow_edit", "claim_status", "claim_symbol", "complete_step", "context_for", "dismiss_duplicate", "find_existing", "handover", "plan_tasks", "resume", "run_check", "start_task", "status", "who_uses", "withdraw_task"]);
   });
 
+  test("an unstamped task-changing call is HOOKS_OFF", async () => {
+    const dir = initedRepo();
+    const { call } = await connect(dir);
+    const r = await call("complete_step", { task_id: 1, step: "plan", evidence: { kind: "note", text: "p" } });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^HOOKS_OFF:/);
+    const s = await call("status", {});
+    expect(s.isError).toBe(false);
+    expect(typeof JSON.parse(s.text).warning).toBe("string");
+    const stamped = await call("status", { actor: A });
+    expect(stamped.isError).toBe(false);
+    expect(JSON.parse(stamped.text).warning).toBeUndefined();
+    const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A });
+    expect(started.isError).toBe(false);
+  });
+
   test("dismiss_duplicate by the author is refused", async () => {
     const dir = initedRepo();
     const { call } = await connect(dir);
@@ -184,8 +200,8 @@ describe("mcp server", () => {
 
   test("an engine error comes back as isError, not a thrown exception", async () => {
     const { call } = await connect(initedRepo());
-    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d" })).text);
-    const r = await call("complete_step", { task_id: t.task.id, step: "implement", evidence: { kind: "commit", sha: "abcd" } });
+    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A })).text);
+    const r = await call("complete_step", { task_id: t.task.id, step: "implement", evidence: { kind: "commit", sha: "abcd" }, actor: A });
     expect(r.isError).toBe(true);
     expect(r.text.startsWith("OUT_OF_ORDER")).toBe(true);
   });

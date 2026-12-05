@@ -95,7 +95,7 @@ The rules: an edit to source needs an open task, which you start with `start_tas
 
 Two things follow for how you work. Name a gated action in one line before running it, so the prompt is expected rather than a surprise. And treat a denial as an answer, meaning report it and stop that line of work instead of rephrasing the command to slip the pattern. The owner override exists, and only the owner runs it. A gate that gets routed around is worse than no gate, because it still reports itself as passed.
 
-Where a gated action ran and nothing asked or denied, the hooks are not firing. Report that as a broken control rather than reading the silence as permission.
+A repository that has `.estack/policy.yaml` must show a line starting `estack: hooks active` at session start; a session without it, or an estack tool that answers `HOOKS_OFF`, has no working gates. Report it and do no gated work, rather than reading the silence as permission.
 
 In a repository with no `.estack/policy.yaml` none of this applies and no prompt appears. Do not tell a user their work is gated without checking that the file exists.
 

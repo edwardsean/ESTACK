@@ -306,15 +306,29 @@ describe("hooks", () => {
       const r = hook("session-start", dir, { hook_event_name: "SessionStart" });
       expect(r.hookSpecificOutput.hookEventName).toBe("SessionStart");
       const lines = ctx(r).split("\n");
-      expect(lines[0]).toBe("estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.");
-      expect(lines[1]).toMatch(new RegExp(`^#${id} \\[feature\\] t \\(.+\\) next: plan$`));
+      expect(lines[1]).toBe("estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.");
+      expect(lines[2]).toMatch(new RegExp(`^#${id} \\[feature\\] t \\(.+\\) next: plan$`));
+    });
+
+    test("the session-start context starts with the hooks-active line on every source", () => {
+      const dir = repo();
+      const main = realpathSync(dir);
+      const wt = join(tempDir("estack-wt-"), "wt");
+      execFileSync("git", ["worktree", "add", "-b", "side", wt], { cwd: dir, stdio: "ignore" });
+      mkdirSync(join(dir, "sub"));
+      for (const source of ["startup", "resume", "clear", "compact"]) {
+        for (const cwd of [dir, wt, join(dir, "sub")]) {
+          const text = ctx(hook("session-start", cwd, { hook_event_name: "SessionStart", source }));
+          expect(text.split("\n")[0]).toBe(`estack: hooks active in ${main}`);
+        }
+      }
     });
 
     test("session start with no tasks still states the rules", () => {
       const dir = repo();
       const lines = ctx(hook("session-start", dir, { hook_event_name: "SessionStart" })).split("\n");
-      expect(lines[0]).toContain("opted in");
-      expect(lines[1]).toBe("no open tasks");
+      expect(lines[1]).toContain("opted in");
+      expect(lines[2]).toBe("no open tasks");
     });
 
     test("prompt submit shows the bound task's next step, else nothing", () => {
@@ -744,6 +758,18 @@ describe("hooks: the script in a workspace", () => {
     // No CLAUDE_PROJECT_DIR: the hook input's cwd starts the walk.
     expect(run("Edit", member, undefined).started).toBe(true);
     expect(run("Edit", member, "").started).toBe(true);
+  });
+
+  test("a session at the workspace says so first; one inside it in no repository gets that one line", () => {
+    const { ws } = marked();
+    mkdirSync(join(ws, "docs"));
+    const real = realpathSync(ws);
+    const start = (cwd: string, source: string) =>
+      (runHook("session-start", { hook_event_name: "SessionStart", session_id: S, cwd, source }, { exec: fakeExec({}) }) as any)?.hookSpecificOutput?.additionalContext as string;
+    for (const source of ["startup", "resume", "clear", "compact"]) {
+      expect(start(ws, source).split("\n")[0]).toBe(`estack: hooks active in workspace ${real}`);
+      expect(start(join(ws, "docs"), source)).toBe(`estack: hooks active in workspace ${real}`);
+    }
   });
 
   test("the script stays dormant in an unmarked folder of repositories", () => {
