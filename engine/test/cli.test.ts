@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "../src/cli";
@@ -54,6 +54,44 @@ describe("cli", () => {
     const r = JSON.parse(out) as { isError: boolean; text: string };
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^unknown tool allow_edit|not offered/);
+  });
+
+  test("capabilities --json names the six features, runs with CLAUDECODE set, and writes no state", () => {
+    const dir = makeRepo();
+    for (const args of [["capabilities", "--json"], ["capabilities"]]) {
+      const r = run(dir, args, { CLAUDECODE: "1" });
+      expect(r.status).toBe(0);
+      expect(r.err).toBe("");
+      if (args.length === 2) {
+        expect(JSON.parse(r.out)).toEqual({ ok: true, capabilities: ["hooks-main-checkout", "hooks-active-line", "auto-when-verified",
+          "json-cancel-skip", "resume-binds-workers", "gate-events"] });
+      } else expect(r.out).toContain("gate-events");
+    }
+    expect(existsSync(join(dir, ".estack"))).toBe(false);
+    const { dir: d2 } = setup();
+    const db = join(d2, ".estack", "state.db");
+    const before = statSync(db).mtimeMs;
+    expect(run(d2, ["capabilities", "--json"], { CLAUDECODE: "1" }).status).toBe(0);
+    expect(statSync(db).mtimeMs).toBe(before);
+  });
+
+  test("cancel --json and skip --json print the spec's shapes; a refusal is {ok:false} with exit 1", () => {
+    const { dir, id } = setup();
+    const s = run(dir, ["skip", "--task", String(id), "--step", "plan", "--reason", "r", "--json"]);
+    expect(s.status).toBe(0);
+    expect(JSON.parse(s.out)).toEqual({ ok: true, task_id: id, step: "plan", closed: false });
+    const bad = run(dir, ["skip", "--task", String(id), "--step", "verify", "--reason", "r", "--json"]);
+    expect(bad.status).toBe(1);
+    expect(JSON.parse(bad.out)).toMatchObject({ ok: false, code: "OUT_OF_ORDER" });
+    const c = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"]);
+    expect(c.status).toBe(0);
+    expect(JSON.parse(c.out)).toEqual({ ok: true, task_id: id, cancelled: [id], kept_worktrees: [] });
+    const again = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"]);
+    expect(again.status).toBe(1);
+    expect(JSON.parse(again.out)).toMatchObject({ ok: false, code: "TASK_CLOSED" });
+    const agent = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"], { CLAUDECODE: "1" });
+    expect(agent.status).toBe(1);
+    expect(JSON.parse(agent.out).ok).toBe(false);
   });
 
   test("map-hook with the map off does nothing and exits 0", () => {

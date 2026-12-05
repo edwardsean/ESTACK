@@ -69,6 +69,12 @@ describe("hooks", () => {
     expect(edit(dir, join(dir, "docs/x.md"))).toBeNull();
   });
 
+  test("setup's governance write with no task is not denied", () => {
+    const dir = repo();
+    expect(edit(dir, join(dir, ".claude/enterprise/governance.json"))).toBeNull();
+    expect(edit(dir, ".claude/enterprise/knowledge-index.json")).toBeNull();
+  });
+
   test("edit outside the repo is allowed with no output", () => {
     const dir = repo();
     const other = tempDir("estack-other-");
@@ -439,7 +445,7 @@ describe("hooks", () => {
       test("prompt submit suggests a handover once per step above the threshold", () => {
         const dir = repo();
         const id = task(dir);
-        const transcript_path = usage(dir, 120000);
+        const transcript_path = usage(dir, 600000);
         const first = ctx(hook("user-prompt-submit", dir, { hook_event_name: "UserPromptSubmit", transcript_path }));
         expect(first).toContain(`estack: task #${id} next step: plan`);
         expect(first).toContain("estack: context is 60% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.");
@@ -551,6 +557,18 @@ describe("hooks", () => {
         expect(text).toContain("estack: context is 66% full.");
       });
 
+      test("an unreadable context logs context_unknown once per session", () => {
+        const dir = repo();
+        task(dir);
+        const none = join(dir, "empty.jsonl");
+        writeFileSync(none, JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 0 } } }) + "\n");
+        for (let i = 0; i < 3; i++) hook("user-prompt-submit", dir, { hook_event_name: "UserPromptSubmit", transcript_path: none });
+        hook("user-prompt-submit", dir, { hook_event_name: "UserPromptSubmit", transcript_path: none, session_id: "other" });
+        const r = rows(dir, "SELECT payload_json FROM events WHERE kind = 'context_unknown' ORDER BY id").map((x) => JSON.parse(x.payload_json));
+        expect(r.filter((p) => p.session_id === S)).toHaveLength(1);
+        expect(r[0].reason).toEqual(expect.any(String));
+      });
+
       test("I2 the waiting list stops at 10 handovers with a +N more line", () => {
         const dir = repo();
         for (let i = 0; i < 12; i++) { task(dir, `sess-${i}`); save(dir, `sess-${i}`, { goal: `g${i}` }); }
@@ -570,7 +588,7 @@ describe("hooks", () => {
       test("M3 after a resume the new session is nudged on a step the old one was already nudged on", () => {
         const dir = repo();
         const id = task(dir);
-        const transcript_path = usage(dir, 120000);
+        const transcript_path = usage(dir, 600000);
         expect(ctx(hook("user-prompt-submit", dir, { hook_event_name: "UserPromptSubmit", transcript_path }))).toContain("context is 60% full");
         save(dir, S, { goal: "g" });
         withEngine(dir, (e) => consumeHandover(e, { session_id: "B" }));

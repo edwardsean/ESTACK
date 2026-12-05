@@ -721,6 +721,15 @@ export function promptLines(e: Engine, ev: HookEvent, repo?: string): string[] {
        AND json_extract(payload_json, '$.task_id') = ? AND json_extract(payload_json, '$.step') = ? LIMIT 1`,
     ).get(ev.session_id, v.task.id, v.next!.name);
     const ratio = seen ? null : contextRatio(ev.transcript_path, window_tokens);
+    if (ratio === null && !seen) {
+      // Say once per session that the reading failed; the hook runs on every prompt.
+      const said = e.db.prepare("SELECT 1 FROM events WHERE kind = 'context_unknown' AND json_extract(payload_json, '$.session_id') = ? LIMIT 1").get(ev.session_id);
+      if (!said) {
+        logEvent(e, actorOf(ev), "context_unknown", v.task.id, {
+          session_id: ev.session_id, reason: ev.transcript_path ? "no readable usage in the transcript" : "no transcript path",
+        });
+      }
+    }
     if (ratio !== null && ratio >= threshold) {
       logEvent(e, actorOf(ev), "handover_suggested", v.task.id, { session_id: ev.session_id, task_id: v.task.id, step: v.next!.name, ratio });
       lines.push(`estack: context is ${Math.round(ratio * 100)}% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.`);

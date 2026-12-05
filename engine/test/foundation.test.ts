@@ -216,6 +216,12 @@ test("claims allow one active holder per target", () => {
   db.close();
 });
 
+test("the template exempts setup's governance files, and the handover window defaults to 1M", () => {
+  expect(parsePolicy(DEFAULT_POLICY_YAML).exempt_paths).toContain(".claude/enterprise/**");
+  expect(parsePolicy(DEFAULT_POLICY_YAML).handover.window_tokens).toBe(1000000);
+  expect(DEFAULT_POLICY_YAML).toContain("window_tokens: 1000000");
+});
+
 test("policy has claims.exempt and worktree_setup defaults", () => {
   const p = parsePolicy(DEFAULT_POLICY_YAML);
   expect(p.claims.exempt).toEqual(["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb",

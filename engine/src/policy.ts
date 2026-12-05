@@ -36,8 +36,8 @@ const PolicySchema = z.object({
   commands: z.object({ test: z.string().optional(), verify: z.string().optional(), worktree_setup: z.string().optional() }).default({}),
   handover: z.object({
     threshold: z.number().gt(0).max(1).default(0.5),
-    window_tokens: z.number().int().positive().default(200000),
-  }).default({ threshold: 0.5, window_tokens: 200000 }),
+    window_tokens: z.number().int().positive().default(1000000),
+  }).default({ threshold: 0.5, window_tokens: 1000000 }),
   code_map: z.object({ enabled: z.boolean().default(false), exclude: strings.default([]) }).default({ enabled: false, exclude: [] }),
   claims: z.object({ exempt: strings.default(DEFAULT_CLAIMS_EXEMPT) }).default({ exempt: DEFAULT_CLAIMS_EXEMPT }),
 });
@@ -82,7 +82,7 @@ task_types:
   refactor: [plan, reuse_check, implement, test, verify, pr]
   spike:    [explore, report]          # no code merged
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
-exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**"]   # editable with no task
+exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"
@@ -94,7 +94,7 @@ code_map:                 # Graphify code map (section 9 of the design)
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use
-#   window_tokens: 200000 # size of the context window
+#   window_tokens: 1000000 # size of the context window
 `.trimStart();
 }
 

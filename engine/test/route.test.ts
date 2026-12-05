@@ -255,6 +255,15 @@ describe("reads follow the repository they touch", () => {
   });
 });
 
+describe("estack capabilities", () => {
+  test("an agent's estack capabilities --json is not denied by the Bash gate", () => {
+    const dir = makeRepo();
+    initRepo(dir);
+    for (const c of ["estack capabilities --json", "estack capabilities"]) expect(decision(bash(dir, c))).not.toBe("deny");
+    expect(decision(bash(dir, "estack skip --task 1 --step plan --reason x"))).toBe("deny");
+  });
+});
+
 describe("Bash follows its named folder", () => {
   test("a push from a feature worktree in a member needs that member's verify evidence", () => {
     const { ws, a, b } = workspace();

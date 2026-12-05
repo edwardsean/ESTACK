@@ -31121,7 +31121,7 @@ task_types:
   refactor: [plan, reuse_check, implement, test, verify, pr]
   spike:    [explore, report]          # no code merged
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
-exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**"]   # editable with no task
+exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"
@@ -31133,7 +31133,7 @@ code_map:                 # Graphify code map (section 9 of the design)
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use
-#   window_tokens: 200000 # size of the context window
+#   window_tokens: 1000000 # size of the context window
 `.trimStart();
 }
 function initRepo(cwd, opts = {}) {
@@ -31190,8 +31190,8 @@ var init_policy = __esm({
       commands: external_exports.object({ test: external_exports.string().optional(), verify: external_exports.string().optional(), worktree_setup: external_exports.string().optional() }).default({}),
       handover: external_exports.object({
         threshold: external_exports.number().gt(0).max(1).default(0.5),
-        window_tokens: external_exports.number().int().positive().default(2e5)
-      }).default({ threshold: 0.5, window_tokens: 2e5 }),
+        window_tokens: external_exports.number().int().positive().default(1e6)
+      }).default({ threshold: 0.5, window_tokens: 1e6 }),
       code_map: external_exports.object({ enabled: external_exports.boolean().default(false), exclude: strings.default([]) }).default({ enabled: false, exclude: [] }),
       claims: external_exports.object({ exempt: strings.default(DEFAULT_CLAIMS_EXEMPT) }).default({ exempt: DEFAULT_CLAIMS_EXEMPT })
     });
@@ -49830,7 +49830,8 @@ function contextTokens(transcriptPath) {
       const u = o.message?.usage;
       if (!u || typeof u !== "object") continue;
       const num2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
-      return num2(u.input_tokens) + num2(u.cache_read_input_tokens) + num2(u.cache_creation_input_tokens);
+      const total = num2(u.input_tokens) + num2(u.cache_read_input_tokens) + num2(u.cache_creation_input_tokens);
+      if (total > 0) return total;
     }
     return null;
   } catch {
@@ -50548,6 +50549,15 @@ function promptLines(e, ev, repo) {
        AND json_extract(payload_json, '$.task_id') = ? AND json_extract(payload_json, '$.step') = ? LIMIT 1`
     ).get(ev.session_id, v.task.id, v.next.name);
     const ratio = seen ? null : contextRatio(ev.transcript_path, window_tokens);
+    if (ratio === null && !seen) {
+      const said = e.db.prepare("SELECT 1 FROM events WHERE kind = 'context_unknown' AND json_extract(payload_json, '$.session_id') = ? LIMIT 1").get(ev.session_id);
+      if (!said) {
+        logEvent(e, actorOf(ev), "context_unknown", v.task.id, {
+          session_id: ev.session_id,
+          reason: ev.transcript_path ? "no readable usage in the transcript" : "no transcript path"
+        });
+      }
+    }
     if (ratio !== null && ratio >= threshold) {
       logEvent(e, actorOf(ev), "handover_suggested", v.task.id, { session_id: ev.session_id, task_id: v.task.id, step: v.next.name, ratio });
       lines2.push(`estack: context is ${Math.round(ratio * 100)}% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.`);
@@ -50907,8 +50917,9 @@ var USAGE = `usage: estack <command>
   workspace init [folder] [--json]                   (mark a folder of repositories as a workspace)
   handovers [--json]                                 (pending handovers)
   run --task <id> --step <test|verify> [--timeout <sec>]
-  skip --task <id> --step <name> --reason <text> [--repo <name|path>]   (owner only)
-  cancel --task <id> --reason <text> [--repo <name|path>]               (owner only)
+  skip --task <id> --step <name> --reason <text> [--repo <name|path>] [--json]   (owner only)
+  cancel --task <id> --reason <text> [--repo <name|path>] [--json]               (owner only)
+  capabilities [--json]                              (what this engine supports)
   override <action> --reason <text> [--task <id>] [--repo <name|path>]  (owner only)
   allow --task <id> --path <path> --reason <text> [--repo <name|path>] [--json]   (owner only: let a task edit a held file)
   allow --task <a> --with <b> --reason <text> [--repo <name|path>] [--json]       (owner only: accept an overlap between two tasks)
@@ -50919,6 +50930,7 @@ var USAGE = `usage: estack <command>
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
   tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
+var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events"];
 var Usage = class extends Error {
 };
 var runHookDeny = (reason) => ({
@@ -51250,25 +51262,33 @@ function dispatch(cmd, rest, io) {
       return r.ok ? 0 : 3;
     }
     case "skip": {
-      const { opt } = parse4(rest, ["task", "step", "reason", "repo"]);
+      const { opt, bool } = parse4(rest, ["task", "step", "reason", "repo"], ["json"]);
       const a = { task_id: num(need(opt, "task"), "--task"), step: need(opt, "step"), reason: need(opt, "reason") };
-      assertOwner(io.env);
-      withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
-      io.out(`skipped ${a.step} on task ${a.task_id}
-`);
-      return 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const v = withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
+        return { fields: { task_id: a.task_id, step: a.step, closed: v.task.status === "done" }, text: `skipped ${a.step} on task ${a.task_id}
+` };
+      });
     }
     case "cancel": {
-      const { opt } = parse4(rest, ["task", "reason", "repo"]);
+      const { opt, bool } = parse4(rest, ["task", "reason", "repo"], ["json"]);
       const a = { task_id: num(need(opt, "task"), "--task"), reason: need(opt, "reason") };
-      assertOwner(io.env);
-      const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
-      io.out(`cancelled task ${a.task_id}
-`);
-      for (const id of r.cancelled.filter((x) => x !== a.task_id)) io.out(`cancelled task ${id} (under #${a.task_id})
-`);
-      for (const k of r.kept_worktrees) io.out(`kept worktree: ${k.path} (#${k.task_id} ${k.title}): ${k.reason}
-`);
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
+        let text2 = `cancelled task ${a.task_id}
+`;
+        for (const id of r.cancelled.filter((x) => x !== a.task_id)) text2 += `cancelled task ${id} (under #${a.task_id})
+`;
+        for (const k of r.kept_worktrees) text2 += `kept worktree: ${k.path} (#${k.task_id} ${k.title}): ${k.reason}
+`;
+        return { fields: { task_id: a.task_id, cancelled: r.cancelled, kept_worktrees: r.kept_worktrees }, text: text2 };
+      });
+    }
+    case "capabilities": {
+      const { bool } = parse4(rest, [], ["json"]);
+      io.out(bool.has("json") ? JSON.stringify({ ok: true, capabilities: CAPABILITIES }) + "\n" : CAPABILITIES.join("\n") + "\n");
       return 0;
     }
     case "override": {
