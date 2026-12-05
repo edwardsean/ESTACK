@@ -49,7 +49,8 @@ describe("cli", () => {
     const { dir } = setup();
     let out = "";
     main(["tool", "allow_edit"], { cwd: dir, env: { ESTACK_TOOL_TOKEN: "x" }, out: (s) => (out += s), err: () => {}, stdin: "{}" });
-    await new Promise((r) => setTimeout(r, 200));
+    const deadline = Date.now() + 10_000;
+    while (out === "" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     const r = JSON.parse(out) as { isError: boolean; text: string };
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^unknown tool allow_edit|not offered/);
