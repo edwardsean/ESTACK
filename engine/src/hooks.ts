@@ -12,8 +12,8 @@ import { openEngine, ownerCommand, type Engine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
-  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, gitInits, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
-  segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
+  SETUP_MENTION, builtinDenyParsed, classifyParsed, commandFolder, gitCall, gitInits, isExempt, isProtected, parseCommand, positionals, programOf,
+  readCommand, readingMatches, segmentsFolder, setupTargets, strictest, type CommandVerdict, type ParsedCommand, type Reading, type Segment, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
@@ -149,7 +149,8 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
 }
 
 /**
- * What a `git push` or `gh pr create` command pushes, judged on its first push part. `branch` is the local branch: the
+ * What a `git push` or `gh pr create` command pushes, judged on its first push part (among the parts of the strings it
+ * runs too, readCommand). `branch` is the local branch: the
  * ref `git push` names (the source side of `src:dst`) or the `--head`/`-H` `gh pr create` names, else the current branch
  * of the checkout it runs in. A leading `cd <dir>` moves that checkout for the later segments, as `git -C <dir>` does for
  * its own; `dir` is that checkout, where the branch's head is read. `dest` is the remote branch a refspec or a delete
@@ -161,7 +162,7 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
 function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const current = (dir: string) =>
     runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  const parts = shellSegments(cwd, command);
+  const parts = readCommand(parseCommand(cwd, command)).segments;
   const pushes = parts.filter((p) => !p.cd && pushPart(p.words) !== null);
   const first = pushes[0];
   if (first === undefined) {
@@ -202,20 +203,20 @@ type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "ta
 /** `git push` options that send refs beyond the ones named. */
 const MORE_REFS = new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
 
-/** A part's push: `gh pr create` (args after it) or `git push` (args after `push`), else null. */
+/**
+ * A part's push, by its program and subcommand (past wrappers): `gh pr create` (args after it) or `git push` (args after
+ * `push`, git's global options allowed before it), else null.
+ */
 function pushPart(words: string[]): { pr: boolean; args: string[] } | null {
-  const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
-  const pr = words.indexOf("pr", gh);
-  if (gh >= 0 && pr > gh && words[pr + 1] === "create") return { pr: true, args: words.slice(pr + 2) };
-  const git = words.findIndex((w) => /(^|\/)git$/.test(w));
-  const at = words.indexOf("push");
-  if (git < 0 || at < git) return null;
-  return { pr: false, args: words.slice(at + 1) };
+  const at = programOf(words);
+  if (/(^|\/)gh$/.test(words[at] ?? "") && words[at + 1] === "pr" && words[at + 2] === "create") return { pr: true, args: words.slice(at + 3) };
+  const git = gitCall(words);
+  return git?.sub === "push" ? { pr: false, args: git.args } : null;
 }
 
 const bashCommand = (ev: HookEvent): string => (typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "");
 const blocked = (v: Extract<CommandVerdict, { kind: "deny" }>) =>
-  `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
+  `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})${v.why ? `: ${v.why}` : ""}`;
 const mainSessionOnly = (action: string) =>
   `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
 
@@ -234,9 +235,9 @@ function logOnce(e: Engine, ev: HookEvent, kind: "auto_allowed" | "gate_denied",
   logEvent(e, actorOf(ev), kind, taskId, { tool_use_id: id ?? null, ...payload });
 }
 
-function preBash(e: Engine, ev: HookEvent): HookOutput {
+function preBash(e: Engine, ev: HookEvent, parsed: ParsedCommand): HookOutput {
   const command = bashCommand(ev);
-  const v = classifyCommand(command, e.policy);
+  const v = classifyParsed(parsed, command, e.policy);
   if (v.kind === "none") return null;
   if (v.kind === "deny") return deny(blocked(v));
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
@@ -345,10 +346,6 @@ function routeRead(ev: HookEvent, deps: EngineDeps): HookOutput {
   return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
 }
 
-/** Whether a command, as given or normalised, matches one of the patterns, as classifyCommand matches a policy's. */
-const matchesAny = (command: string, patterns: readonly string[]): boolean =>
-  [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
-
 /** What agents can't do in another member of the workspace that has no estack. */
 const REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
 const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
@@ -431,7 +428,7 @@ function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segmen
 function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | null {
   if (!place.workspace) return null;
   for (const s of segments) {
-    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    if (s.cd || !readingMatches({ segments: [s], texts: [] }, REPO_CHANGES)) continue;
     const t = targetOf(s.git);
     if (t.kind !== "repo" || t.set_up || (place.kind === "repo" && place.root === t.root)) continue;
     if (memberOf(place.workspace, t.root)) return t.root;
@@ -484,14 +481,14 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
  * the call's tool_use_id, in each member whose own verdict was that ask. A push there names no repository to check: any
  * `git push`, and any command a member's git_push patterns match, whatever that policy asks first.
  */
-function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
+function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps, parsed: ParsedCommand, read: Reading): HookOutput {
   const command = bashCommand(ev);
   const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
-    member: m, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
+    member: m, v: classifyParsed(parsed, command, e.policy), push: readingMatches(read, e.policy.patterns.git_push ?? []),
   })));
   const v = strictest(verdicts.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
-  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
+  if (readingMatches(read, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { member, v: own } of verdicts) {
@@ -500,17 +497,21 @@ function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOut
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
 
-/** Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). */
+/**
+ * Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). Each part is
+ * judged by its words, the parts of the strings it runs too (readCommand, spec 17.7).
+ */
 function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const command = bashCommand(ev);
   const parsed = parseCommand(ev.cwd, command);
   const owners = setupDenial(place, ev, deps, parsed);
   if (owners !== null) return deny(owners);
-  const builtin = builtinDeny(command);
+  const builtin = builtinDenyParsed(parsed, command);
   if (builtin) return deny(blocked(builtin));
   const off = workspaceOffDenial(place, ev, parsed.segments);
   if (off !== null) return deny(off);
-  const bare = bareMemberChanged(place, parsed.segments);
+  const read = readCommand(parsed);
+  const bare = bareMemberChanged(place, read.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
@@ -519,11 +520,11 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
     const member = place.kind === "repo" ? undefined : memberOf(place.workspace, to.root)?.name;
     return withRoot(to.root, deps, (e) => {
       e.member = member;
-      return preBash(e, ev);
+      return preBash(e, ev, parsed);
     });
   }
-  if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
-  return preBashMembers(to.workspace, ev, deps);
+  if (to.kind === "no_estack") return readingMatches(read, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
+  return preBashMembers(to.workspace, ev, deps, parsed, read);
 }
 
 /** PostToolUse records the owner's approval where PreToolUse recorded the call's ask. */

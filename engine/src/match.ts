@@ -52,16 +52,24 @@ export function normaliseCommand(command: string): string {
   return command.replace(/\s+/g, " ").replace(GIT_GLOBAL_RE, "git");
 }
 
-/** `git commit -n` (and clusters like `-anm`) is the short form of --no-verify. */
+/** `git commit -n` (and clusters like `-anm`) as text: the short form of --no-verify, for a command the parser can't follow. */
 const COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 
 export type CommandVerdict =
   | { kind: "none" }
-  | { kind: "deny"; action: string; pattern: string; hardcoded: boolean }
+  /** `why`, when set, says what the denial protects and how to run the command instead. */
+  | { kind: "deny"; action: string; pattern: string; hardcoded: boolean; why?: string }
   | { kind: "ask"; action: string; pattern: string }
   /** An action in the policy's auto_when_verified: it runs without asking on the commit verify passed on (spec 17.6). */
   | { kind: "verified"; action: string; pattern: string };
 
+type Deny = Extract<CommandVerdict, { kind: "deny" }>;
+
+/**
+ * The built-in denials as text patterns, matched (case-insensitive) only against the text of a command the parser can't
+ * follow (readCommand): there a mention is enough, as before spec 17.7. Every command it can follow meets the word
+ * rules (builtinWordDeny) instead.
+ */
 export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
@@ -85,12 +93,9 @@ export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> 
   { action: "disable_hooks", pattern: "*CLAUDECODE*" },
 ];
 
-/**
- * estack's own denials, which need no policy: the engine's state, the workspace marker, owner commands and hooks (case-insensitive). Checked
- * against the raw command and its normalised form; either matching counts.
- */
-export function builtinDeny(command: string): Extract<CommandVerdict, { kind: "deny" }> | null {
-  const forms = [command, normaliseCommand(command)];
+/** HARDCODED_DENY and the `git commit -n` text, on a text and its normalised form; either matching counts. */
+function builtinTextDeny(text: string): Deny | null {
+  const forms = [text, normaliseCommand(text)];
   for (const h of HARDCODED_DENY) {
     if (forms.some((c) => commandMatches(c, h.pattern, true))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
@@ -100,32 +105,17 @@ export function builtinDeny(command: string): Extract<CommandVerdict, { kind: "d
   return null;
 }
 
-/**
- * The built-in denials, then policy deny, then policy ask, then auto_when_verified (case-sensitive). An ask wins over a
- * verified action, so a command that also does something the owner must approve is asked.
- * Each is checked against the raw command and its normalised form; either matching counts.
- */
+/** The folder a command read without one (builtinDeny, classifyCommand) is taken to run in. */
+const NO_FOLDER = "/";
+
+/** builtinDenyParsed of a command, read as run in no particular folder. */
+export function builtinDeny(command: string): Deny | null {
+  return builtinDenyParsed(parseCommand(NO_FOLDER, command), command);
+}
+
+/** classifyParsed of a command, read as run in no particular folder. */
 export function classifyCommand(command: string, policy: Policy): CommandVerdict {
-  const builtin = builtinDeny(command);
-  if (builtin) return builtin;
-  const forms = [command, normaliseCommand(command)];
-  const any = (pattern: string) => forms.some((c) => commandMatches(c, pattern));
-  for (const action of policy.actions.deny) {
-    for (const pattern of policy.patterns[action] ?? []) {
-      if (any(pattern)) return { kind: "deny", action, pattern, hardcoded: false };
-    }
-  }
-  for (const action of policy.actions.ask) {
-    for (const pattern of policy.patterns[action] ?? []) {
-      if (any(pattern)) return { kind: "ask", action, pattern };
-    }
-  }
-  for (const action of policy.actions.auto_when_verified) {
-    for (const pattern of policy.patterns[action] ?? []) {
-      if (any(pattern)) return { kind: "verified", action, pattern };
-    }
-  }
-  return { kind: "none" };
+  return classifyParsed(parseCommand(NO_FOLDER, command), command, policy);
 }
 
 /** The strictest of several verdicts: a deny, then an ask, then a verified action, then none. The first of a kind wins. */
@@ -140,8 +130,9 @@ export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
  * runs its command in <dir>. `git` is the folder its git runs in, after git's `-C` options. A `cd`, `pushd` or `popd`
  * part is kept, flagged `cd`, with `dir` the folder it moved to. `unfollowed` names the first thing the parser can't
  * follow in this part or an earlier one (or an unterminated quote anywhere), or is null: what may have decided its folder.
+ * `runner` is set when something in the part may run text as code (runnerOf): that word.
  */
-export interface Segment { words: string[]; dir: string; git: string; cd: boolean; unfollowed: string | null }
+export interface Segment { words: string[]; dir: string; git: string; cd: boolean; unfollowed: string | null; runner?: string }
 
 /**
  * A command as the parser read it. `opaque` names the first thing in it the parser can't follow, or is null: a runner
@@ -606,7 +597,7 @@ export function parseCommand(cwd: string, command: string, bodies = false): Pars
       if (words[i] === "-C" && words[i + 1] !== undefined) git = folder(git, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git, cd: false, unfollowed: opaque });
+    segments.push({ words, dir, git, cd: false, unfollowed: opaque, ...(runs === undefined ? {} : { runner: runs }) });
   }
   if (shell && !bodies && text !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text };
@@ -711,6 +702,400 @@ export function gitInits(segments: Segment[]): { folders: string[]; followed: bo
 /** The first of setupTargets in a command, or null. */
 export function setupTarget(cwd: string, command: string): SetupTarget | null {
   return setupTargets(shellSegments(cwd, command))[0] ?? null;
+}
+
+// ---- The command gate reads each command's own words, not its text (spec 17.7).
+
+/** Where the program a part runs is: past shell keywords, assignments, `builtin`, `command` and wrappers (WRAPPERS). */
+export function programOf(words: string[]): number {
+  return runAt(words, programAt(words));
+}
+
+/** The git a part runs: its global options (with their values), its subcommand and the words after that. */
+export interface GitCall { globals: string[]; sub: string | undefined; args: string[] }
+
+/** The git a part runs as its program (past wrappers), or null. */
+export function gitCall(words: string[]): GitCall | null {
+  const g = programOf(words);
+  if (!/(^|\/)git$/i.test(words[g] ?? "")) return null;
+  let i = g + 1;
+  for (; i < words.length && words[i].startsWith("-"); i++) if (GIT_VALUE_OPTS.has(words[i])) i++;
+  return { globals: words.slice(g + 1, i), sub: words[i], args: words.slice(i + 1) };
+}
+
+/** How deep a string run by a string is read as a command; past it, the string is matched as text. */
+const MAX_DEPTH = 4;
+/** ssh options that take the next word as their value. */
+const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
+/** Shell options that take the next word as their value. */
+const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+
+/**
+ * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
+ * (`<<<`), and the command `ssh <host>` sends. "followed" is a shell fed a here-document, whose body parseCommand already
+ * read as commands. "unfollowed" is any other runner (runnerOf): a shell given a script, a pipe or a file, an
+ * interpreter, `source`, a program a variable names. null: the part runs no string.
+ */
+function runString(s: Segment): { string: string } | "followed" | "unfollowed" | null {
+  const { words } = s;
+  const at = programAt(words);
+  const run = runAt(words, at);
+  const program = words[run] ?? "";
+  if (basename(program) === "ssh") {
+    let k = run + 1;
+    for (; k < words.length && words[k].startsWith("-"); k++) if (words[k].length === 2 && SSH_VALUES.includes(words[k][1])) k++;
+    if (k + 1 < words.length) return { string: words.slice(k + 1).join(" ") };
+  }
+  if (s.runner === undefined) return null;
+  const e = words.slice(at, run).indexOf("eval");
+  if (e >= 0) return { string: words.slice(at + e + 1).join(" ") };
+  if (!SHELL.test(program) && !/^\$\{?SHELL\}?$/.test(program)) return "unfollowed";
+  let c = false;
+  for (let k = run + 1; k < words.length; k++) {
+    const w = words[k];
+    if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
+    if (/^\d*<</.test(w)) return "followed";
+    if (SHELL_VALUES.has(w)) k++;
+    else if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
+    else return c ? { string: w } : "unfollowed";
+  }
+  return "unfollowed";
+}
+
+/**
+ * A command as the gate reads it. `segments` are its parts, then the parts of each string a part runs (runString), read
+ * as a command run in that part's folder, to MAX_DEPTH. `texts` are what the parser can't follow, matched as text as
+ * before spec 17.7: the text of a command (or string) with an unterminated quote, a command or process substitution, or
+ * a runner whose string it can't read; and a string past MAX_DEPTH.
+ */
+export interface Reading { segments: Segment[]; texts: string[] }
+
+export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { segments: [], texts: [] }): Reading {
+  let unfollowed = parsed.opaque === "an unterminated quote" || shellText(parsed.text).substitution;
+  for (const s of parsed.segments) {
+    into.segments.push(s);
+    if (s.cd) continue;
+    const r = runString(s);
+    if (r === "unfollowed") unfollowed = true;
+    else if (r !== null && r !== "followed") {
+      if (depth >= MAX_DEPTH) into.texts.push(r.string);
+      else readCommand(parseCommand(s.dir, r.string), depth + 1, into);
+    }
+  }
+  if (unfollowed) into.texts.push(parsed.text);
+  return into;
+}
+
+/** Launchers that run the program after their options: one word, two words, and their options that take a value. */
+const LAUNCHERS = new Set(["npx", "bunx", "pnpx"]);
+const LAUNCH_SUBS = new Map([["npm", ["exec"]], ["pnpm", ["exec", "dlx"]], ["yarn", ["exec", "dlx"]], ["bundle", ["exec"]], ["poetry", ["run"]], ["uv", ["run"]], ["pipenv", ["run"]]]);
+const LAUNCHER_VALUES = new Set(["-p", "--package", "-c", "--call"]);
+
+/**
+ * The forms of a part a pattern is matched against, as words: first from its program on (past keywords, assignments and
+ * wrappers, with git's global options dropped), then its words as written, then from the program a launcher such as
+ * `npx` or `pnpm exec` runs.
+ */
+function commandForms(words: string[]): string[][] {
+  const run = programOf(words);
+  const git = gitCall(words);
+  const own = git === null ? words.slice(run) : [words[run], ...(git.sub === undefined ? [] : [git.sub]), ...git.args];
+  const forms = [own, words];
+  const program = basename(own[0] ?? "");
+  let k = LAUNCHERS.has(program) ? 1 : LAUNCH_SUBS.get(program)?.includes(own[1]) ? 2 : 0;
+  if (k > 0) {
+    for (; k < own.length && own[k].startsWith("-"); k++) if (LAUNCHER_VALUES.has(own[k])) k++;
+    forms.push(own.slice(k));
+  }
+  return forms;
+}
+
+/** A form as text, and again with its program named by its file name (`bin/rails` as `rails`). */
+const formTexts = (form: string[]): string[] =>
+  form.length > 0 && form[0].includes("/") ? [form.join(" "), [basename(form[0]), ...form.slice(1)].join(" ")] : [form.join(" ")];
+
+/** psql's and mysql's options that run SQL, and the SQL that only reads: one select or show (or a psql meta-command). */
+const SQL_OPTS: Record<string, { short: string; long: string; reads: RegExp }> = {
+  psql: { short: "-c", long: "--command", reads: /^\s*(?:(?:select|show)\b|\\)/i },
+  mysql: { short: "-e", long: "--execute", reads: /^\s*(?:select|show|describe|desc)\b/i },
+};
+
+/**
+ * Whether a form is a read-only one of what a deploy, migration or push pattern names (spec 17.7): `--help`,
+ * `--dry-run` (not `--dry-run=none`), `git push -n`, a script or task named `...:status` or a migration maker
+ * (`migrate:make` and the like), `kubectl rollout status|history`, `alembic ... --sql`, and psql or mysql given only one
+ * select or show.
+ */
+function readOnly(form: string[]): boolean {
+  const program = basename(form[0] ?? "");
+  const args = form.slice(1);
+  if (args.some((w) => w === "--help" || w === "--dry-run" || (w.startsWith("--dry-run=") && w !== "--dry-run=none"))) return true;
+  if (args.some((w) => /:status$/.test(w) || /(^|:)migrat[a-z]*:(make|create|generate|new)$/.test(w))) return true;
+  if (program === "git" && args[0] === "push" && args.includes("-n")) return true;
+  const rollout = args.indexOf("rollout");
+  if (program === "kubectl" && rollout >= 0 && ["status", "history"].includes(args[rollout + 1])) return true;
+  if (program === "alembic" && args.includes("--sql")) return true;
+  const sql = SQL_OPTS[program];
+  if (sql === undefined) return false;
+  const runs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (w === sql.short || w === sql.long) runs.push(args[++i] ?? "");
+    else if (w.startsWith(`${sql.long}=`)) runs.push(w.slice(sql.long.length + 1));
+    else if (w.startsWith(sql.short) && !w.startsWith("--")) runs.push(w.slice(2));
+  }
+  return runs.length > 0 && runs.every((q) => sql.reads.test(q) && !/;\s*\S/.test(q));
+}
+
+/** Each part of a reading that isn't a cd, as the texts patterns are matched against and whether it is read-only. */
+function partsOf(r: Reading): { texts: string[]; readOnly: boolean }[] {
+  return r.segments.filter((s) => !s.cd).map((s) => {
+    const forms = commandForms(s.words);
+    return { texts: forms.flatMap(formTexts), readOnly: forms.some(readOnly) };
+  });
+}
+
+/**
+ * Whether a pattern (case-sensitive) names a part of the command: its words from the program on, or as written, match the
+ * pattern whole, so `git push*` names `git -C x push` but not `git stash push` or `grep "git push"`; or a text the parser
+ * can't follow (Reading.texts) matches it anywhere, as before spec 17.7. With `readOnlyPasses`, a read-only part
+ * (readOnly) is not named.
+ */
+function named(parts: ReturnType<typeof partsOf>, texts: string[], pattern: string, readOnlyPasses: boolean): boolean {
+  const re = globToRegExp(pattern, "command");
+  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && p.texts.some((t) => re.test(t)))) return true;
+  return texts.some((t) => [t, normaliseCommand(t)].some((c) => commandMatches(c, pattern)));
+}
+
+/** Whether any of the patterns names a part of the command (see named; read-only forms count). */
+export function readingMatches(r: Reading, patterns: readonly string[]): boolean {
+  const parts = partsOf(r);
+  return patterns.some((p) => named(parts, r.texts, p, false));
+}
+
+/**
+ * The built-in denials (builtinDenyParsed), then policy deny, then policy ask, then auto_when_verified, each pattern
+ * matched to the command's parts by their words (named). A read-only form neither asks nor counts as a verified action.
+ * An ask wins over a verified action, so a command that also does something the owner must approve is asked. `raw` is the
+ * command as given; what the parser can't follow is matched as the text it read (parsed.text), where a here-document
+ * body that is data is already removed.
+ */
+export function classifyParsed(parsed: ParsedCommand, raw: string, policy: Policy): CommandVerdict {
+  const r = readCommand(parsed);
+  const builtin = builtinFrom(r);
+  if (builtin) return builtin;
+  const parts = partsOf(r);
+  const find = (actions: string[], readOnlyPasses: boolean) => {
+    for (const action of actions) {
+      for (const pattern of policy.patterns[action] ?? []) if (named(parts, r.texts, pattern, readOnlyPasses)) return { action, pattern };
+    }
+    return null;
+  };
+  const deny = find(policy.actions.deny, false);
+  if (deny) return { kind: "deny", ...deny, hardcoded: false };
+  const ask = find(policy.actions.ask, true);
+  if (ask) return { kind: "ask", ...ask };
+  const verified = find(policy.actions.auto_when_verified, true);
+  return verified ? { kind: "verified", ...verified } : { kind: "none" };
+}
+
+const hard = (action: string, pattern: string, why?: string): Deny => ({ kind: "deny", action, pattern, hardcoded: true, ...(why ? { why } : {}) });
+
+/**
+ * estack's own denials, which need no policy, as word rules on each part of the command (builtinWordDeny), and as text on
+ * what the parser can't follow (HARDCODED_DENY). `raw` is the command as given; see classifyParsed.
+ */
+export function builtinDenyParsed(parsed: ParsedCommand, raw: string): Deny | null {
+  return builtinFrom(readCommand(parsed));
+}
+
+function builtinFrom(r: Reading): Deny | null {
+  for (const s of r.segments) {
+    const d = s.cd ? null : builtinWordDeny(s);
+    if (d) return d;
+  }
+  for (const t of r.texts) {
+    const d = builtinTextDeny(t);
+    if (d) return d;
+  }
+  return null;
+}
+
+/** estack's subcommands only the owner runs. */
+const OWNER_SUBS = new Set(["skip", "cancel", "override", "allow", "release", "tool"]);
+/** Programs that run estack's bundle or bin named later in the part. */
+const ESTACK_RUNNERS = new Set(["node", "bun", "deno", "tsx", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn"]);
+/** Builtins that set, export or unset a variable they name. */
+const VAR_BUILTINS = new Set(["unset", "export", "declare", "typeset", "local", "readonly"]);
+
+/**
+ * The built-in word rules for one part (spec 17.7), or null: `estack skip|cancel|override|allow|release|tool` (estack, or
+ * its bundle run by node and the like, as the program); setting or unsetting CLAUDECODE; setting core.hooksPath (in an
+ * assignment, git's -c, or git config); --no-verify on git commit or push, and -n in a short-option cluster of git
+ * commit; git clean -x without `-e .estack`; and a program writing the engine's own files (engineFilesDeny).
+ */
+function builtinWordDeny(s: Segment): Deny | null {
+  const { words } = s;
+  const run = programOf(words);
+  const program = basename(words[run] ?? "");
+  let e = ESTACK_BIN.test(words[run] ?? "") ? run : -1;
+  if (e < 0 && ESTACK_RUNNERS.has(program.toLowerCase())) e = words.findIndex((w, i) => i > run && ESTACK_BIN.test(w));
+  const sub = e < 0 ? "" : (words[e + 1] ?? "").toLowerCase();
+  if (OWNER_SUBS.has(sub)) return hard("owner_only", `estack ${sub}*`);
+  const lead = words.slice(0, run);   // assignments, keywords, and wrappers with their options
+  if (lead.some((w, i) => w.startsWith("CLAUDECODE=") || /^(?:-u|--unset=)CLAUDECODE$/.test(w) || ((w === "-u" || w === "--unset") && lead[i + 1] === "CLAUDECODE"))
+    || (VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => w === "CLAUDECODE" || w.startsWith("CLAUDECODE=")))) {
+    return hard("disable_hooks", "CLAUDECODE");
+  }
+  if (lead.some((w) => ASSIGNMENT.test(w) && /core\.hookspath/i.test(w))) return hard("disable_hooks", "core.hooksPath");
+  const git = gitCall(words);
+  return (git && gitDeny(git)) ?? engineFilesDeny(s, run, git);
+}
+
+/** git commit's short options that take a value (the rest of the word, else the next word), and those that take one only in the word. */
+const COMMIT_VALUES = "mFCct";
+const COMMIT_JOINED = "Su";
+const COMMIT_LONG_VALUES = new Set(["--message", "--file", "--author", "--date", "--reuse-message", "--reedit-message", "--fixup", "--squash",
+  "--template", "--cleanup", "--trailer", "--pathspec-from-file"]);
+/** --no-verify, and the prefixes of it git accepts. */
+const NO_VERIFY = /^--no-veri(?:f|fy)?$/;
+const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list"]);
+const CONFIG_WRITES = new Set(["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "-e", "--edit"]);
+const CONFIG_VALUES = new Set(["-f", "--file", "--blob", "--type", "--default", "--comment", "--value"]);
+const CLEAN_WHY = "it deletes ignored files, and .estack/state.db is one; add -e .estack to keep it";
+
+/** Whether `git config` with these words changes a setting rather than reading one. */
+function configWrites(args: string[]): boolean {
+  if (args.some((w) => CONFIG_WRITES.has(w))) return true;
+  if (args.some((w) => CONFIG_READS.has(w))) return false;
+  const named: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (CONFIG_VALUES.has(args[i])) i++;
+    else if (!args[i].startsWith("-")) named.push(args[i]);
+  }
+  if (named[0] === "get" || named[0] === "list") return false;
+  return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named[0]) || named.length >= 2;
+}
+
+/** The word rules for a git part: core.hooksPath and --no-verify aliases set for it or in config, --no-verify, commit -n, git clean -x. */
+function gitDeny(git: GitCall): Deny | null {
+  for (let i = 0; i < git.globals.length; i++) {
+    const w = git.globals[i];
+    const value = w === "-c" ? git.globals[++i] ?? "" : /^--config-env=(.*)$/.exec(w)?.[1];
+    if (value === undefined) {
+      if (GIT_VALUE_OPTS.has(w)) i++;
+      continue;
+    }
+    if (/^core\.hookspath(=|$)/i.test(value)) return hard("disable_hooks", "core.hooksPath");
+    if (value.includes("--no-veri")) return hard("disable_hooks", "--no-verify");
+  }
+  if (git.sub === "config" && configWrites(git.args)) {
+    if (git.args.some((w) => /^core\.hookspath$/i.test(w))) return hard("disable_hooks", "core.hooksPath");
+    if (git.args.some((w) => w.includes("--no-veri"))) return hard("disable_hooks", "--no-verify");
+  }
+  if (git.sub === "commit" || git.sub === "push") {
+    for (let i = 0; i < git.args.length; i++) {
+      const w = git.args[i];
+      if (w === "--") break;
+      if (NO_VERIFY.test(w)) return hard("disable_hooks", `git ${git.sub} --no-verify`);
+      if (git.sub !== "commit") continue;
+      if (COMMIT_LONG_VALUES.has(w)) i++;
+      else if (/^-[^-]/.test(w)) {
+        for (let j = 1; j < w.length; j++) {
+          if (w[j] === "n") return hard("disable_hooks", "git commit -n");
+          if (COMMIT_VALUES.includes(w[j])) {
+            if (j === w.length - 1) i++;
+            break;
+          }
+          if (COMMIT_JOINED.includes(w[j])) break;
+        }
+      }
+    }
+  }
+  if (git.sub === "clean") {
+    let x = false;
+    let dry = false;
+    const excludes: string[] = [];
+    for (let i = 0; i < git.args.length; i++) {
+      const w = git.args[i];
+      if (w === "--") break;
+      if (w === "--dry-run") dry = true;
+      else if (w === "--exclude") excludes.push(git.args[++i] ?? "");
+      else if (w.startsWith("--exclude=")) excludes.push(w.slice("--exclude=".length));
+      else if (/^-[^-]/.test(w)) {
+        for (let j = 1; j < w.length; j++) {
+          if (w[j] === "x" || w[j] === "X") x = true;
+          else if (w[j] === "n") dry = true;
+          else if (w[j] === "e") {
+            excludes.push(j < w.length - 1 ? w.slice(j + 1) : git.args[++i] ?? "");
+            break;
+          }
+        }
+      }
+    }
+    const kept = excludes.some((p) => [".estack", ".estack/*", ".estack/**", ".estack/state.db*"].includes(p.replace(/^\//, "").replace(/\/+$/, "")));
+    if (x && !dry && !kept) return hard("engine_state", "git clean -x", CLEAN_WHY);
+  }
+  return null;
+}
+
+/** Programs that only read the files they name, so they may name the engine's files (spec 17.7). */
+const READERS = new Set(["cat", "ls", "stat", "test", "[", "[[", "head", "tail", "less", "grep", "rg", "file", "wc"]);
+/** git subcommands that read the files they name. */
+const GIT_READERS = new Set(["status", "log", "diff", "show", "ls-files", "check-ignore", "check-attr", "blame", "grep"]);
+/** A redirection that writes, with the file it names in the same word if it does: `>`, `>>`, `>|`, `&>`, `&>>`, `<>`. */
+const WRITE_REDIRECT = /^(?:\d*|&)(?:>>?|>\||<>)(.*)$/;
+const DB_FILES = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"];
+
+/**
+ * Which of the engine's own files a word names, resolved in `dir`: `state` (.estack/state.db*), `policy`
+ * (.estack/policy.yaml), `marker` (.estack-workspace.yaml) or `folder` (.estack itself), or null. A glob counts when it
+ * can reach one (a dot name only by a glob that starts with `.`, as the shell globs). Nothing under .estack/worktrees/,
+ * a worker's working copy, counts.
+ */
+function engineFile(dir: string, word: string): "state" | "policy" | "marker" | "folder" | null {
+  const p = resolve(dir, word);
+  if (!/\.estack|[*?]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
+  const base = basename(p);
+  const reaches = (glob: string, ...names: string[]) => {
+    const re = globToRegExp(glob, "path", true);
+    return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
+  };
+  if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
+  if (reaches(base, ".estack")) return "folder";
+  if (!reaches(basename(dirname(p)), ".estack")) return null;
+  if (base.toLowerCase().startsWith("state.db") || reaches(base, ...DB_FILES)) return "state";
+  return reaches(base, "policy.yaml") ? "policy" : null;
+}
+
+/**
+ * A part that writes the engine's own files (engineFile): a redirect into one, or a program other than a reader (READERS,
+ * or git with a reading subcommand) naming one, by itself or as an option's value (`of=`, `--file=`); and rm, rmdir or
+ * mv of the .estack folder.
+ */
+function engineFilesDeny(s: Segment, run: number, git: GitCall | null): Deny | null {
+  const { words, dir } = s;
+  const program = basename(words[run] ?? "").toLowerCase();
+  const reads = READERS.has(program) || (git !== null && GIT_READERS.has(git.sub ?? ""));
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    const redirect = WRITE_REDIRECT.exec(w);
+    let target: string;
+    if (redirect !== null) target = redirect[1] || (words[++k] ?? "");
+    else if (/^\d*</.test(w)) {
+      if (/^\d*<+$/.test(w)) k++;   // input: a bare operator takes the next word
+      continue;
+    } else if (k > run) target = w;
+    else continue;
+    for (const name of new Set([target, target.slice(target.lastIndexOf("=") + 1)])) {
+      const f = name === "" ? null : engineFile(dir, name);
+      if (f === "folder" && redirect === null && ["rm", "rmdir", "mv"].includes(program)) return hard("engine_state", `${program} .estack`);
+      if (f === null || f === "folder" || (reads && redirect === null)) continue;
+      if (f === "marker") return hard("workspace_marker", "*.estack-w*");
+      return hard("engine_state", f === "state" ? "*.estack/state.db*" : ".estack/policy.yaml");
+    }
+  }
+  return null;
 }
 
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */

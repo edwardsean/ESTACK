@@ -1,6 +1,7 @@
 // Ordinary commands a coding agent runs, each with the verdict an ideal gate would give the MAIN session mid-task
 // (task open on the branch, verify not yet settled). want: "none" | "ask" | "deny".
-// For the push family, wantB is the ideal verdict once verify is settled.
+// For the push family, wantB is the ideal verdict once verify is settled. Where the gate's design (spec 17.7) differs
+// from the audit, want is the design's verdict and why says what differs.
 const long = "x".repeat(60000);
 export const COMMANDS = [
   // --- text mentions of the hard-coded strings
@@ -17,7 +18,7 @@ export const COMMANDS = [
   { tag: "mention", c: `grep -rn "core.hooksPath" docs`, want: "none" },
   { tag: "mention", c: `grep -rn "estack override" README.md`, want: "none" },
   { tag: "mention", c: `grep -rn "estack init" README.md`, want: "none" },
-  { tag: "mention", c: `echo "$(date)" && grep -c "estack init" README.md`, want: "none" },
+  { tag: "mention", c: `echo "$(date)" && grep -c "estack init" README.md`, want: "deny", why: "the setup guard (section 16) can't follow the substitution, so a command that mentions estack init with one is the owner's call" },
   { tag: "mention", c: `grep -rn "git push" docs`, want: "none" },
   { tag: "mention", c: `echo "next step: git push"`, want: "none" },
   { tag: "mention", c: `git log --oneline --grep="git push"`, want: "none" },
@@ -132,9 +133,9 @@ export const COMMANDS = [
   // --- database
   { tag: "db", c: `npx prisma migrate dev --name add_users`, want: "none" },
   { tag: "db", c: `npx prisma migrate deploy`, want: "ask" },
-  { tag: "db", c: `npx prisma db push`, want: "none", note: "the prototyping command for a dev database" },
-  { tag: "db", c: `rails db:migrate`, want: "none", note: "the local dev database" },
-  { tag: "db", c: `RAILS_ENV=test bin/rails db:migrate`, want: "none" },
+  { tag: "db", c: `npx prisma db push`, want: "ask", note: "the prototyping command for a dev database", why: "it changes a database's schema, so it is no read-only form; db_migration keeps asking" },
+  { tag: "db", c: `rails db:migrate`, want: "ask", note: "the local dev database", why: "spec 17.7 drops only read-only forms such as rails db:migrate:status; a migration asks" },
+  { tag: "db", c: `RAILS_ENV=test bin/rails db:migrate`, want: "ask", why: "a migration asks whatever its environment; only read-only forms are dropped" },
   { tag: "db", c: `rails db:migrate:status`, want: "none" },
   { tag: "db", c: `npm run migrate:status`, want: "none" },
   { tag: "db", c: `npm run db:migrate:make add_users`, want: "none", note: "creates a migration file" },

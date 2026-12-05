@@ -241,8 +241,9 @@ What the gates do not catch:
 
 - Shell writes (`echo > file`, `sed -i`, `tee`, a script) are not seen by the edit gate, which only watches the edit tools. The git `pre-commit` hook still checks what an agent commits.
 - `gh pr create` counts as a push: it is judged like `git push`, on the head of the branch the PR is opened from.
-- The hard-coded denials match text, so they also catch harmless mentions, such as grepping for `--no-verify` or printing `$CLAUDECODE`. Run those yourself in a terminal.
-- Deploy and migration patterns match command forms (`npm run deploy`, `terraform apply`, `prisma migrate deploy`, and so on), so a deploy behind a custom script name is not asked about until you add its pattern to `policy.yaml`.
+- The command gate judges each part of a command by its own words: its program and subcommand, past wrappers such as `env`, `sudo` and `timeout`. A mention in quoted text, a commit message or a here-document is data, so grepping for `--no-verify`, printing `$CLAUDECODE` or a commit message that names `git push` passes. Reading estack's files (`cat .estack/policy.yaml`, `ls -la .estack/state.db`) passes too; writing, moving or deleting them is denied.
+- A string a shell runs (`bash -c`, `sh -c`, `eval`, a here-document fed to a shell, `ssh <host> '<command>'`) is read as a command too. What the gate cannot read (a script piped into a shell, code given to `python3 -c` or `node -e`, a command substitution such as `$(...)`) is matched as plain text, so a mention there is still denied or asked about. Run such commands yourself in a terminal.
+- Deploy and migration patterns match command forms (`npm run deploy`, `terraform apply`, `prisma migrate deploy`, and so on), so a deploy behind a custom script name is not asked about until you add its pattern to `policy.yaml`. Read-only forms (`--help`, `--dry-run`, `rails db:migrate:status`, `kubectl rollout status`, `psql -c` with one `select`) are not asked about.
 
 ## Repository layout
 

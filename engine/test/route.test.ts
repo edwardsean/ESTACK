@@ -841,10 +841,13 @@ describe("the session's place", () => {
         expect.soft(reason(edit(start, file)), `${start}: ${file}`).toBe(owners);
       }
       expect.soft(reason(hook("pre-tool-use", start, { tool_name: "MultiEdit", tool_input: { file_path: join(ws, WORKSPACE_MARKER) } }))).toBe(owners);
-      // A glob that can reach it is denied too, so `ls .estack-w*` is: as with state.db, a mention is enough.
+      // A program that writes, moves or copies it is denied, a glob that can reach it too; reading it passes (spec 17.7).
       for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`,
-        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "ls .estack-w*", "cp .Estack-W* /tmp"]) {
+        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "cp .Estack-W* /tmp"]) {
         expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-w*)");
+      }
+      for (const command of ["ls .estack-w*", `cat ${ws}/.estack-workspace.yaml`, `grep -n version ${ws}/.estack-workspace.yaml`]) {
+        expect.soft(bash(start, command), `${start}: ${command}`).toBeNull();
       }
     }
     expect(existsSync(join(ws, WORKSPACE_MARKER))).toBe(true);
@@ -1050,5 +1053,30 @@ describe("the session hooks in an HQ session", () => {
     expect(lines.find((l) => l.startsWith("files: "))).toBe(`files: notes.md, ${join(fb.cwd, "new.ts")}`);
     expect(lines).toContain("estack: context was compacted; this is the recorded state of your work. Re-read the listed files before changing anything.");
     expect(lines.join("\n")).not.toContain("handover is waiting");
+  });
+});
+
+describe("the command gate reads commands, not text (spec 17.7)", () => {
+  test("a string a shell or eval runs is still judged; a mention inside it passes; each part counts on its own", () => {
+    const { a } = workspace();
+    mkdirSync(join(a, "sub"));
+    for (const command of [`bash -c "git push origin main"`, `eval "git commit --no-verify"`, "echo hi; git commit --no-verify"]) {
+      expect.soft(decision(bash(a, command)), command).toBe("deny");
+    }
+    for (const command of [`sh -c 'grep "git push" docs'`, "git log | head -5", `grep -rn "git push" docs`, `git commit -m "docs: never pass --no-verify"`]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    const r = bash(a, "cd sub && npm run deploy");
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toBe("deploy needs the owner's approval (pattern npm run deploy*)");
+    expect(reason(bash(a, "git clean -fdx"))).toMatch(/^engine_state: blocked by estack \(pattern git clean -x\): .*\.estack\/state\.db.*-e \.estack/);
+  });
+
+  test("from a member without estack, a commit is found by its words, and a mention of one passes", () => {
+    const { ws, c } = workspace();
+    expect(reason(bash(ws, `cd ${c} && git commit -m x`))).toBe(notSetUpReason(c));
+    expect(bash(ws, `cd ${c} && grep -rn "git commit" .`)).toBeNull();
+    // From the workspace folder, only a push names no repository; a mention is no push.
+    expect(bash(ws, `grep -rn "git push" ${c}`)).toBeNull();
   });
 });
