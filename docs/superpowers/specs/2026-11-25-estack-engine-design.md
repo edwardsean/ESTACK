@@ -4,7 +4,7 @@ Date: 2026-11-25
 Status: approved 2026-11-25; amendment 1 (2026-11-26, code map uses Graphify; revised
 2026-11-27 after the phase 5 spike) approved 2026-11-27; amendment 2 (2026-11-28, parallel
 work) approved 2026-11-28; amendment 3 (2026-11-29, workspaces) approved 2026-11-29;
-amendment 4 (2026-12-05, make it work) draft, builder-checked 2026-12-05
+amendment 4 (2026-12-05, make it work) draft, builder-checked and studio-reviewed 2026-12-05
 
 **Amendment 4 (2026-12-05).** An audit on 2026-12-04 ran estack in real Claude Code
 sessions (2.1.336) for the first time and found that several guarantees were silently off:
@@ -1259,7 +1259,9 @@ and still covers commands an agent wraps in `bash -c`.
   <main checkout path>` in a repository session (a subfolder, linked worktree or studio
   floor names its main checkout), `estack: hooks active in workspace <workspace path>` in
   an HQ session and in a session started inside a workspace in no repository (which today
-  prints nothing at session start; it now prints this line and nothing else). The
+  prints nothing at session start; it now prints this line and nothing else). The line is
+  printed for every SessionStart source (startup, resume, clear, compact) and is always the
+  first line of the context; the studio reads its presence as "the gates are live". The
   orchestrator skill tells the agent: in a repository that has
   `.estack/policy.yaml`, a session without that line has no working gates; report it and
   do no gated work.
@@ -1279,6 +1281,9 @@ This must land in the same change as 17.1.
 - **In a repository session**, one waiting manual handover from a session that has been
   quiet for 10 minutes is still offered with "call the resume tool now". That is the
   `/clear` flow, and handovers are already scoped to their checkout.
+- `resume` with a feature's `task_id` also binds the caller to that feature's open
+  workers, as a session handover's resume already does, so a fresh session recovering a
+  feature needs one call.
 - Left for later: moving bindings on resume (so the old session loses its tasks). That
   changes `task_bindings`, which the studio reads.
 
@@ -1361,6 +1366,11 @@ open) stay as they are.
   open or done task on the branch, as today. The orchestrator text says so. (My call.)
 - **A skipped verify.** When the owner skipped `verify` (`estack skip`), there is no
   verified commit, so a push asks the owner instead of running on its own. (My call.)
+- **Recorded.** A push the hook lets through on its own writes no `ask` event. It writes
+  `auto_allowed` {tool_use_id, action, command, task_id, head_sha} at PreToolUse. A push
+  the hook denies for these rules writes `gate_denied` {tool_use_id, action, command,
+  reason} with `reason` one of `unverified`, `changed_commit`, `default_branch`. Both are
+  new event kinds.
 - **Unchanged:** workers never push (they merge into their feature); `merge`, `deploy` and
   `db_migration` ask; a tag push and a remote branch deletion ask instead of being denied.
 
@@ -1404,6 +1414,11 @@ open) stay as they are.
   "cancelled": [ids], "kept_worktrees": [...]}` and `{"ok": true, "task_id", "step",
   "closed"}`, or `{"ok": false, "code", "message"}` with exit 1, as `allow` and `release`
   do. The studio needs these for its Cancel and Skip buttons.
+- A new command, `estack capabilities --json`, prints `{"ok": true, "capabilities": [...]}`
+  naming what this engine supports, starting with `hooks-main-checkout`,
+  `hooks-active-line`, `auto-when-verified`, `json-cancel-skip`, `resume-binds-workers`
+  and `gate-events`. It writes nothing and runs with `CLAUDECODE` set. The studio uses it
+  to tell an old engine from a new one.
 - The studio contract is corrected (E4): a CTO has a `cto` row on every task it starts,
   workers included; workers are recognised by `parent_id`.
 
@@ -1423,7 +1438,9 @@ section before it is built:
 - the new policy key `actions.auto_when_verified`;
 - `verify` may have several evidence rows after its step is done (17.6), and PR
   follow-up work is a new task on the same branch;
-- `--json` on `cancel` and `skip`;
+- `--json` on `cancel` and `skip`, and `estack capabilities --json`;
+- the event kinds `auto_allowed` and `gate_denied` (17.6);
+- `resume` with a feature's `task_id` binds its open workers too (17.2);
 - new deny wording (not fixed): the verified-commit denial, the `git clean` denial, the
   busy-database denial, the worker refusals;
 - E4 wording; E1 (names are freed only by `release --task` or the holder closing; `allow
