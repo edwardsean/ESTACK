@@ -490,7 +490,38 @@ function runnerOf(words: string[], at: number, program: boolean, piped: boolean)
   const run = runAt(words, at);
   const w = words[run] ?? "";
   const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  if (basename(w) === "ssh") {
+    const { command, input } = sshCall(words, run);
+    return command.length === 0 && (piped || input) ? w : undefined;
+  }
   return /^[$`]/.test(w) || (spec !== undefined && interpreterRuns(spec, words.slice(run + 1), piped)) ? w : undefined;
+}
+
+/**
+ * An `ssh` part from its program at `run`: its options (with their values), the remote command it sends (redirections
+ * taken out), and whether its input is redirected (`<`, a here-document, not a here-string). `here` is the closing word
+ * of its here-document, if it has one.
+ */
+function sshCall(words: string[], run: number): { options: string[]; command: string[]; input: boolean; here?: string } {
+  let k = run + 1;
+  for (; k < words.length && words[k].startsWith("-"); k++) if (words[k].length === 2 && SSH_VALUES.includes(words[k][1])) k++;
+  const command: string[] = [];
+  let input = false;
+  let here: string | undefined;
+  for (let i = k + 1; i < words.length; i++) {
+    const w = words[i];
+    const doc = /^\d*<<-?(?!<)(.*)$/.exec(w);
+    const redirect = /^\d*(?:<|>>?|>\||&>>?)(.*)$/.exec(w);
+    if (doc !== null) {
+      input = true;
+      here ??= doc[1] || words[i + 1];
+      if (doc[1] === "") i++;
+    } else if (redirect !== null) {
+      input ||= w.replace(/^\d*/, "").startsWith("<") && !w.includes("<<<");
+      if (redirect[1] === "") i++;
+    } else command.push(w);
+  }
+  return { options: words.slice(run + 1, k), command, input, ...(here === undefined ? {} : { here }) };
 }
 
 /** The folder `env -C <dir>` or `env --chdir=<dir>` names, if its options name one. */
@@ -734,8 +765,8 @@ const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]
 
 /**
  * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
- * (`<<<`), and the command `ssh <host>` sends. "followed" is a shell fed a here-document, whose body parseCommand already
- * read as commands. "unfollowed" is any other runner (runnerOf): a shell given a script, a pipe or a file, an
+ * (`<<<`), and the command `ssh <host>` sends. "followed" is a shell or ssh fed a here-document, whose body parseCommand
+ * already read as commands (readCommand flags an ssh one's `remote`). "unfollowed" is any other runner (runnerOf): a shell given a script, a pipe or a file, an
  * interpreter, `source`, a program a variable names. null: the part runs no string.
  */
 function runString(s: Segment): { string: string; remote?: boolean } | "followed" | "unfollowed" | null {
@@ -744,9 +775,9 @@ function runString(s: Segment): { string: string; remote?: boolean } | "followed
   const run = runAt(words, at);
   const program = words[run] ?? "";
   if (basename(program) === "ssh") {
-    let k = run + 1;
-    for (; k < words.length && words[k].startsWith("-"); k++) if (words[k].length === 2 && SSH_VALUES.includes(words[k][1])) k++;
-    if (k + 1 < words.length) return { string: words.slice(k + 1).join(" "), remote: true };
+    const ssh = sshCall(words, run);
+    if (ssh.command.length > 0) return { string: ssh.command.join(" "), remote: true };
+    if (ssh.here !== undefined) return "followed";
   }
   if (s.runner === undefined) return null;
   const e = words.slice(at, run).indexOf("eval");
@@ -782,8 +813,120 @@ function dataPart(words: string[], run: number): boolean {
   if (DATA_PROGRAMS.has(basename(words[run] ?? ""))) return true;
   const git = gitCall(words);
   if (git === null || git.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  if (git.sub === "rebase" && git.args.some((w) => w === "-x" || w.startsWith("--exec"))) return false;
   return git.sub === undefined || GIT_DATA.has(git.sub);
+}
+
+/**
+ * Whether an option of a part gives a command to run or assigns a variable, so its arguments are not data (ruling R11):
+ * git rebase -x/--exec (stuck, bundled or abbreviated), --upload-pack, --receive-pack and --exec of the commands that
+ * talk to a remote (and clone's -u), git grep -O/--open-files-in-pager, git config setting alias.*, core.pager,
+ * core.sshCommand or core.hooksPath, ssh's ProxyCommand or LocalCommand, and printf -v.
+ */
+function optionRuns(words: string[], run: number): boolean {
+  const program = basename(words[run] ?? "");
+  if (program === "printf") return /^-v/.test(words[run + 1] ?? "");
+  if (program === "ssh") return sshCall(words, run).options.some((w) => /proxycommand|localcommand/i.test(w));
+  const git = gitCall(words);
+  const args = git?.args ?? [];
+  switch (git?.sub) {
+    case "rebase": return args.some((w) => /^-[a-wyzA-Z]*x/.test(w) || /^--ex/.test(w));
+    case "fetch": case "pull": case "clone": case "ls-remote": case "push": case "archive": case "submodule":
+      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || (git.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w)));
+    case "grep": return args.some((w) => /^-[a-zA-Z]*O/.test(w) || /^--op/.test(w));
+    case "config": return configWrites(args) && args.some((w) => /^(?:alias\..+|core\.pager|core\.sshcommand|core\.hookspath)$/i.test(w));
+    default: return false;
+  }
+}
+
+/** Programs whose output a substitution may use as data: they only read (ruling R11). */
+const SUB_READERS = new Set([...DATA_PROGRAMS, "date", "pwd", "basename", "dirname", "realpath", "whoami", "hostname", "uname", "tr", "cut", "sort", "uniq"]);
+/** git subcommands that only read, for a substitution; branch, config and remote only in their reading forms. */
+const GIT_SUB_READS = new Set(["rev-parse", "log", "show", "describe", "status", "diff", "symbolic-ref", "rev-list", "ls-files", "merge-base",
+  "cat-file", "show-ref", "for-each-ref", "name-rev"]);
+
+/** Whether a part only reads: a SUB_READERS program or a reading git form, with no assignment, write redirect or runner. */
+function readsOnly(s: Segment): boolean {
+  const { words } = s;
+  const run = programOf(words);
+  if (s.cd) return true;
+  if (run > 0 || s.runner !== undefined || words.some((w) => WRITE_REDIRECT.test(w)) || optionRuns(words, run)) return false;
+  if (SUB_READERS.has(basename(words[run] ?? ""))) return true;
+  const git = gitCall(words);
+  if (git === null || git.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  const a = git.args;
+  if (git.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
+  if (git.sub === "config") return a.some((w) => CONFIG_READS.has(w));
+  if (git.sub === "remote") return a[0] === "get-url";
+  return GIT_SUB_READS.has(git.sub ?? "");
+}
+
+/** The index of the `)` that closes the `$(` whose command starts at `from`, past quotes and nested parentheses; -1 when none does. */
+function closeParen(text: string, from: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if (c === "\\") i++;
+    else if (text.startsWith("$(", i)) {
+      const end = closeParen(text, i + 2);
+      if (end < 0) return -1;
+      i = end;
+    } else if (quote === '"') {
+      if (c === '"') quote = null;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The command of each top-level `$(...)` in a text (not `$((`, arithmetic), or null when the text holds a backtick or a
+ * process substitution, or a `$(` that doesn't close.
+ */
+function substitutions(text: string): string[] | null {
+  const out: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "`" || (quote === null && (text.startsWith("<(", i) || text.startsWith(">(", i)))) return null;
+    if (text.startsWith("$((", i)) {
+      const end = closeParen(text, i + 2);
+      if (end < 0) return null;
+      i = end;
+    } else if (text.startsWith("$(", i)) {
+      const end = closeParen(text, i + 2);
+      if (end < 0) return null;
+      out.push(text.slice(i + 2, end));
+      i = end;
+    } else if (c === '"') quote = quote === null ? '"' : null;
+    else if (c === "'" && quote === null) quote = "'";
+  }
+  return out;
+}
+
+/**
+ * Whether every command substitution in a parsed text only reads (readsOnly, and nothing in it matched as text), so its
+ * output is data and the parser has followed it (ruling R11): `$(cat <<'EOF' ... EOF)` and `$(git branch --show-current)`.
+ */
+function substitutionsRead(parsed: ParsedCommand, depth: number): boolean {
+  const subs = depth < MAX_DEPTH ? substitutions(parsed.text) : null;
+  if (subs === null) return false;
+  const dir = parsed.segments[0]?.dir ?? NO_FOLDER;
+  return subs.every((c) => {
+    const inner = readCommand(parseCommand(dir, c), depth + 1);
+    return inner.texts.length === 0 && inner.segments.every(readsOnly);
+  });
 }
 
 /**
@@ -797,19 +940,23 @@ function dataPart(words: string[], run: number): boolean {
 export interface Reading { segments: Segment[]; texts: string[] }
 
 export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { segments: [], texts: [] }, remote = false): Reading {
-  let unfollowed = parsed.opaque === "an unterminated quote" || shellText(parsed.text).substitution;
+  let unfollowed = parsed.opaque === "an unterminated quote" || (shellText(parsed.text).substitution && !substitutionsRead(parsed, depth));
+  let here: string | undefined;   // the closing word of a here-document ssh sends: the lines before it run remotely
   for (const s of parsed.segments) {
-    into.segments.push(remote ? { ...s, remote } : s);
+    if (here !== undefined && s.words.join(" ") === here) here = undefined;
+    const away = remote || here !== undefined;
+    into.segments.push(away ? { ...s, remote: true } : s);
     if (s.cd) continue;
     const r = runString(s);
     const run = programOf(s.words);
-    const data = r === "followed" || (r !== null && r !== "unfollowed") || dataPart(s.words, run);
+    if (basename(s.words[run] ?? "") === "ssh") here ??= sshCall(s.words, run).here;
+    const data = !optionRuns(s.words, run) && (r === "followed" || (r !== null && r !== "unfollowed") || dataPart(s.words, run));
     const text = [...s.words.slice(0, run), ...(data ? [] : s.words.slice(run + 1))].join(" ");
     if (text !== "") into.texts.push(text);
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {
       if (depth >= MAX_DEPTH) into.texts.push(r.string);
-      else readCommand(parseCommand(s.dir, r.string), depth + 1, into, remote || r.remote === true);
+      else readCommand(parseCommand(s.dir, r.string), depth + 1, into, away || r.remote === true);
     }
   }
   if (unfollowed) into.texts.push(parsed.text);
@@ -850,32 +997,39 @@ const formTexts = (form: string[]): string[] =>
 
 /** The actions whose patterns have read-only forms (spec 17.7, ruling R9). */
 const READ_ONLY_ACTIONS = new Set(["deploy", "db_migration"]);
-/** psql's and mysql's options that run SQL, the options that run a file, and the SQL that only reads. */
-const SQL_OPTS: Record<string, { short: string; long: string; files: string[]; reads: (q: string) => boolean }> = {
+/**
+ * psql's and mysql's options: the short ones that take a value (the rest of the word, else the next word), the one whose
+ * value is SQL and the one that runs a file, the long names of those two (git-style prefixes of three letters or more
+ * count), and the SQL that only reads.
+ */
+const SQL_OPTS: Record<string, { values: string; sql: string; file?: string; longSql: string; longFile?: string; reads: (q: string) => boolean }> = {
   psql: {
-    short: "-c", long: "--command", files: ["-f", "--file"],
+    values: "cdfhpUvoLPFRT", sql: "c", file: "f", longSql: "command", longFile: "file",
     reads: (q) => /^\\(?:d[a-zA-Z+]*|l\+?)(?:\s+[^\;]*)?$/.test(q) || (/^(?:select|show)\b/i.test(q) && !q.includes("\\") && !/;\s*\S/.test(q)),
   },
   mysql: {
-    short: "-e", long: "--execute", files: [],
+    values: "eDhPuSo", sql: "e", longSql: "execute",
     reads: (q) => /^(?:select|show|describe|desc)\b/i.test(q) && !q.includes("\\") && !/;\s*\S/.test(q),
   },
 };
 /** Words that launch a package script, not a task of their own. */
 const SCRIPT_VERBS = new Set(["run", "run-script", "exec"]);
+/** Package managers that run a script whatever flags follow it, so a flag never makes it read-only (ruling R11). */
+const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 
 /**
- * Whether a form is a read-only one of what a deploy or migration pattern names (spec 17.7, ruling R9). An option counts
- * only where it can't be the value of the option before it (that word is no option, or is `--`): `--help`, `--dry-run`
- * (not `--dry-run=none`), alembic's `--sql`. The task words (past `run`) are all `...:status`, or the first is a migration
- * maker (`migrate:make` and the like) whose name follows. `kubectl rollout status|history`. psql given only select, show,
- * `\d...` or `\l` (never a file), mysql given only select, show or describe.
+ * Whether a form is a read-only one of what a deploy or migration pattern names (spec 17.7, rulings R9 and R11). An
+ * option counts only where it can't be the value of the option before it (that word is no option, or is `--`), and
+ * never for a package manager (SCRIPT_RUNNERS): `--help`, `--dry-run` (not `--dry-run=none`), alembic's `--sql`. The task
+ * words (past `run`) are all `...:status`, or the first is a migration maker (`migrate:make` and the like) whose name
+ * follows. `kubectl rollout status|history`. psql given only select, show, `\d...` or `\l` (never a file), mysql given
+ * only select, show or describe.
  */
 function readOnly(form: string[]): boolean {
   const program = basename(form[0] ?? "");
   const args = form.slice(1);
   const flag = (test: (w: string) => boolean) => args.some((w, i) => test(w) && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
-  if (flag((w) => w === "--help" || w === "--dry-run" || (w.startsWith("--dry-run=") && w !== "--dry-run=none"))) return true;
+  if (!SCRIPT_RUNNERS.has(program) && flag((w) => w === "--help" || w === "--dry-run" || (w.startsWith("--dry-run=") && w !== "--dry-run=none"))) return true;
   if (program === "alembic" && flag((w) => w === "--sql")) return true;
   const rollout = args.indexOf("rollout");
   if (program === "kubectl" && rollout >= 0 && ["status", "history"].includes(args[rollout + 1])) return true;
@@ -886,12 +1040,24 @@ function readOnly(form: string[]): boolean {
   const sql = SQL_OPTS[program];
   if (sql === undefined) return false;
   const runs: string[] = [];
+  const names = (long: string | undefined, n: string) => long !== undefined && n.length >= 3 && long.startsWith(n);
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
-    if (sql.files.some((f) => w === f || w.startsWith(`${f}=`) || (f.length === 2 && w.startsWith(f)))) return false;
-    if (w === sql.short || w === sql.long) runs.push(args[++i] ?? "");
-    else if (w.startsWith(`${sql.long}=`)) runs.push(w.slice(sql.long.length + 1));
-    else if (w.startsWith(sql.short) && !w.startsWith("--")) runs.push(w.slice(2));
+    if (w.startsWith("--")) {
+      const eq = w.indexOf("=");
+      const n = w.slice(2, eq < 0 ? undefined : eq);
+      if (names(sql.longFile, n)) return false;
+      if (names(sql.longSql, n)) runs.push(eq < 0 ? args[++i] ?? "" : w.slice(eq + 1));
+    } else if (/^-[^-]/.test(w)) {
+      for (let j = 1; j < w.length; j++) {
+        if (w[j] === sql.file) return false;
+        if (sql.values.includes(w[j])) {
+          const value = j < w.length - 1 ? w.slice(j + 1) : args[++i] ?? "";
+          if (w[j] === sql.sql) runs.push(value);
+          break;
+        }
+      }
+    }
   }
   return runs.length > 0 && runs.every((q) => sql.reads(q.trim()));
 }
@@ -1006,7 +1172,8 @@ function builtinWordDeny(s: Segment): Deny | null {
   if (OWNER_SUBS.has(sub)) return hard("owner_only", `estack ${sub}*`);
   const lead = words.slice(0, run);   // assignments, keywords, and wrappers with their options
   if (lead.some((w, i) => w.startsWith("CLAUDECODE=") || /^(?:-u|--unset=)CLAUDECODE$/.test(w) || ((w === "-u" || w === "--unset") && lead[i + 1] === "CLAUDECODE"))
-    || (VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => w === "CLAUDECODE" || w.startsWith("CLAUDECODE=")))) {
+    || (VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => w === "CLAUDECODE" || w.startsWith("CLAUDECODE=")))
+    || (program === "printf" && (words[run + 1] === "-vCLAUDECODE" || (words[run + 1] === "-v" && words[run + 2] === "CLAUDECODE")))) {
     return hard("disable_hooks", "CLAUDECODE");
   }
   if (lead.some((w) => ASSIGNMENT.test(w) && /core\.hookspath/i.test(w))

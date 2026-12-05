@@ -193,7 +193,9 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   }
   if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
   // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
-  const [from, to] = ref === undefined ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  // A substitution that prints the current branch (Claude Code's `git push -u origin "$(git branch --show-current)"`) names it.
+  const named = ref !== undefined && CURRENT_BRANCH.test(ref) ? "HEAD" : ref;
+  const [from, to] = named === undefined ? [] : named.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
   if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
   if (from !== undefined && from !== "" && from !== "HEAD") {
@@ -204,6 +206,8 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
 }
 type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string; single: boolean };
 
+/** A ref that is a substitution printing the current branch. */
+const CURRENT_BRANCH = /^\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*\)$/;
 /** The commands that push, as patterns. */
 const PUSH_FORMS = ["git push*", "gh pr create*"];
 /** `git push` options that send refs beyond the ones named. */

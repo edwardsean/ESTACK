@@ -28262,7 +28262,32 @@ function runnerOf(words, at, program, piped) {
   const run = runAt(words, at);
   const w = words[run] ?? "";
   const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  if (basename(w) === "ssh") {
+    const { command, input: input2 } = sshCall(words, run);
+    return command.length === 0 && (piped || input2) ? w : void 0;
+  }
   return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
+}
+function sshCall(words, run) {
+  let k = run + 1;
+  for (; k < words.length && words[k].startsWith("-"); k++) if (words[k].length === 2 && SSH_VALUES.includes(words[k][1])) k++;
+  const command = [];
+  let input2 = false;
+  let here;
+  for (let i = k + 1; i < words.length; i++) {
+    const w = words[i];
+    const doc = /^\d*<<-?(?!<)(.*)$/.exec(w);
+    const redirect = /^\d*(?:<|>>?|>\||&>>?)(.*)$/.exec(w);
+    if (doc !== null) {
+      input2 = true;
+      here ??= doc[1] || words[i + 1];
+      if (doc[1] === "") i++;
+    } else if (redirect !== null) {
+      input2 ||= w.replace(/^\d*/, "").startsWith("<") && !w.includes("<<<");
+      if (redirect[1] === "") i++;
+    } else command.push(w);
+  }
+  return { options: words.slice(run + 1, k), command, input: input2, ...here === void 0 ? {} : { here } };
 }
 function envDir(args) {
   for (let i = 0; i < args.length; i++) {
@@ -28443,9 +28468,9 @@ function runString(s) {
   const run = runAt(words, at);
   const program = words[run] ?? "";
   if (basename(program) === "ssh") {
-    let k = run + 1;
-    for (; k < words.length && words[k].startsWith("-"); k++) if (words[k].length === 2 && SSH_VALUES.includes(words[k][1])) k++;
-    if (k + 1 < words.length) return { string: words.slice(k + 1).join(" "), remote: true };
+    const ssh = sshCall(words, run);
+    if (ssh.command.length > 0) return { string: ssh.command.join(" "), remote: true };
+    if (ssh.here !== void 0) return "followed";
   }
   if (s.runner === void 0) return null;
   const e = words.slice(at, run).indexOf("eval");
@@ -28466,23 +28491,125 @@ function dataPart(words, run) {
   if (DATA_PROGRAMS.has(basename(words[run] ?? ""))) return true;
   const git2 = gitCall(words);
   if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  if (git2.sub === "rebase" && git2.args.some((w) => w === "-x" || w.startsWith("--exec"))) return false;
   return git2.sub === void 0 || GIT_DATA.has(git2.sub);
 }
+function optionRuns(words, run) {
+  const program = basename(words[run] ?? "");
+  if (program === "printf") return /^-v/.test(words[run + 1] ?? "");
+  if (program === "ssh") return sshCall(words, run).options.some((w) => /proxycommand|localcommand/i.test(w));
+  const git2 = gitCall(words);
+  const args = git2?.args ?? [];
+  switch (git2?.sub) {
+    case "rebase":
+      return args.some((w) => /^-[a-wyzA-Z]*x/.test(w) || /^--ex/.test(w));
+    case "fetch":
+    case "pull":
+    case "clone":
+    case "ls-remote":
+    case "push":
+    case "archive":
+    case "submodule":
+      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || git2.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w));
+    case "grep":
+      return args.some((w) => /^-[a-zA-Z]*O/.test(w) || /^--op/.test(w));
+    case "config":
+      return configWrites(args) && args.some((w) => /^(?:alias\..+|core\.pager|core\.sshcommand|core\.hookspath)$/i.test(w));
+    default:
+      return false;
+  }
+}
+function readsOnly(s) {
+  const { words } = s;
+  const run = programOf(words);
+  if (s.cd) return true;
+  if (run > 0 || s.runner !== void 0 || words.some((w) => WRITE_REDIRECT.test(w)) || optionRuns(words, run)) return false;
+  if (SUB_READERS.has(basename(words[run] ?? ""))) return true;
+  const git2 = gitCall(words);
+  if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  const a = git2.args;
+  if (git2.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
+  if (git2.sub === "config") return a.some((w) => CONFIG_READS.has(w));
+  if (git2.sub === "remote") return a[0] === "get-url";
+  return GIT_SUB_READS.has(git2.sub ?? "");
+}
+function closeParen(text2, from) {
+  let depth = 0;
+  let quote = null;
+  for (let i = from; i < text2.length; i++) {
+    const c = text2[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if (c === "\\") i++;
+    else if (text2.startsWith("$(", i)) {
+      const end = closeParen(text2, i + 2);
+      if (end < 0) return -1;
+      i = end;
+    } else if (quote === '"') {
+      if (c === '"') quote = null;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+function substitutions(text2) {
+  const out = [];
+  let quote = null;
+  for (let i = 0; i < text2.length; i++) {
+    const c = text2[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "`" || quote === null && (text2.startsWith("<(", i) || text2.startsWith(">(", i))) return null;
+    if (text2.startsWith("$((", i)) {
+      const end = closeParen(text2, i + 2);
+      if (end < 0) return null;
+      i = end;
+    } else if (text2.startsWith("$(", i)) {
+      const end = closeParen(text2, i + 2);
+      if (end < 0) return null;
+      out.push(text2.slice(i + 2, end));
+      i = end;
+    } else if (c === '"') quote = quote === null ? '"' : null;
+    else if (c === "'" && quote === null) quote = "'";
+  }
+  return out;
+}
+function substitutionsRead(parsed, depth) {
+  const subs = depth < MAX_DEPTH ? substitutions(parsed.text) : null;
+  if (subs === null) return false;
+  const dir = parsed.segments[0]?.dir ?? NO_FOLDER;
+  return subs.every((c) => {
+    const inner = readCommand(parseCommand(dir, c), depth + 1);
+    return inner.texts.length === 0 && inner.segments.every(readsOnly);
+  });
+}
 function readCommand(parsed, depth = 0, into = { segments: [], texts: [] }, remote = false) {
-  let unfollowed = parsed.opaque === "an unterminated quote" || shellText(parsed.text).substitution;
+  let unfollowed = parsed.opaque === "an unterminated quote" || shellText(parsed.text).substitution && !substitutionsRead(parsed, depth);
+  let here;
   for (const s of parsed.segments) {
-    into.segments.push(remote ? { ...s, remote } : s);
+    if (here !== void 0 && s.words.join(" ") === here) here = void 0;
+    const away = remote || here !== void 0;
+    into.segments.push(away ? { ...s, remote: true } : s);
     if (s.cd) continue;
     const r = runString(s);
     const run = programOf(s.words);
-    const data = r === "followed" || r !== null && r !== "unfollowed" || dataPart(s.words, run);
+    if (basename(s.words[run] ?? "") === "ssh") here ??= sshCall(s.words, run).here;
+    const data = !optionRuns(s.words, run) && (r === "followed" || r !== null && r !== "unfollowed" || dataPart(s.words, run));
     const text2 = [...s.words.slice(0, run), ...data ? [] : s.words.slice(run + 1)].join(" ");
     if (text2 !== "") into.texts.push(text2);
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {
       if (depth >= MAX_DEPTH) into.texts.push(r.string);
-      else readCommand(parseCommand(s.dir, r.string), depth + 1, into, remote || r.remote === true);
+      else readCommand(parseCommand(s.dir, r.string), depth + 1, into, away || r.remote === true);
     }
   }
   if (unfollowed) into.texts.push(parsed.text);
@@ -28507,7 +28634,7 @@ function readOnly(form) {
   const program = basename(form[0] ?? "");
   const args = form.slice(1);
   const flag = (test) => args.some((w, i) => test(w) && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
-  if (flag((w) => w === "--help" || w === "--dry-run" || w.startsWith("--dry-run=") && w !== "--dry-run=none")) return true;
+  if (!SCRIPT_RUNNERS.has(program) && flag((w) => w === "--help" || w === "--dry-run" || w.startsWith("--dry-run=") && w !== "--dry-run=none")) return true;
   if (program === "alembic" && flag((w) => w === "--sql")) return true;
   const rollout = args.indexOf("rollout");
   if (program === "kubectl" && rollout >= 0 && ["status", "history"].includes(args[rollout + 1])) return true;
@@ -28518,12 +28645,24 @@ function readOnly(form) {
   const sql = SQL_OPTS[program];
   if (sql === void 0) return false;
   const runs = [];
+  const names = (long, n) => long !== void 0 && n.length >= 3 && long.startsWith(n);
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
-    if (sql.files.some((f) => w === f || w.startsWith(`${f}=`) || f.length === 2 && w.startsWith(f))) return false;
-    if (w === sql.short || w === sql.long) runs.push(args[++i] ?? "");
-    else if (w.startsWith(`${sql.long}=`)) runs.push(w.slice(sql.long.length + 1));
-    else if (w.startsWith(sql.short) && !w.startsWith("--")) runs.push(w.slice(2));
+    if (w.startsWith("--")) {
+      const eq = w.indexOf("=");
+      const n = w.slice(2, eq < 0 ? void 0 : eq);
+      if (names(sql.longFile, n)) return false;
+      if (names(sql.longSql, n)) runs.push(eq < 0 ? args[++i] ?? "" : w.slice(eq + 1));
+    } else if (/^-[^-]/.test(w)) {
+      for (let j = 1; j < w.length; j++) {
+        if (w[j] === sql.file) return false;
+        if (sql.values.includes(w[j])) {
+          const value = j < w.length - 1 ? w.slice(j + 1) : args[++i] ?? "";
+          if (w[j] === sql.sql) runs.push(value);
+          break;
+        }
+      }
+    }
   }
   return runs.length > 0 && runs.every((q) => sql.reads(q.trim()));
 }
@@ -28589,7 +28728,7 @@ function builtinWordDeny(s) {
   const sub = e < 0 ? "" : (words[e + 1] ?? "").toLowerCase();
   if (OWNER_SUBS.has(sub)) return hard("owner_only", `estack ${sub}*`);
   const lead = words.slice(0, run);
-  if (lead.some((w, i) => w.startsWith("CLAUDECODE=") || /^(?:-u|--unset=)CLAUDECODE$/.test(w) || (w === "-u" || w === "--unset") && lead[i + 1] === "CLAUDECODE") || VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => w === "CLAUDECODE" || w.startsWith("CLAUDECODE="))) {
+  if (lead.some((w, i) => w.startsWith("CLAUDECODE=") || /^(?:-u|--unset=)CLAUDECODE$/.test(w) || (w === "-u" || w === "--unset") && lead[i + 1] === "CLAUDECODE") || VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => w === "CLAUDECODE" || w.startsWith("CLAUDECODE=")) || program === "printf" && (words[run + 1] === "-vCLAUDECODE" || words[run + 1] === "-v" && words[run + 2] === "CLAUDECODE")) {
     return hard("disable_hooks", "CLAUDECODE");
   }
   if (lead.some((w) => ASSIGNMENT.test(w) && /core\.hookspath/i.test(w)) || VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => /core\.hookspath/i.test(w))) {
@@ -28719,7 +28858,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_RE, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, GIT_DATA, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_RE, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, GIT_DATA, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -28751,6 +28890,7 @@ var init_match = __esm({
       { action: "disable_hooks", pattern: "*CLAUDECODE*" }
     ];
     HARDCODED_RE = HARDCODED_DENY.map((h) => ({ ...h, re: globToRegExp(`*${h.pattern}`, "command", true) }));
+    NO_FOLDER = "/";
     GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
     SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
     INTERPRETERS = [
@@ -28871,6 +29011,23 @@ var init_match = __esm({
       "version",
       "worktree"
     ]);
+    SUB_READERS = /* @__PURE__ */ new Set([...DATA_PROGRAMS, "date", "pwd", "basename", "dirname", "realpath", "whoami", "hostname", "uname", "tr", "cut", "sort", "uniq"]);
+    GIT_SUB_READS = /* @__PURE__ */ new Set([
+      "rev-parse",
+      "log",
+      "show",
+      "describe",
+      "status",
+      "diff",
+      "symbolic-ref",
+      "rev-list",
+      "ls-files",
+      "merge-base",
+      "cat-file",
+      "show-ref",
+      "for-each-ref",
+      "name-rev"
+    ]);
     LAUNCHERS = /* @__PURE__ */ new Set(["npx", "bunx", "pnpx"]);
     LAUNCH_SUBS = /* @__PURE__ */ new Map([["npm", ["exec"]], ["pnpm", ["exec", "dlx"]], ["yarn", ["exec", "dlx"]], ["bundle", ["exec"]], ["poetry", ["run"]], ["uv", ["run"]], ["pipenv", ["run"]]]);
     LAUNCHER_VALUES = /* @__PURE__ */ new Set(["-p", "--package", "-c", "--call"]);
@@ -28878,19 +29035,22 @@ var init_match = __esm({
     READ_ONLY_ACTIONS = /* @__PURE__ */ new Set(["deploy", "db_migration"]);
     SQL_OPTS = {
       psql: {
-        short: "-c",
-        long: "--command",
-        files: ["-f", "--file"],
+        values: "cdfhpUvoLPFRT",
+        sql: "c",
+        file: "f",
+        longSql: "command",
+        longFile: "file",
         reads: (q) => /^\\(?:d[a-zA-Z+]*|l\+?)(?:\s+[^\;]*)?$/.test(q) || /^(?:select|show)\b/i.test(q) && !q.includes("\\") && !/;\s*\S/.test(q)
       },
       mysql: {
-        short: "-e",
-        long: "--execute",
-        files: [],
+        values: "eDhPuSo",
+        sql: "e",
+        longSql: "execute",
         reads: (q) => /^(?:select|show|describe|desc)\b/i.test(q) && !q.includes("\\") && !/;\s*\S/.test(q)
       }
     };
     SCRIPT_VERBS = /* @__PURE__ */ new Set(["run", "run-script", "exec"]);
+    SCRIPT_RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
     textForms = (texts) => [...new Set(texts.flatMap((t) => [t, normaliseCommand(t)]))];
     hard = (action, pattern, why) => ({ kind: "deny", action, pattern, hardcoded: true, ...why ? { why } : {} });
     OWNER_SUBS = /* @__PURE__ */ new Set(["skip", "cancel", "override", "allow", "release", "tool"]);
@@ -50004,7 +50164,8 @@ function pushedBranch(e, cwd, command) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
   if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
-  const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  const named2 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? "HEAD" : ref;
+  const [from, to] = named2 === void 0 ? [] : named2.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
   if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
   if (from !== void 0 && from !== "" && from !== "HEAD") {
@@ -50013,6 +50174,7 @@ function pushedBranch(e, cwd, command) {
   }
   return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest, single };
 }
+var CURRENT_BRANCH = /^\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*\)$/;
 var PUSH_FORMS = ["git push*", "gh pr create*"];
 var MORE_REFS = /* @__PURE__ */ new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
 function pushPart(words) {

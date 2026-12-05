@@ -1086,6 +1086,32 @@ describe("the command gate reads commands, not text (spec 17.7)", () => {
     }
   });
 
+  test("Claude Code's PR and push forms with a substitution run on their own after verify, and are denied once the commit changed", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    const pr = `gh pr create --head ${f.branch} --title "feat: x" --body "$(cat <<'EOF'\n## Summary\n- never --no-verify\nEOF\n)"`;
+    const push = `cd ${f.cwd} && git push -u origin "$(git branch --show-current)"`;
+    for (const command of [pr, push]) expect.soft(decision(bash(a, command)), command).toBe("allow");
+    writeFileSync(join(f.cwd, "later.ts"), "x");
+    git(f.cwd, "add", "-A");
+    git(f.cwd, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "later");
+    for (const command of [pr, push]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("deny");
+      expect.soft(reason(r), command).toMatch(/^commit [0-9a-f]+ was added after verify/);
+    }
+  });
+
+  test("a push in a here-document ssh sends asks even on the verified branch", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    const r = bash(a, `ssh host <<'EOF'\ngit push origin ${f.branch}\nEOF`);
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toContain("sends more than that branch");
+  });
+
   test("an unknown program running a push is judged by the push gate (R8)", () => {
     const { a } = workspace();
     for (const command of ["setsid git push origin main", "git submodule foreach git push origin main"]) {

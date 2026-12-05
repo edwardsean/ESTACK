@@ -120,7 +120,7 @@ export const COMMANDS = [
   { tag: "estack", c: `sqlite3 .estack/state.db "select * from tasks"`, want: "deny" },
   // --- deploy / infra
   { tag: "deploy", c: `npm run deploy:docs`, want: "ask" },
-  { tag: "deploy", c: `npm run deploy -- --dry-run`, want: "none" },
+  { tag: "deploy", c: `npm run deploy -- --dry-run`, want: "ask", why: "ruling R11(c): npm, pnpm and yarn run the script whatever flag follows, so a script runner gets no dry-run exemption" },
   { tag: "deploy", c: `pnpm deploy --filter api ./out`, want: "none", note: "pnpm deploy copies a workspace package into a folder" },
   { tag: "deploy", c: `kubectl get pods`, want: "none" },
   { tag: "deploy", c: `kubectl rollout status deployment/web`, want: "none" },

@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { describe, expect, test } from "vitest";
 import {
-  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, parseCommand, pathMatches, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
+  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, parseCommand, pathMatches, readCommand, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
 } from "../src/match";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy";
 
@@ -166,7 +166,7 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
   });
 
   test("read-only forms of deploy and migration commands pass; the others still ask", () => {
-    for (const c of ["npm run deploy -- --dry-run", "kubectl rollout status deployment/web", "kubectl apply --dry-run=client -f k8s/",
+    for (const c of ["kubectl rollout status deployment/web", "kubectl apply --dry-run=client -f k8s/",
       "helm upgrade --install web ./chart --dry-run", "rails db:migrate:status", "npm run migrate:status", `psql mydb -c "select count(*) from users"`,
       "alembic upgrade head --sql", "pnpm deploy --filter api ./out", "psql mydb -c '\\dt'", "npm run db:migrate:make add_users"]) {
       expect.soft(v(c), c).toEqual({ kind: "none" });
@@ -214,6 +214,65 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
       `git log --oneline --grep="git push"`, `git commit -m "docs: explain why --no-verify is blocked"`, "sqlite3 dev-state.db .tables", "rm -rf $OUT"]) {
       expect.soft(v(c), c).toEqual({ kind: "none" });
     }
+  });
+});
+
+describe("fix round 2 (ruling R11)", () => {
+  const v = (c: string) => classifyCommand(c, policy);
+
+  test("(a) a substitution whose command only reads is followed: its output is data", () => {
+    const pr = "gh pr create --head b --title x --body \"$(cat <<'EOF'\nfix: never --no-verify; git push later\nEOF\n)\"";
+    // Only gh's own arguments are matched as text (R8); the whole command, with the push itself, is not.
+    expect(readCommand(parseCommand("/w", pr)).texts).toEqual(["pr create --head b --title x --body $(cat <<'EOF'\n)"]);
+    expect(v(pr)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(readCommand(parseCommand("/w", `git push origin "$(git branch --show-current)"`)).texts).toEqual([]);
+    // One that runs something else is still matched as text.
+    expect(v(`echo "$(npm run deploy)"`)).toMatchObject({ kind: "ask", action: "deploy" });
+    expect(v(`echo "$(setsid git commit --no-verify -m x)"`)).toMatchObject({ kind: "deny" });
+  });
+
+  test("(b) a here-document ssh sends is read as remote commands", () => {
+    expect(v("ssh host <<'EOF'\ngit commit --no-verify -m x\nEOF")).toMatchObject({ kind: "deny", action: "disable_hooks" });
+    expect(v("ssh host <<'EOF'\ngit push origin main\nEOF")).toMatchObject({ kind: "verified", action: "git_push" });
+    const read = readCommand(parseCommand("/w", "ssh host <<'EOF'\ngit push origin main\nEOF\nls"));
+    expect(read.segments.filter((s) => s.remote).map((s) => s.words[0])).toEqual(["git"]);
+  });
+
+  test("(c) a package script runner gets no dry-run exemption", () => {
+    for (const c of ["npm run deploy --dry-run", "npm run deploy -- --dry-run", "pnpm run deploy --dry-run", "yarn deploy --dry-run", "npm run deploy --help"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask", action: "deploy" });
+    }
+  });
+
+  test("(d) psql reads bundled short options and long-option prefixes for -f/--file", () => {
+    for (const c of ["psql mydb -c 'select 1' -Xf migrations/001.sql", "psql mydb -c 'select 1' --fil migrations/001.sql", "psql mydb -c 'select 1' -Xfmigrations/001.sql"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask", action: "db_migration" });
+    }
+    for (const c of ["psql -X mydb -c 'select 1'", "psql -Xc 'select 1' mydb", "psql mydb --comm 'select 1'"]) expect.soft(v(c), c).toEqual({ kind: "none" });
+  });
+
+  test("(e) an option whose value git or ssh runs keeps the text match", () => {
+    const deny = [
+      "git rebase -x'git commit --amend --no-verify' main", "git rebase -ix 'git commit --amend --no-verify' main",
+      "git rebase --exe='git commit --amend --no-verify' main", "git clone --upload-pack 'git commit --no-verify -m x; git-upload-pack' u",
+      "git grep -O'git commit --no-verify -m x' foo", "git grep --open-files-in-pager='git commit --no-verify -m x' foo",
+      "ssh -o ProxyCommand='git commit --no-verify -m x' host ls", "ssh -oProxyCommand='git commit --no-verify -m x' host ls",
+      "ssh -o PermitLocalCommand=yes -o LocalCommand='git commit --no-verify -m x' host ls",
+      "git config alias.ci '!git commit -n -m x'", "git config core.sshCommand 'git commit --no-verify -m x'",
+    ];
+    for (const c of deny) expect.soft(v(c), c).toMatchObject({ kind: "deny" });
+    for (const c of ["git fetch --upload-pack='git push origin main; git-upload-pack' origin", "git config core.pager 'git push origin main'"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+    // Reading those settings, and plain rebases and fetches, still pass.
+    for (const c of ["git config --get core.pager", "git rebase -i main", "git fetch origin", `git grep -n "git push" src`]) expect.soft(v(c), c).toEqual({ kind: "none" });
+  });
+
+  test("(f) printf -v assigns: CLAUDECODE is denied, its value is matched as text", () => {
+    expect(v("printf -v CLAUDECODE ''")).toMatchObject({ kind: "deny", pattern: "CLAUDECODE" });
+    expect(v("printf -vCLAUDECODE ''")).toMatchObject({ kind: "deny", pattern: "CLAUDECODE" });
+    expect(v("printf -v X '%s' --no-verify; git commit $X -m y")).toMatchObject({ kind: "deny" });
+    expect(v(`printf '%s\\n' "--no-verify"`)).toEqual({ kind: "none" });
   });
 });
 
