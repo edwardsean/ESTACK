@@ -14598,7 +14598,7 @@ import { join as join13, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/engine.ts
-import { join as join3 } from "node:path";
+import { join as join8 } from "node:path";
 
 // engine/src/db.ts
 import { DatabaseSync } from "node:sqlite";
@@ -14674,9 +14674,10 @@ ALTER TABLE tasks ADD COLUMN feature_key TEXT;
 INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
 `;
 var MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
+var busy = { timeoutMs: 5e3 };
 function openDb(path) {
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA busy_timeout=5000");
+  db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
   db.exec("PRAGMA journal_mode=WAL");
   db.exec("PRAGMA foreign_keys=ON");
   const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE name='meta'").get();
@@ -14731,8 +14732,8 @@ var realExec = {
 
 // engine/src/policy.ts
 var import_yaml = __toESM(require_dist(), 1);
-import { existsSync as existsSync2, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join as join2 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join7 } from "node:path";
 
 // node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -34453,205 +34454,19 @@ function date4(params) {
 
 // engine/src/repo.ts
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync as existsSync7, realpathSync as realpathSync3 } from "node:fs";
+import { dirname as dirname4, join as join6 } from "node:path";
 
-// engine/src/types.ts
-var EngineError = class extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-    this.name = "EngineError";
-  }
-  code;
-};
-var actorId = (a) => `${a.session_id}/${a.agent_id ?? "main"}`;
-var STEP_EVIDENCE = {
-  plan: "note",
-  explore: "note",
-  report: "note",
-  reproduce: "note",
-  reuse_check: "note",
-  implement: "commit",
-  fix: "commit",
-  test: "command",
-  verify: "command",
-  review: "review",
-  pr: "pr",
-  merge: "merged"
-};
-
-// engine/src/repo.ts
-function findRepo(cwd) {
-  let common;
-  try {
-    common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-  } catch {
-    throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
-  }
-  return repoAt(realpathSync(dirname(common)));
-}
-function repoAt(root) {
-  const estackDir = join(root, ".estack");
-  return { root, estackDir, optedIn: existsSync(join(estackDir, "policy.yaml")) };
-}
-
-// engine/src/policy.ts
-var DEFAULT_CLAIMS_EXEMPT = [
-  "package.json",
-  "package-lock.json",
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "bun.lockb",
-  "Cargo.lock",
-  "poetry.lock",
-  "uv.lock",
-  "go.sum",
-  "Gemfile.lock",
-  "composer.lock"
-];
-var strings = external_exports.array(external_exports.string());
-var PolicySchema = external_exports.object({
-  actions: external_exports.object({ auto: strings, ask: strings, deny: strings }),
-  patterns: external_exports.record(external_exports.string(), strings).default({}),
-  task_types: external_exports.record(external_exports.string(), strings.superRefine((steps, ctx) => {
-    for (const s of steps) {
-      if (!Object.hasOwn(STEP_EVIDENCE, s)) ctx.addIssue({ code: "custom", message: `unknown step "${s}"` });
-    }
-  })),
-  protected_paths: strings.default([]),
-  exempt_paths: strings.default([]),
-  commands: external_exports.object({ test: external_exports.string().optional(), verify: external_exports.string().optional(), worktree_setup: external_exports.string().optional() }).default({}),
-  handover: external_exports.object({
-    threshold: external_exports.number().gt(0).max(1).default(0.5),
-    window_tokens: external_exports.number().int().positive().default(2e5)
-  }).default({ threshold: 0.5, window_tokens: 2e5 }),
-  code_map: external_exports.object({ enabled: external_exports.boolean().default(false), exclude: strings.default([]) }).default({ enabled: false, exclude: [] }),
-  claims: external_exports.object({ exempt: strings.default(DEFAULT_CLAIMS_EXEMPT) }).default({ exempt: DEFAULT_CLAIMS_EXEMPT })
-});
-function parsePolicy(yamlText) {
-  let raw;
-  try {
-    raw = (0, import_yaml.parse)(yamlText);
-  } catch (e) {
-    throw new EngineError("POLICY_INVALID", `policy.yaml is not valid YAML: ${e.message}`);
-  }
-  const r = PolicySchema.safeParse(raw);
-  if (!r.success) {
-    const msg = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-    throw new EngineError("POLICY_INVALID", `invalid policy.yaml: ${msg}`);
-  }
-  return r.data;
-}
-function loadPolicy(repo) {
-  if (!repo.optedIn) throw new EngineError("NOT_OPTED_IN", "not an estack repository: run /estack:setup");
-  return parsePolicy(readFileSync(join2(repo.estackDir, "policy.yaml"), "utf8"));
-}
-function defaultPolicyYaml(opts) {
-  return `
-# .estack/policy.yaml
-actions:
-  auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
-  ask:   [git_push, merge, deploy, db_migration, delete_outside_repo, send_message]
-  deny:  [force_push_protected, edit_secrets, disable_hooks]
-patterns:                 # how shell commands map to actions
-  git_push:      ["git push*", "gh pr create*"]
-  merge:         ["gh pr merge*"]
-  deploy:        ["npm run deploy*", "pnpm run deploy*", "pnpm deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*"]
-  db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql * -c *", "mysql * -e *"]
-  force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
-task_types:
-  feature:  [plan, reuse_check, implement, test, verify, review, pr]
-  bugfix:   [reproduce, reuse_check, fix, test, verify, pr]
-  refactor: [plan, reuse_check, implement, test, verify, pr]
-  spike:    [explore, report]          # no code merged
-protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
-exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**"]   # editable with no task
-commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
-  test:   "npm test"
-  verify: "npm run build && npm run test:e2e"
-  # worktree_setup: "npm ci"   # run in each new worktree the engine makes (optional)
-claims:                   # files that parallel tasks may all edit; never held (lockfiles and the like)
-  exempt: ${JSON.stringify(DEFAULT_CLAIMS_EXEMPT)}
-code_map:                 # Graphify code map (section 9 of the design)
-  enabled: ${opts.codeMap}   # false when Graphify is missing or finds no supported language
-  exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
-# handover:               # when to suggest handing the session over (all optional)
-#   threshold: 0.5        # fraction of the context window in use
-#   window_tokens: 200000 # size of the context window
-`.trimStart();
-}
-var DEFAULT_POLICY_YAML = defaultPolicyYaml({ codeMap: false, exclude: [] });
-var DEFAULT_BRIEF_MD = `# Project brief
-
-## Goals
-
-What this project is for and who it serves.
-
-## Architecture
-
-The main parts and how they fit together.
-
-## Conventions
-
-Naming, testing and review habits agents should follow.
-
-## Out of scope
-
-Things agents must not change or build.
-`;
-function initRepo(cwd, opts = {}) {
-  const repo = findRepo(cwd);
-  mkdirSync(repo.estackDir, { recursive: true });
-  const created = [];
-  const files = [
-    ["policy.yaml", defaultPolicyYaml({ codeMap: opts.codeMap ?? false, exclude: opts.exclude ?? [] })],
-    ["brief.md", DEFAULT_BRIEF_MD],
-    [".gitignore", "state.db*\n"]
-  ];
-  for (const [name, content] of files) {
-    const p = join2(repo.estackDir, name);
-    if (existsSync2(p)) continue;
-    writeFileSync(p, content);
-    created.push(`.estack/${name}`);
-  }
-  openDb(join2(repo.estackDir, "state.db")).close();
-  return { created };
-}
-
-// engine/src/engine.ts
-function ownerCommand(e, command) {
-  if (e.member === void 0) return command;
-  const at = command.indexOf(" --");
-  return at < 0 ? `${command} --repo ${e.member}` : `${command.slice(0, at)} --repo ${e.member}${command.slice(at)}`;
-}
-function openEngine(cwd, deps = {}) {
-  return openRepo(findRepo(cwd), cwd, deps);
-}
-function openEngineAt(root, deps = {}) {
-  return openRepo(repoAt(root), root, deps);
-}
-function openRepo(repo, cwd, deps) {
-  const policy = loadPolicy(repo);
-  const db = openDb(join3(repo.estackDir, "state.db"));
-  return { db, policy, repo, exec: deps.exec ?? realExec, now: deps.now ?? (() => /* @__PURE__ */ new Date()), cwd };
-}
-
-// engine/src/hooks.ts
-import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+// engine/src/tasks.ts
+import { randomBytes } from "node:crypto";
 
 // engine/src/claims.ts
-import { existsSync as existsSync7 } from "node:fs";
-import { basename as basename3, isAbsolute as isAbsolute2, join as join7 } from "node:path";
+import { existsSync as existsSync4 } from "node:fs";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // engine/src/match.ts
 import { homedir } from "node:os";
-import { basename, dirname as dirname2, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 var escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 function globToRegExp(glob, mode, ignoreCase = false) {
   let out = "";
@@ -35208,7 +35023,7 @@ function gitInits(segments) {
     const named = positionals(args)[0];
     const plain = unfollowed === null && ![named ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
     const folders = [named === void 0 ? dir : resolve(dir, named), ...gitDirs.map((d) => resolve(dir, d))];
-    out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname2(f)] : [f]), followed: plain });
+    out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname(f)] : [f]), followed: plain });
   }
   return out;
 }
@@ -35225,26 +35040,438 @@ function isExempt(relPath, policy) {
 }
 
 // engine/src/duplicates.ts
-import { readFileSync as readFileSync3 } from "node:fs";
-import { join as join6 } from "node:path";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { join as join2 } from "node:path";
 
 // engine/src/graph.ts
-import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename2, join as join5 } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename as basename2, join } from "node:path";
+var GRAPHIFY_ENV = { GRAPHIFY_BACKEND: "none", GRAPHIFY_QUERY_LOG_DISABLE: "1" };
+var GRAPH_SCHEMA = 1;
+var BUILD_TIMEOUT_MS = 3e5;
+var START_TASK_BUILD_TIMEOUT_MS = 6e4;
+var INSTALL_HINT = 'uv tool install "graphifyy>=0.9.121,<0.10"';
+var MAP_ACTOR = { session_id: "map" };
+var OUT_DIR = "graphify-out";
+function graphifyVersion(e) {
+  try {
+    const r = e.exec.run("graphify", ["--version"], { cwd: e.cwd, timeoutMs: 1e4 });
+    if (r.code !== 0) return null;
+    return /\d+\.\d+\.\d+/.exec(r.stdout)?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+function versionSupported(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
+  if (!m) return false;
+  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return maj === 0 && (min === 9 && pat >= 121);
+}
+function checkoutOf(e, cwd) {
+  const r = e.exec.run("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: 1e4 });
+  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : cwd;
+}
+function checkoutLabel(e, checkout) {
+  if (checkout === e.repo.root) return "main";
+  const row = e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ? ORDER BY id DESC LIMIT 1").get(checkout);
+  return row ? `task ${row.id}'s worktree` : checkout;
+}
+function writeIgnore(e, checkout) {
+  const lines2 = [".estack/", ...e.policy.code_map.exclude];
+  writeFileSync(join(checkout, ".graphifyignore"), lines2.map((l) => l + "\n").join(""));
+  appendExclude(e, checkout, [`${OUT_DIR}/`, ".graphifyignore"]);
+}
+function appendExclude(e, checkout, wanted) {
+  const r = e.exec.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: checkout, timeoutMs: 1e4 });
+  if (r.code !== 0) return;
+  const info = join(r.stdout.trim(), "info");
+  const file2 = join(info, "exclude");
+  mkdirSync(info, { recursive: true });
+  const have = existsSync(file2) ? readFileSync(file2, "utf8") : "";
+  const present = new Set(have.split("\n"));
+  const missing = wanted.filter((l) => !present.has(l));
+  if (missing.length) appendFileSync(file2, (have === "" || have.endsWith("\n") ? "" : "\n") + missing.join("\n") + "\n");
+}
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function takeLock(lock, timeoutMs) {
+  const until = Date.now() + timeoutMs;
+  for (; ; ) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      return true;
+    } catch (x) {
+      if (x.code !== "EEXIST") throw x;
+    }
+    let age;
+    try {
+      age = Date.now() - statSync(lock).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (age >= BUILD_TIMEOUT_MS) rmSync(lock, { force: true });
+    else if (Date.now() >= until) return false;
+    else sleep(200);
+  }
+}
+var readRaw = (checkout) => {
+  try {
+    return JSON.parse(readFileSync(join(checkout, OUT_DIR, "graph.json"), "utf8"));
+  } catch {
+    return null;
+  }
+};
+var lineOf = (loc) => Number(/(\d+)/.exec(loc ?? "")?.[1] ?? 0);
+function loadGraph(checkout) {
+  const raw = readRaw(checkout);
+  if (!raw) return null;
+  const nodes = /* @__PURE__ */ new Map();
+  for (const n of raw.nodes ?? []) {
+    if (!n.source_file) continue;
+    const label = n.label ?? n.id;
+    const line = lineOf(n.source_location);
+    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename2(n.source_file)) ? "file" : "symbol";
+    nodes.set(n.id, { id: n.id, label, name: label.replace(/\(\)$/, "").replace(/^\./, ""), file: n.source_file, line, kind });
+  }
+  const edges = (raw.links ?? []).map((l) => ({
+    source: l.source,
+    target: l.target,
+    relation: l.relation ?? "",
+    confidence: l.confidence ?? "",
+    file: l.source_file ?? "",
+    line: lineOf(l.source_location)
+  }));
+  const files = /* @__PURE__ */ new Set();
+  for (const n of nodes.values()) files.add(n.file);
+  return { checkout, graphify_version: raw.graph?.graphify_version ?? "", built_at_commit: raw.built_at_commit ?? null, nodes, edges, files };
+}
+function mappedFiles(checkout) {
+  try {
+    const j = JSON.parse(readFileSync(join(checkout, OUT_DIR, "estack-files.json"), "utf8"));
+    return new Set(j.files ?? []);
+  } catch {
+    return null;
+  }
+}
+function folderShares(g) {
+  const total = g.nodes.size || 1;
+  const ranked = (counts) => [...counts].map(([folder, nodes]) => ({ folder, nodes, percent: Math.round(nodes / total * 100) })).sort((a, b) => b.nodes - a.nodes || a.folder.localeCompare(b.folder));
+  const top = /* @__PURE__ */ new Map();
+  const second = /* @__PURE__ */ new Map();
+  for (const n of g.nodes.values()) {
+    const parts = n.file.split("/");
+    const first = parts.length > 1 ? parts[0] : "(root)";
+    top.set(first, (top.get(first) ?? 0) + 1);
+    if (parts.length > 2) {
+      const sub = second.get(first) ?? second.set(first, /* @__PURE__ */ new Map()).get(first);
+      const folder = `${parts[0]}/${parts[1]}`;
+      sub.set(folder, (sub.get(folder) ?? 0) + 1);
+    }
+  }
+  return ranked(top).map((f, i) => ({ ...f, sub: i < 3 ? ranked(second.get(f.folder) ?? /* @__PURE__ */ new Map()).slice(0, 3) : [] }));
+}
+function buildGraph(e, checkout, timeoutMs = BUILD_TIMEOUT_MS) {
+  const started = Date.now();
+  const finish = (r) => {
+    const res = { checkout, duration_ms: Date.now() - started, ...r };
+    logEvent(e, MAP_ACTOR, "map_built", null, {
+      checkout,
+      ok: res.ok,
+      duration_ms: res.duration_ms,
+      nodes: res.nodes,
+      ...res.error ? { error: res.error } : {}
+    });
+    return res;
+  };
+  const fail = (error62) => finish({ ok: false, nodes: 0, files: 0, error: error62 });
+  const v = graphifyVersion(e);
+  if (v === null || !versionSupported(v)) {
+    return fail(`Graphify ${v === null ? "is not installed" : `${v} is not supported`}; install it with: ${INSTALL_HINT}`);
+  }
+  const lock = join(checkout, OUT_DIR, ".estack-build.lock");
+  let locked;
+  try {
+    mkdirSync(join(checkout, OUT_DIR), { recursive: true });
+    locked = takeLock(lock, timeoutMs);
+  } catch (x) {
+    return fail(`could not take the map build lock: ${x instanceof Error ? x.message : String(x)}`);
+  }
+  if (!locked) return fail("another map build is still running");
+  try {
+    writeIgnore(e, checkout);
+    const r = e.exec.run("graphify", ["extract", checkout, "--code-only"], { cwd: checkout, timeoutMs, env: GRAPHIFY_ENV });
+    if (r.timedOut) return fail(`graphify timed out after ${timeoutMs}ms`);
+    if (r.code !== 0) return fail(`graphify exited ${r.code}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+    const raw = readRaw(checkout);
+    if (!raw) return fail("graphify wrote no readable graph.json");
+    const found = raw.graph?.graphify_version ?? "unknown";
+    if (raw.graph?.schema_version !== GRAPH_SCHEMA || !versionSupported(found)) {
+      return fail(`expected schema ${GRAPH_SCHEMA} and Graphify >=0.9.121,<0.10, found schema ${raw.graph?.schema_version ?? "none"} and Graphify ${found}`);
+    }
+    const g = loadGraph(checkout);
+    const files = [...g.files].sort();
+    const out = join(checkout, OUT_DIR, "estack-files.json");
+    writeFileSync(out + ".tmp", JSON.stringify({ built_at_commit: g.built_at_commit, graphify_version: g.graphify_version, files }));
+    renameSync(out + ".tmp", out);
+    return finish({ ok: true, nodes: g.nodes.size, files: files.length });
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+var EXCLUDE_DIRS = /* @__PURE__ */ new Set(["dist", "build", "out", "vendor", "third_party", "generated"]);
+var CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|cpp|cc|c|h|hpp|swift|scala|dart|proto)$/;
+var GENERATED_HEADER = /@generated|Code generated|DO NOT EDIT/;
+function suggestExcludes(e, root) {
+  const found = /* @__PURE__ */ new Map();
+  const add = (glob, reason) => {
+    if (!found.has(glob)) found.set(glob, reason);
+  };
+  const ls = e.exec.run("git", ["ls-files", "-z"], { cwd: root, timeoutMs: 3e4 });
+  const files = ls.code === 0 ? ls.stdout.split("\0").filter(Boolean) : [];
+  for (const f of files) {
+    const dirs = f.split("/").slice(0, -1);
+    for (let i = 0; i < Math.min(dirs.length, 3); i++) {
+      if (EXCLUDE_DIRS.has(dirs[i])) add(dirs.slice(0, i + 1).join("/") + "/**", `named ${dirs[i]}`);
+    }
+  }
+  try {
+    for (const line of readFileSync(join(root, ".gitattributes"), "utf8").split("\n")) {
+      const [pattern, ...attrs] = line.trim().split(/\s+/);
+      if (!pattern || pattern.startsWith("#")) continue;
+      for (const a of attrs) {
+        const m = /^(linguist-generated|linguist-vendored)(?:=(.*))?$/.exec(a);
+        if (m && m[2] !== "false") add(pattern, `marked ${m[1]}`);
+      }
+    }
+  } catch {
+  }
+  const byDir = /* @__PURE__ */ new Map();
+  for (const f of files) {
+    if (!CODE_EXT.test(f)) continue;
+    let head;
+    try {
+      head = readFileSync(join(root, f), "utf8").slice(0, 4096).split("\n").slice(0, 5).join("\n");
+    } catch {
+      continue;
+    }
+    const i = f.lastIndexOf("/");
+    const dir = i < 0 ? "" : f.slice(0, i);
+    byDir.set(dir, [...byDir.get(dir) ?? [], { file: f, marked: GENERATED_HEADER.test(head) }]);
+  }
+  for (const [dir, list] of byDir) {
+    if (dir !== "" && list.every((x) => x.marked)) add(dir + "/**", "header says generated");
+    else for (const x of list) if (x.marked) add(x.file, "header says generated");
+  }
+  return [...found].map(([glob, reason]) => ({ glob, reason })).sort((a, b) => a.glob.localeCompare(b.glob, "en"));
+}
 
-// engine/src/tasks.ts
-import { randomBytes } from "node:crypto";
+// engine/src/types.ts
+var EngineError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "EngineError";
+  }
+  code;
+};
+var actorId = (a) => `${a.session_id}/${a.agent_id ?? "main"}`;
+var STEP_EVIDENCE = {
+  plan: "note",
+  explore: "note",
+  report: "note",
+  reproduce: "note",
+  reuse_check: "note",
+  implement: "commit",
+  fix: "commit",
+  test: "command",
+  verify: "command",
+  review: "review",
+  pr: "pr",
+  merge: "merged"
+};
 
-// engine/src/outcomes.ts
-import { existsSync as existsSync5 } from "node:fs";
+// engine/src/duplicates.ts
+var NAME_PREFIXES = ["get", "make", "build", "create", "compute", "calculate", "calc", "do"];
+var MAP_ACTOR2 = { session_id: "map" };
+var TEST_PATTERNS = ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"];
+function normaliseName(name) {
+  const n = name.toLowerCase().replace(/[_-]/g, "");
+  const p = NAME_PREFIXES.find((x) => n.startsWith(x) && n.length - x.length >= 3);
+  return p ? n.slice(p.length) : n;
+}
+function paramCount(checkout, file2, line) {
+  let src;
+  try {
+    src = readFileSync2(join2(checkout, file2), "utf8").split("\n").slice(Math.max(0, line - 1), line + 4).join("\n");
+  } catch {
+    return null;
+  }
+  const start = src.indexOf("(");
+  if (start < 0) return null;
+  let depth = 0;
+  let commas = 0;
+  let body = "";
+  for (let i = start; i < src.length; i++) {
+    const c = src[i];
+    if (c === "(" || c === "[" || c === "{" || c === "<") depth++;
+    else if (c === ")" || c === "]" || c === "}" || c === ">" && src[i - 1] !== "=") depth--;
+    if (depth === 0) return body.trim() === "" ? 0 : commas + 1;
+    if (i > start) {
+      if (c === "," && depth === 1) commas++;
+      body += c;
+    }
+  }
+  return null;
+}
+function isTestFile(file2) {
+  return TEST_PATTERNS.some((p) => pathMatches(file2, p));
+}
+function topLevelFunctions(g) {
+  const out = /* @__PURE__ */ new Map();
+  for (const ed of g.edges) {
+    if (ed.relation !== "contains" || g.nodes.get(ed.source)?.kind !== "file") continue;
+    const n = g.nodes.get(ed.target);
+    if (n?.kind === "function" && !isTestFile(n.file)) out.set(n.id, n);
+  }
+  return [...out.values()];
+}
+function newFunctions(e, g, task) {
+  const r = runBounded(e, task.cwd, "git", ["diff", "-U0", "--no-color", `${task.base_sha}..refs/heads/${task.branch}`]);
+  if (r.code !== 0) return [];
+  const added = /* @__PURE__ */ new Map();
+  let file2 = null;
+  for (const l of r.stdout.split("\n")) {
+    if (l.startsWith("+++ ")) file2 = l.startsWith("+++ b/") ? l.slice(6) : null;
+    else if (file2) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
+      if (!m) continue;
+      const start = Number(m[1]);
+      const count = m[2] === void 0 ? 1 : Number(m[2]);
+      if (count > 0) (added.get(file2) ?? added.set(file2, []).get(file2)).push([start, start + count - 1]);
+    }
+  }
+  return topLevelFunctions(g).filter((n) => (added.get(n.file) ?? []).some(([a, b]) => n.line >= a && n.line <= b));
+}
+var taskLabel = (id) => `task #${id}: `;
+var matches = (checkout, f, x, xCheckout = checkout) => {
+  if (normaliseName(f.name) !== normaliseName(x.name)) return false;
+  const a = paramCount(checkout, f.file, f.line);
+  const b = paramCount(xCheckout, x.file, x.line);
+  return a === null || b === null || a === b;
+};
+var MAX_IN_PROGRESS_TASKS = 20;
+function inProgressFunctions(e, caller) {
+  const rows = caller ? e.db.prepare(
+    `SELECT * FROM tasks WHERE status = 'open' AND id != ?1 AND parent_id IS NOT ?1 AND id IS NOT ?2 AND cwd != ?3
+         ORDER BY id DESC LIMIT ?4`
+  ).all(caller.id, caller.parent_id, caller.cwd, MAX_IN_PROGRESS_TASKS) : e.db.prepare("SELECT * FROM tasks WHERE status = 'open' ORDER BY id DESC LIMIT ?").all(MAX_IN_PROGRESS_TASKS);
+  const out = [];
+  for (const t of rows.reverse()) {
+    try {
+      const g = loadGraph(t.cwd);
+      if (!g) continue;
+      const head = branchHead(e, t);
+      if (!head || !g.built_at_commit || !(head.startsWith(g.built_at_commit) || g.built_at_commit.startsWith(head))) continue;
+      for (const node2 of newFunctions(e, g, t)) out.push({ task_id: t.id, node: node2, cwd: t.cwd });
+    } catch {
+    }
+  }
+  return out;
+}
+function openDuplicates(e, task_id) {
+  return e.db.prepare("SELECT * FROM duplicates WHERE task_id = ? AND status = 'open' ORDER BY id").all(task_id);
+}
+var branchHead = (e, task) => runBounded(e, task.cwd, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]).stdout.trim();
+function checkDuplicates(e, task_id) {
+  const task = getTask(e, task_id).task;
+  const g = loadGraph(task.cwd);
+  if (!g) return [];
+  const top = topLevelFunctions(g);
+  const fresh = newFunctions(e, g, task);
+  const head = branchHead(e, task);
+  const freshIds = new Set(fresh.map((n) => n.id));
+  const pool = [
+    ...top.map((node2) => ({ node: node2, file: node2.file, cwd: task.cwd, here: true })),
+    ...inProgressFunctions(e, task).map((o) => ({ node: o.node, file: `${taskLabel(o.task_id)}${o.node.file}`, cwd: o.cwd, here: false }))
+  ];
+  return tx(e, () => {
+    const now = e.now().toISOString();
+    for (const d of openDuplicates(e, task_id)) {
+      const f = fresh.find((n) => n.file === d.new_file && n.name === d.new_symbol);
+      const x = pool.find((p) => p.file === d.existing_file && p.node.name === d.existing_symbol);
+      if (f && x && matches(task.cwd, f, x.node, x.cwd)) continue;
+      e.db.prepare("UPDATE duplicates SET status = 'resolved', closed_at = ? WHERE id = ?").run(now, d.id);
+    }
+    for (const f of fresh) {
+      for (const x of pool) {
+        if (x.node.id === f.id && x.here) continue;
+        if (x.here && freshIds.has(x.node.id) && x.node.id < f.id) continue;
+        if (!matches(task.cwd, f, x.node, x.cwd)) continue;
+        const prior = e.db.prepare(
+          "SELECT id, status FROM duplicates WHERE task_id = ? AND new_file = ? AND new_symbol = ? AND existing_file = ? AND existing_symbol = ?"
+        ).get(task_id, f.file, f.name, x.file, x.node.name);
+        if (prior?.status === "open" || prior?.status === "dismissed") continue;
+        if (prior) {
+          e.db.prepare(
+            "UPDATE duplicates SET status = 'open', commit_sha = ?, new_line = ?, existing_line = ?, closed_by = NULL, closed_at = NULL, found_at = ? WHERE id = ?"
+          ).run(head, f.line, x.node.line, now, prior.id);
+        } else {
+          const r = e.db.prepare(
+            `INSERT INTO duplicates (task_id, commit_sha, new_symbol, new_file, new_line, existing_symbol, existing_file, existing_line, status, found_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?) ON CONFLICT DO NOTHING`
+          ).run(task_id, head, f.name, f.file, f.line, x.node.name, x.file, x.node.line, now);
+          if (Number(r.changes) === 0) continue;
+        }
+        logEvent(e, MAP_ACTOR2, "possible_duplicate", task_id, { new: `${f.file}:${f.line}`, existing: `${x.file}:${x.node.line}`, symbol: f.name });
+      }
+    }
+    logEvent(e, MAP_ACTOR2, "duplicate_check_done", task_id, { head });
+    return openDuplicates(e, task_id);
+  });
+}
+function ensureDuplicateCheck(e, task_id) {
+  if (!e.policy.code_map.enabled) return;
+  const task = getTask(e, task_id).task;
+  const head = branchHead(e, task);
+  const last = e.db.prepare("SELECT payload_json FROM events WHERE task_id = ? AND kind = 'duplicate_check_done' ORDER BY id DESC LIMIT 1").get(task_id);
+  if (last && JSON.parse(last.payload_json).head === head) return;
+  const b = buildGraph(e, task.cwd);
+  if (!b.ok) throw new EngineError("MAP_BROKEN", `the duplicate check could not run: ${b.error}`);
+  checkDuplicates(e, task_id);
+}
+function afterCommit(e, checkout) {
+  const branch = runBounded(e, checkout, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
+  if (!branch) return;
+  const row = e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ? AND branch = ? ORDER BY id DESC LIMIT 1").get(checkout, branch);
+  if (row) checkDuplicates(e, row.id);
+}
+function dismissDuplicate(e, input2) {
+  const d = e.db.prepare("SELECT * FROM duplicates WHERE id = ?").get(input2.id);
+  if (!d) throw new EngineError("NO_TASK", `no possible duplicate with id ${input2.id}`);
+  if (d.status !== "open") throw new EngineError("BAD_EVIDENCE", `possible duplicate #${d.id} is already ${d.status}`);
+  if (!input2.reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required to dismiss a possible duplicate");
+  if (input2.actor.session_id === "unknown" && !input2.actor.agent_id) {
+    throw new EngineError("BAD_EVIDENCE", "an unidentified caller can't dismiss a possible duplicate; pass your actor");
+  }
+  const v = getTask(e, d.task_id);
+  const commit = [...v.evidence].reverse().find((x) => x.kind === "commit" && x.ok);
+  const author = commit ? commit.recorded_by : v.task.created_by;
+  const by = actorId(input2.actor);
+  if (by === author) throw new EngineError("BAD_EVIDENCE", "the task's author can't dismiss its own possible duplicate; ask a reviewer");
+  e.db.prepare("UPDATE duplicates SET status = 'dismissed', reason = ?, closed_by = ?, closed_at = ? WHERE id = ?").run(input2.reason, by, e.now().toISOString(), d.id);
+  logEvent(e, input2.actor, "duplicate_dismissed", d.task_id, { id: d.id, reason: input2.reason });
+  return e.db.prepare("SELECT * FROM duplicates WHERE id = ?").get(d.id);
+}
 
 // engine/src/plan.ts
-import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname3, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { existsSync as existsSync3, realpathSync } from "node:fs";
+import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
 
 // engine/src/worktree.ts
-import { existsSync as existsSync3 } from "node:fs";
-import { join as join4 } from "node:path";
+import { existsSync as existsSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 var WORKTREES_DIR = ".estack/worktrees";
 var WORKTREE_SETUP_TIMEOUT_MS = 6e5;
 var WORKTREE_ADD_TIMEOUT_MS = 3e5;
@@ -35256,13 +35483,13 @@ function ensureWorktreeExclude(e) {
   appendExclude(e, e.repo.root, [`${WORKTREES_DIR}/`]);
 }
 function createWorktree(e, input2) {
-  const path = join4(input2.under, WORKTREES_DIR, input2.name);
+  const path = join3(input2.under, WORKTREES_DIR, input2.name);
   const r = runBounded(e, input2.under, "git", ["worktree", "add", "-b", input2.branch, path, input2.base], WORKTREE_ADD_TIMEOUT_MS);
   if (r.code !== 0) throw new EngineError("NOT_A_REPO", (r.stderr || r.stdout).trim() || "git worktree add failed");
   return path;
 }
 function ensureWorktree(e, input2) {
-  const path = join4(input2.under, WORKTREES_DIR, input2.name);
+  const path = join3(input2.under, WORKTREES_DIR, input2.name);
   const list = runBounded(e, input2.under, "git", ["worktree", "list", "--porcelain"]);
   const blocks = list.code !== 0 ? [] : list.stdout.split("\n\n").map((b) => {
     const lines2 = b.split("\n");
@@ -35278,7 +35505,7 @@ function ensureWorktree(e, input2) {
   const byHand = `remove it by hand (git worktree remove ${path}, then git branch -d ${input2.branch}) and start the task again`;
   const here = blocks.find((b) => b.path === path);
   if (here) {
-    if (here.prunable || !existsSync3(path)) {
+    if (here.prunable || !existsSync2(path)) {
       throw new EngineError("POLICY_INVALID", `${path} is a worktree git lists but whose folder is gone; inspect it with git worktree list, clear it with git worktree prune, and start the task again`);
     }
     if (here.locked) {
@@ -35288,7 +35515,7 @@ function ensureWorktree(e, input2) {
     if (!input2.reuse) throw new EngineError("POLICY_INVALID", `${path} already exists from earlier work that is not this task's; ${byHand}`);
     return { path, reused: true };
   }
-  if (existsSync3(path)) throw new EngineError("POLICY_INVALID", `${path} already exists and is not the worktree of ${input2.branch}; ${byHand}`);
+  if (existsSync2(path)) throw new EngineError("POLICY_INVALID", `${path} already exists and is not the worktree of ${input2.branch}; ${byHand}`);
   if (runBounded(e, input2.under, "git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code === 0) {
     const holder = blocks.find((b) => b.branch === ref);
     throw new EngineError("POLICY_INVALID", holder ? `branch ${input2.branch} is checked out in ${holder.path}, not at ${path}; remove that worktree by hand (git worktree remove ${holder.path}) and start the task again` : `branch ${input2.branch} already exists without its worktree; delete it by hand (git branch -d ${input2.branch}) and start the task again`);
@@ -35313,7 +35540,7 @@ function removeWorktree(e, task) {
   };
   if (task.cwd === "") return "missing";
   if (!task.cwd.includes(`/${WORKTREES_DIR}/`)) return keep("not engine-made");
-  if (!existsSync3(task.cwd)) return "missing";
+  if (!existsSync2(task.cwd)) return "missing";
   const list = runBounded(e, e.repo.root, "git", ["worktree", "list", "--porcelain"]);
   if (list.code !== 0) return keep("could not list worktrees");
   const nested = list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).some((p) => p.startsWith(task.cwd + "/"));
@@ -35323,7 +35550,7 @@ function removeWorktree(e, task) {
   const rm = runBounded(e, e.repo.root, "git", ["worktree", "remove", task.cwd]);
   if (rm.code !== 0) return keep(rm.stderr.trim());
   const parent = task.parent_id === null ? void 0 : e.db.prepare("SELECT cwd FROM tasks WHERE id = ?").get(task.parent_id);
-  const from = parent?.cwd && existsSync3(parent.cwd) ? parent.cwd : e.repo.root;
+  const from = parent?.cwd && existsSync2(parent.cwd) ? parent.cwd : e.repo.root;
   const br = runBounded(e, from, "git", ["branch", "-d", task.branch]);
   logEvent(e, ENGINE, "worktree_removed", task.id, { path: task.cwd, branch: task.branch, branch_deleted: br.code === 0 });
   return "removed";
@@ -35342,8 +35569,8 @@ function subjectOf(e, t) {
   };
 }
 function realish(p) {
-  if (existsSync4(p)) return realpathSync2(p);
-  const up = dirname3(p);
+  if (existsSync3(p)) return realpathSync(p);
+  const up = dirname2(p);
   return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
@@ -35555,7 +35782,7 @@ function retireWorker(e, t, actor) {
   if (!parent) {
     throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with ${ownerCommand(e, "estack cancel")})`);
   }
-  const where = existsSync4(parent.cwd) ? parent.cwd : e.repo.root;
+  const where = existsSync3(parent.cwd) ? parent.cwd : e.repo.root;
   const head = runBounded(e, where, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${t.branch}^{commit}`]);
   const sha = head.code === 0 ? head.stdout.trim() : "";
   if (sha && sha !== t.base_sha && runBounded(e, where, "git", ["merge-base", "--is-ancestor", sha, `refs/heads/${parent.branch}`]).code === 0) {
@@ -35686,8 +35913,276 @@ function plannedTasks(e) {
   }));
 }
 
-// engine/src/outcomes.ts
+// engine/src/claims.ts
 var ENGINE2 = { session_id: "engine" };
+var iso = (e) => e.now().toISOString();
+function isClaimExempt(e, path) {
+  return isExempt(path, e.policy) || e.policy.claims.exempt.some((p) => pathMatches(path, p));
+}
+function holderOf(e, path) {
+  const row = e.db.prepare(
+    `SELECT c.id AS claim_id, t.* FROM claims c JOIN tasks t ON t.id = c.task_id
+     WHERE c.kind = 'file' AND c.target = ? AND c.status = 'active'`
+  ).get(path);
+  if (!row) return null;
+  const { claim_id, ...task } = row;
+  return { claim_id, task };
+}
+function heldMessage(path, holder) {
+  return `${path} is held by task #${holder.id} (goal: ${holder.goal}); report to your CTO, which can check it with claim_status and allow it with allow_edit.`;
+}
+function hasGrant(e, task_id, path) {
+  return e.db.prepare("SELECT 1 FROM claim_grants WHERE task_id = ? AND path = ? LIMIT 1").get(task_id, path) !== void 0;
+}
+function mayEdit(e, task, holder, path) {
+  return holder.id === task.id || holder.cwd === task.cwd || holder.id === task.parent_id || holder.parent_id === task.id || task.task_group !== null && holder.task_group === task.task_group && holder.parent_id === task.parent_id || hasGrant(e, task.id, path);
+}
+function checkEdit(e, task, path, actor = ENGINE2, take = true, tool_use_id = null) {
+  if (isClaimExempt(e, path)) return { ok: true };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const held2 = holderOf(e, path);
+    if (held2) {
+      if (mayEdit(e, task, held2.task, path)) return { ok: true };
+      logEvent(e, actor, "claim_denied", task.id, {
+        path,
+        holder: held2.task.id,
+        claim_id: held2.claim_id,
+        holder_feature_key: held2.task.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id
+      });
+      return { ok: false, holder: held2.task, claim_id: held2.claim_id };
+    }
+    if (!take) return { ok: true };
+    try {
+      tx(e, () => {
+        const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', ?, 'active', ?)").run(task.id, path, iso(e));
+        logEvent(e, actor, "claim_taken", task.id, { path, claim_id: Number(r.lastInsertRowid) });
+      });
+      return { ok: true };
+    } catch (x) {
+      if (!(x instanceof Error) || !/UNIQUE constraint failed/.test(x.message)) throw x;
+    }
+  }
+  const held = holderOf(e, path);
+  if (held && !mayEdit(e, task, held.task, path)) return { ok: false, holder: held.task, claim_id: held.claim_id };
+  return { ok: true };
+}
+function passClaims(e, from, to, actor = ENGINE2) {
+  const rows = e.db.prepare("SELECT id, kind, target FROM claims WHERE task_id = ? AND status = 'active' ORDER BY id").all(from.id);
+  for (const c of rows) {
+    e.db.prepare("UPDATE claims SET task_id = ? WHERE id = ?").run(to.id, c.id);
+    logEvent(e, actor, "claim_passed", to.id, { claim_id: c.id, kind: c.kind, path: c.target, from: from.id, to: to.id });
+  }
+}
+function releaseClaims(e, task, actor, reason) {
+  const rows = e.db.prepare("SELECT id, kind, target FROM claims WHERE task_id = ? AND status = 'active' ORDER BY id").all(task.id);
+  for (const c of rows) releaseOne(e, c, task.id, actor, reason);
+}
+function releaseOnClose(e, task_id, actor) {
+  if (hasPrOrMergeStep(e, task_id)) return;
+  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
+  if (task) releaseClaims(e, task, actor, "closed with no pr or merge step");
+}
+function removeOnClose(e, task_id) {
+  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
+  if (!task || task.parent_id === null || task.status !== "done") return;
+  if (hasPrOrMergeStep(e, task_id)) return;
+  removeWorktreeLogged(e, task);
+}
+function hasPrOrMergeStep(e, task_id) {
+  return e.db.prepare("SELECT 1 FROM steps WHERE task_id = ? AND name IN ('pr', 'merge') LIMIT 1").get(task_id) !== void 0;
+}
+function removeWorktreeLogged(e, task) {
+  try {
+    removeWorktree(e, task);
+  } catch (x) {
+    logEvent(e, ENGINE2, "worktree_kept", task.id, { path: task.cwd, reason: x instanceof Error ? x.message : String(x) });
+  }
+}
+function releaseOne(e, c, task_id, actor, reason) {
+  e.db.prepare("UPDATE claims SET status = 'released', released_at = ? WHERE id = ?").run(iso(e), c.id);
+  logEvent(e, actor, "claim_released", task_id, { claim_id: c.id, kind: c.kind, path: c.target, ...reason ? { reason } : {} });
+  if (c.kind !== "file") return;
+  const grant = e.db.prepare(
+    `SELECT g.id, g.task_id FROM claim_grants g JOIN tasks t ON t.id = g.task_id
+     WHERE g.path = ? AND g.task_id != ? AND t.status = 'open' ORDER BY g.id DESC LIMIT 1`
+  ).get(c.target, task_id);
+  if (!grant) return;
+  const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', ?, 'active', ?)").run(grant.task_id, c.target, iso(e));
+  logEvent(e, actor, "claim_taken", grant.task_id, { path: c.target, claim_id: Number(r.lastInsertRowid), from_grant: grant.id });
+}
+var SYNC_BUDGET_MS = 1e4;
+function syncMerged(e, opts = {}) {
+  const rows = e.db.prepare(
+    `SELECT * FROM tasks WHERE parent_id IS NULL AND status = 'done' AND (
+       id IN (SELECT task_id FROM claims WHERE status = 'active') OR cwd LIKE '%/' || ? || '/%') ORDER BY id`
+  ).all(WORKTREES_DIR);
+  const todo = rows.map((task) => ({
+    task,
+    hasClaims: e.db.prepare("SELECT 1 FROM claims WHERE task_id = ? AND status = 'active'").get(task.id) !== void 0,
+    hasTree: task.cwd.includes(`/${WORKTREES_DIR}/`) && existsSync4(task.cwd)
+  })).filter((x) => x.hasClaims || x.hasTree);
+  const check2 = opts.check ?? mergeCheck(opts.budget_ms ?? SYNC_BUDGET_MS);
+  for (const { task, hasClaims, hasTree } of todo) {
+    if (Date.now() >= check2.deadline) return;
+    try {
+      if (mergedIntoMain(e, task, check2)) {
+        if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE2));
+        if (hasTree) removeWorktree(e, task);
+        logMerged(e, task, check2);
+      } else if (hasClaims && task.branch && prState(e, check2, task.branch) === "CLOSED") {
+        tx(e, () => releaseClaims(e, task, ENGINE2, "pr closed"));
+      }
+    } catch (x) {
+      if (x instanceof OutOfBudget) return;
+      if (!(x instanceof EngineError)) throw x;
+    }
+  }
+}
+function logMerged(e, task, check2) {
+  try {
+    if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
+    const into = check2.main?.replace(/^refs\/(remotes\/origin|heads)\//, "") || defaultBranch(e, e.repo.root);
+    logEvent(e, ENGINE2, "task_merged", task.id, { into });
+  } catch {
+  }
+}
+var MAX_CLAIM_DIFF = 8e3;
+function claimStatus(e, rawPath) {
+  const path = claimPath(e, rawPath);
+  const held = holderOf(e, path);
+  if (!held) return { path, holder: null, diff: "", grants: [] };
+  const { task } = held;
+  const grants = e.db.prepare(
+    "SELECT task_id, reason, by, at FROM claim_grants WHERE claim_id = ? AND path = ? ORDER BY id"
+  ).all(held.claim_id, path);
+  const out = { path, holder: { task_id: task.id, title: task.title, goal: task.goal, cwd: task.cwd }, diff: "", grants };
+  if (!existsSync4(task.cwd)) return { ...out, note: `the holder's worktree is gone (${task.cwd}), so its changes cannot be shown` };
+  const tracked = runBounded(e, task.cwd, "git", ["ls-files", "--error-unmatch", "--", path], HOOK_GIT_TIMEOUT_MS).code === 0;
+  const fresh = !tracked && existsSync4(join4(task.cwd, path));
+  const r = fresh ? runBounded(e, task.cwd, "git", ["diff", "--no-index", "--no-color", "--", "/dev/null", path], HOOK_GIT_TIMEOUT_MS) : runBounded(e, task.cwd, "git", ["diff", "--no-color", task.base_sha, "--", path], HOOK_GIT_TIMEOUT_MS);
+  if (r.code !== 0 && !(fresh && r.code === 1)) return { ...out, note: `could not read the holder's changes: ${r.stderr.trim()}` };
+  out.diff = r.stdout.length > MAX_CLAIM_DIFF ? `${r.stdout.slice(0, MAX_CLAIM_DIFF)}
+(truncated)` : r.stdout;
+  return out;
+}
+function allowEdit(e, input2) {
+  if (!input2.owner && input2.actor?.agent_id) throw new EngineError("OWNER_ONLY", "a worker cannot allow edits; report to your CTO");
+  const reason = input2.reason?.trim();
+  if (!reason) throw new EngineError("BAD_EVIDENCE", "a reason is required");
+  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(input2.task_id);
+  if (!task) throw new EngineError("NO_TASK", `no task with id ${input2.task_id}`);
+  if (task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${task.id} is ${task.status}`);
+  const path = claimPath(e, input2.path, task);
+  input2 = { ...input2, path };
+  const held = holderOf(e, path);
+  if (!held) throw new EngineError("BAD_EVIDENCE", `${path} is not held by any task`);
+  const by = input2.owner ? "owner" : actorId(input2.actor ?? { session_id: "unknown" });
+  if (!input2.owner) {
+    const s = input2.actor?.session_id;
+    if (!s || !ownsTask(e, s, task.id) || !ownsTask(e, s, held.task.id)) {
+      throw new EngineError(
+        "OWNER_ONLY",
+        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: ${ownerCommand(e, `estack allow --task ${task.id} --path ${input2.path} --reason <text>`)}`
+      );
+    }
+  }
+  tx(e, () => {
+    if (e.db.prepare("SELECT 1 FROM claim_grants WHERE claim_id = ? AND task_id = ? AND path = ?").get(held.claim_id, task.id, path)) return;
+    e.db.prepare("INSERT INTO claim_grants (claim_id, task_id, path, reason, by, at) VALUES (?, ?, ?, ?, ?, ?)").run(held.claim_id, task.id, input2.path, reason, by, iso(e));
+    logEvent(e, input2.actor ?? { session_id: "owner" }, "claim_granted", task.id, { path: input2.path, holder: held.task.id, by });
+  });
+}
+function releaseClaim(e, rawPath, reason) {
+  if (!reason || !reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required");
+  const path = claimPath(e, rawPath);
+  tx(e, () => {
+    const held = holderOf(e, path);
+    if (!held) throw new EngineError("BAD_EVIDENCE", `${path} is not held by any task`);
+    releaseOne(e, { id: held.claim_id, kind: "file", target: path }, held.task.id, { session_id: "owner" }, reason);
+  });
+}
+function releaseTaskClaims(e, task_id, reason) {
+  if (!reason || !reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required");
+  return tx(e, () => {
+    const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
+    if (!task) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
+    const { n } = e.db.prepare("SELECT COUNT(*) n FROM claims WHERE task_id = ? AND status = 'active'").get(task_id);
+    if (n === 0) throw new EngineError("BAD_EVIDENCE", `task #${task_id} holds nothing`);
+    releaseClaims(e, task, { session_id: "owner" }, reason);
+    return n;
+  });
+}
+function claimPath(e, path, task) {
+  let base = task?.cwd ?? e.repo.root;
+  if (isAbsolute2(path)) {
+    const cwds = e.db.prepare("SELECT cwd FROM tasks WHERE cwd != ''").all().map((r) => r.cwd).filter((c) => path === c || path.startsWith(c + "/")).sort((x, y) => y.length - x.length);
+    if (cwds.length > 0) base = cwds[0];
+  }
+  return areaPath(base, path);
+}
+function claimSymbol(e, input2) {
+  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(input2.task_id);
+  if (!task) throw new EngineError("NO_TASK", `no task with id ${input2.task_id}`);
+  if (task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${task.id} is ${task.status}`);
+  if (!input2.name.trim()) throw new EngineError("BAD_EVIDENCE", "a name is required");
+  const want = normaliseName(input2.name);
+  const parent = task.parent_id === null ? void 0 : e.db.prepare("SELECT cwd FROM tasks WHERE id = ?").get(task.parent_id);
+  const g = loadGraph(task.cwd) ?? (parent ? loadGraph(parent.cwd) : null);
+  const hit = g ? topLevelFunctions(g).find((n) => normaliseName(n.name) === want) : void 0;
+  if (hit) return { status: "exists", file: hit.file, line: hit.line };
+  return tx(e, () => {
+    const rows = e.db.prepare("SELECT id, task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
+    const mine = rows.find((r2) => normaliseName(r2.target) === want);
+    if (mine) {
+      if (mine.task_id === task.id) return { status: "claimed" };
+      const holder = e.db.prepare("SELECT feature_key FROM tasks WHERE id = ?").get(mine.task_id);
+      logEvent(e, input2.actor, "claim_denied", task.id, {
+        symbol: input2.name,
+        file: input2.file,
+        holder: mine.task_id,
+        claim_id: mine.id,
+        holder_feature_key: holder.feature_key,
+        requester_feature_key: task.feature_key,
+        tool_use_id: null
+      });
+      return { status: "claimed_by", task_id: mine.task_id };
+    }
+    const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'new_symbol', ?, 'active', ?)").run(task.id, input2.name, iso(e));
+    logEvent(e, input2.actor, "symbol_claimed", task.id, { name: input2.name, file: input2.file, claim_id: Number(r.lastInsertRowid) });
+    return { status: "claimed" };
+  });
+}
+function activeClaims(e) {
+  return e.db.prepare(
+    `SELECT c.kind, c.target, c.task_id, t.title FROM claims c JOIN tasks t ON t.id = c.task_id
+     WHERE c.status = 'active' ORDER BY c.kind, c.target`
+  ).all();
+}
+function strayWorktrees(e) {
+  const list = e.exec.run("git", ["worktree", "list", "--porcelain"], { cwd: e.repo.root, timeoutMs: HOOK_GIT_TIMEOUT_MS });
+  if (list.code !== 0) return [];
+  const known = new Set(e.db.prepare("SELECT cwd FROM tasks WHERE status IN ('planned','starting','open','done') AND cwd != ''").all().map((r) => r.cwd));
+  const starting = e.db.prepare("SELECT id FROM tasks WHERE status = 'starting'").all().map((r) => `${r.id}-`);
+  const kept = new Set(keptWorktrees(e).map((k) => k.path));
+  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename3(p).startsWith(s)));
+}
+function keptWorktrees(e) {
+  const rows = e.db.prepare(
+    `SELECT t.id AS task_id, t.title, t.cwd AS path,
+       (SELECT payload_json FROM events v WHERE v.kind = 'worktree_kept' AND v.task_id = t.id ORDER BY v.id DESC LIMIT 1) AS p
+     FROM tasks t WHERE t.id IN (SELECT task_id FROM events WHERE kind = 'worktree_kept') ORDER BY t.id`
+  ).all();
+  return rows.map((r) => {
+    const kept = JSON.parse(r.p);
+    return { task_id: r.task_id, title: r.title, path: typeof kept.path === "string" ? kept.path : r.path, reason: String(kept.reason ?? "") };
+  }).filter((k) => existsSync4(k.path));
+}
+
+// engine/src/outcomes.ts
+import { existsSync as existsSync5 } from "node:fs";
+var ENGINE3 = { session_id: "engine" };
 var getTask2 = (e, id) => e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 var featureOf = (e, t) => t.parent_id === null ? t : getTask2(e, t.parent_id) ?? t;
 function holderAtGrant(e, g) {
@@ -35766,7 +36261,7 @@ function judge(e, c, g) {
 }
 function writeOutcome(e, g, outcome) {
   const r = e.db.prepare("UPDATE claim_grants SET outcome = ?, outcome_at = ? WHERE id = ? AND outcome IS NULL").run(outcome, e.now().toISOString(), g.id);
-  if (r.changes === 1) logEvent(e, ENGINE2, "grant_outcome", g.task_id, { grant_id: g.id, outcome });
+  if (r.changes === 1) logEvent(e, ENGINE3, "grant_outcome", g.task_id, { grant_id: g.id, outcome });
 }
 function setOutcome(e, g, outcome) {
   tx(e, () => writeOutcome(e, g, outcome));
@@ -35840,7 +36335,7 @@ function refreshStatus(e) {
 }
 
 // engine/src/tasks.ts
-var iso = (e) => e.now().toISOString();
+var iso2 = (e) => e.now().toISOString();
 function tx(e, fn) {
   e.db.exec("BEGIN IMMEDIATE");
   try {
@@ -35853,7 +36348,7 @@ function tx(e, fn) {
   }
 }
 function logEvent(e, actor, kind, task_id, payload) {
-  e.db.prepare("INSERT INTO events (at, actor, kind, task_id, payload_json) VALUES (?, ?, ?, ?, ?)").run(iso(e), actorId(actor), kind, task_id, JSON.stringify(payload));
+  e.db.prepare("INSERT INTO events (at, actor, kind, task_id, payload_json) VALUES (?, ?, ?, ?, ?)").run(iso2(e), actorId(actor), kind, task_id, JSON.stringify(payload));
 }
 function view(e, id) {
   const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
@@ -35893,7 +36388,7 @@ function insertBinding(e, task_id, actor) {
     `INSERT INTO task_bindings (task_id, session_id, agent_id, role, bound_at)
      SELECT ?1, ?2, ?3, ?4, ?5
      WHERE NOT EXISTS (SELECT 1 FROM task_bindings WHERE task_id = ?1 AND session_id = ?2 AND agent_id IS ?3)`
-  ).run(task_id, actor.session_id, actor.agent_id ?? null, actor.agent_id ? "worker" : "cto", iso(e));
+  ).run(task_id, actor.session_id, actor.agent_id ?? null, actor.agent_id ? "worker" : "cto", iso2(e));
 }
 function bindWorker(e, task_id, actor) {
   if (!actor.agent_id) return;
@@ -36039,7 +36534,7 @@ function startTask(e, input2) {
     cwd: worktree ? void 0 : checkout
   });
   const by = actorId(input2.actor);
-  const now = iso(e);
+  const now = iso2(e);
   if (!worktree) {
     const branch2 = input2.branch ?? runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim();
     if (input2.branch === void 0 && !branch2) {
@@ -36111,10 +36606,10 @@ function startTask(e, input2) {
 function insertEvidence(e, task_id, step, kind, ok, payload, actor) {
   e.db.prepare(
     "INSERT INTO evidence (task_id, step, kind, ok, payload_json, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).run(task_id, step, kind, ok ? 1 : 0, JSON.stringify(payload), actorId(actor), iso(e));
+  ).run(task_id, step, kind, ok ? 1 : 0, JSON.stringify(payload), actorId(actor), iso2(e));
 }
 function finishStep(e, task_id, step, actor) {
-  e.db.prepare("UPDATE steps SET status = 'done', done_at = ? WHERE task_id = ? AND name = ?").run(iso(e), task_id, step);
+  e.db.prepare("UPDATE steps SET status = 'done', done_at = ? WHERE task_id = ? AND name = ?").run(iso2(e), task_id, step);
   const left = e.db.prepare("SELECT COUNT(*) c FROM steps WHERE task_id = ? AND status NOT IN ('done','skipped')").get(task_id);
   if (left.c > 0) return false;
   e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(task_id);
@@ -36237,667 +36732,330 @@ function completeStep(e, input2) {
   return result;
 }
 
-// engine/src/graph.ts
-var GRAPHIFY_ENV = { GRAPHIFY_BACKEND: "none", GRAPHIFY_QUERY_LOG_DISABLE: "1" };
-var GRAPH_SCHEMA = 1;
-var BUILD_TIMEOUT_MS = 3e5;
-var START_TASK_BUILD_TIMEOUT_MS = 6e4;
-var INSTALL_HINT = 'uv tool install "graphifyy>=0.9.121,<0.10"';
-var MAP_ACTOR = { session_id: "map" };
-var OUT_DIR = "graphify-out";
-function graphifyVersion(e) {
+// engine/src/workspace.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { existsSync as existsSync6, readdirSync, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename4, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
+var WORKSPACE_MARKER = ".estack-workspace.yaml";
+var MARKER_LEVELS = 3;
+var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
+var isDir = (p) => {
   try {
-    const r = e.exec.run("graphify", ["--version"], { cwd: e.cwd, timeoutMs: 1e4 });
-    if (r.code !== 0) return null;
-    return /\d+\.\d+\.\d+/.exec(r.stdout)?.[0] ?? null;
+    return statSync2(p).isDirectory();
   } catch {
-    return null;
-  }
-}
-function versionSupported(v) {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
-  if (!m) return false;
-  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  return maj === 0 && (min === 9 && pat >= 121);
-}
-function checkoutOf(e, cwd) {
-  const r = e.exec.run("git", ["rev-parse", "--show-toplevel"], { cwd, timeoutMs: 1e4 });
-  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : cwd;
-}
-function checkoutLabel(e, checkout) {
-  if (checkout === e.repo.root) return "main";
-  const row = e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ? ORDER BY id DESC LIMIT 1").get(checkout);
-  return row ? `task ${row.id}'s worktree` : checkout;
-}
-function writeIgnore(e, checkout) {
-  const lines2 = [".estack/", ...e.policy.code_map.exclude];
-  writeFileSync2(join5(checkout, ".graphifyignore"), lines2.map((l) => l + "\n").join(""));
-  appendExclude(e, checkout, [`${OUT_DIR}/`, ".graphifyignore"]);
-}
-function appendExclude(e, checkout, wanted) {
-  const r = e.exec.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: checkout, timeoutMs: 1e4 });
-  if (r.code !== 0) return;
-  const info = join5(r.stdout.trim(), "info");
-  const file2 = join5(info, "exclude");
-  mkdirSync2(info, { recursive: true });
-  const have = existsSync6(file2) ? readFileSync2(file2, "utf8") : "";
-  const present = new Set(have.split("\n"));
-  const missing = wanted.filter((l) => !present.has(l));
-  if (missing.length) appendFileSync(file2, (have === "" || have.endsWith("\n") ? "" : "\n") + missing.join("\n") + "\n");
-}
-function sleep(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function takeLock(lock, timeoutMs) {
-  const until = Date.now() + timeoutMs;
-  for (; ; ) {
-    try {
-      writeFileSync2(lock, String(process.pid), { flag: "wx" });
-      return true;
-    } catch (x) {
-      if (x.code !== "EEXIST") throw x;
-    }
-    let age;
-    try {
-      age = Date.now() - statSync(lock).mtimeMs;
-    } catch {
-      continue;
-    }
-    if (age >= BUILD_TIMEOUT_MS) rmSync(lock, { force: true });
-    else if (Date.now() >= until) return false;
-    else sleep(200);
-  }
-}
-var readRaw = (checkout) => {
-  try {
-    return JSON.parse(readFileSync2(join5(checkout, OUT_DIR, "graph.json"), "utf8"));
-  } catch {
-    return null;
+    return false;
   }
 };
-var lineOf = (loc) => Number(/(\d+)/.exec(loc ?? "")?.[1] ?? 0);
-function loadGraph(checkout) {
-  const raw = readRaw(checkout);
-  if (!raw) return null;
-  const nodes = /* @__PURE__ */ new Map();
-  for (const n of raw.nodes ?? []) {
-    if (!n.source_file) continue;
-    const label = n.label ?? n.id;
-    const line = lineOf(n.source_location);
-    const kind = label.endsWith("()") ? "function" : line === 1 && label.endsWith(basename2(n.source_file)) ? "file" : "symbol";
-    nodes.set(n.id, { id: n.id, label, name: label.replace(/\(\)$/, "").replace(/^\./, ""), file: n.source_file, line, kind });
+var GitInterrupted = class extends EngineError {
+  constructor(message) {
+    super("NOT_A_REPO", message);
   }
-  const edges = (raw.links ?? []).map((l) => ({
-    source: l.source,
-    target: l.target,
-    relation: l.relation ?? "",
-    confidence: l.confidence ?? "",
-    file: l.source_file ?? "",
-    line: lineOf(l.source_location)
-  }));
-  const files = /* @__PURE__ */ new Set();
-  for (const n of nodes.values()) files.add(n.file);
-  return { checkout, graphify_version: raw.graph?.graphify_version ?? "", built_at_commit: raw.built_at_commit ?? null, nodes, edges, files };
+};
+function strictCommonRoot(dir) {
+  const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: HOOK_GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, LC_ALL: "C" }
+  });
+  const stderr = (r.stderr ?? "").trim();
+  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
+  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
+  if (common) return realpathSync2(dirname3(common));
+  const timedOut = r.error?.code === "ETIMEDOUT";
+  if (timedOut || r.signal !== null) {
+    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
+  }
+  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
 }
-function mappedFiles(checkout) {
+function commonRoot(dir) {
   try {
-    const j = JSON.parse(readFileSync2(join5(checkout, OUT_DIR, "estack-files.json"), "utf8"));
-    return new Set(j.files ?? []);
+    return strictCommonRoot(dir);
   } catch {
     return null;
   }
 }
-function folderShares(g) {
-  const total = g.nodes.size || 1;
-  const ranked = (counts) => [...counts].map(([folder, nodes]) => ({ folder, nodes, percent: Math.round(nodes / total * 100) })).sort((a, b) => b.nodes - a.nodes || a.folder.localeCompare(b.folder));
-  const top = /* @__PURE__ */ new Map();
-  const second = /* @__PURE__ */ new Map();
-  for (const n of g.nodes.values()) {
-    const parts = n.file.split("/");
-    const first = parts.length > 1 ? parts[0] : "(root)";
-    top.set(first, (top.get(first) ?? 0) + 1);
-    if (parts.length > 2) {
-      const sub = second.get(first) ?? second.set(first, /* @__PURE__ */ new Map()).get(first);
-      const folder = `${parts[0]}/${parts[1]}`;
-      sub.set(folder, (sub.get(folder) ?? 0) + 1);
-    }
+var setUp = (root) => existsSync6(join5(root, ".estack", "policy.yaml"));
+function nearestFolder(path) {
+  let p = resolve3(path);
+  while (!isDir(p)) {
+    const up = dirname3(p);
+    if (up === p) break;
+    p = up;
   }
-  return ranked(top).map((f, i) => ({ ...f, sub: i < 3 ? ranked(second.get(f.folder) ?? /* @__PURE__ */ new Map()).slice(0, 3) : [] }));
+  return realpathSync2(p);
 }
-function buildGraph(e, checkout, timeoutMs = BUILD_TIMEOUT_MS) {
-  const started = Date.now();
-  const finish = (r) => {
-    const res = { checkout, duration_ms: Date.now() - started, ...r };
-    logEvent(e, MAP_ACTOR, "map_built", null, {
-      checkout,
-      ok: res.ok,
-      duration_ms: res.duration_ms,
-      nodes: res.nodes,
-      ...res.error ? { error: res.error } : {}
-    });
-    return res;
-  };
-  const fail = (error62) => finish({ ok: false, nodes: 0, files: 0, error: error62 });
-  const v = graphifyVersion(e);
-  if (v === null || !versionSupported(v)) {
-    return fail(`Graphify ${v === null ? "is not installed" : `${v} is not supported`}; install it with: ${INSTALL_HINT}`);
-  }
-  const lock = join5(checkout, OUT_DIR, ".estack-build.lock");
-  let locked;
-  try {
-    mkdirSync2(join5(checkout, OUT_DIR), { recursive: true });
-    locked = takeLock(lock, timeoutMs);
-  } catch (x) {
-    return fail(`could not take the map build lock: ${x instanceof Error ? x.message : String(x)}`);
-  }
-  if (!locked) return fail("another map build is still running");
-  try {
-    writeIgnore(e, checkout);
-    const r = e.exec.run("graphify", ["extract", checkout, "--code-only"], { cwd: checkout, timeoutMs, env: GRAPHIFY_ENV });
-    if (r.timedOut) return fail(`graphify timed out after ${timeoutMs}ms`);
-    if (r.code !== 0) return fail(`graphify exited ${r.code}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
-    const raw = readRaw(checkout);
-    if (!raw) return fail("graphify wrote no readable graph.json");
-    const found = raw.graph?.graphify_version ?? "unknown";
-    if (raw.graph?.schema_version !== GRAPH_SCHEMA || !versionSupported(found)) {
-      return fail(`expected schema ${GRAPH_SCHEMA} and Graphify >=0.9.121,<0.10, found schema ${raw.graph?.schema_version ?? "none"} and Graphify ${found}`);
-    }
-    const g = loadGraph(checkout);
-    const files = [...g.files].sort();
-    const out = join5(checkout, OUT_DIR, "estack-files.json");
-    writeFileSync2(out + ".tmp", JSON.stringify({ built_at_commit: g.built_at_commit, graphify_version: g.graphify_version, files }));
-    renameSync(out + ".tmp", out);
-    return finish({ ok: true, nodes: g.nodes.size, files: files.length });
-  } finally {
-    rmSync(lock, { force: true });
-  }
-}
-var EXCLUDE_DIRS = /* @__PURE__ */ new Set(["dist", "build", "out", "vendor", "third_party", "generated"]);
-var CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|cpp|cc|c|h|hpp|swift|scala|dart|proto)$/;
-var GENERATED_HEADER = /@generated|Code generated|DO NOT EDIT/;
-function suggestExcludes(e, root) {
-  const found = /* @__PURE__ */ new Map();
-  const add = (glob, reason) => {
-    if (!found.has(glob)) found.set(glob, reason);
-  };
-  const ls = e.exec.run("git", ["ls-files", "-z"], { cwd: root, timeoutMs: 3e4 });
-  const files = ls.code === 0 ? ls.stdout.split("\0").filter(Boolean) : [];
-  for (const f of files) {
-    const dirs = f.split("/").slice(0, -1);
-    for (let i = 0; i < Math.min(dirs.length, 3); i++) {
-      if (EXCLUDE_DIRS.has(dirs[i])) add(dirs.slice(0, i + 1).join("/") + "/**", `named ${dirs[i]}`);
-    }
-  }
-  try {
-    for (const line of readFileSync2(join5(root, ".gitattributes"), "utf8").split("\n")) {
-      const [pattern, ...attrs] = line.trim().split(/\s+/);
-      if (!pattern || pattern.startsWith("#")) continue;
-      for (const a of attrs) {
-        const m = /^(linguist-generated|linguist-vendored)(?:=(.*))?$/.exec(a);
-        if (m && m[2] !== "false") add(pattern, `marked ${m[1]}`);
-      }
-    }
-  } catch {
-  }
-  const byDir = /* @__PURE__ */ new Map();
-  for (const f of files) {
-    if (!CODE_EXT.test(f)) continue;
-    let head;
+var isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join5(real2, ".git"));
+function listMembers(root) {
+  const base = realpathSync2(root);
+  const members2 = [];
+  for (const name of readdirSync(base)) {
+    let real2;
     try {
-      head = readFileSync2(join5(root, f), "utf8").slice(0, 4096).split("\n").slice(0, 5).join("\n");
+      real2 = realpathSync2(join5(base, name));
     } catch {
       continue;
     }
-    const i = f.lastIndexOf("/");
-    const dir = i < 0 ? "" : f.slice(0, i);
-    byDir.set(dir, [...byDir.get(dir) ?? [], { file: f, marked: GENERATED_HEADER.test(head) }]);
+    if (!isMemberRoot(base, real2)) continue;
+    members2.push({ name, root: real2, set_up: setUp(real2) });
   }
-  for (const [dir, list] of byDir) {
-    if (dir !== "" && list.every((x) => x.marked)) add(dir + "/**", "header says generated");
-    else for (const x of list) if (x.marked) add(x.file, "header says generated");
-  }
-  return [...found].map(([glob, reason]) => ({ glob, reason })).sort((a, b) => a.glob.localeCompare(b.glob, "en"));
+  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
-
-// engine/src/duplicates.ts
-var NAME_PREFIXES = ["get", "make", "build", "create", "compute", "calculate", "calc", "do"];
-var MAP_ACTOR2 = { session_id: "map" };
-var TEST_PATTERNS = ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"];
-function normaliseName(name) {
-  const n = name.toLowerCase().replace(/[_-]/g, "");
-  const p = NAME_PREFIXES.find((x) => n.startsWith(x) && n.length - x.length >= 3);
-  return p ? n.slice(p.length) : n;
-}
-function paramCount(checkout, file2, line) {
-  let src;
-  try {
-    src = readFileSync3(join6(checkout, file2), "utf8").split("\n").slice(Math.max(0, line - 1), line + 4).join("\n");
-  } catch {
-    return null;
-  }
-  const start = src.indexOf("(");
-  if (start < 0) return null;
-  let depth = 0;
-  let commas = 0;
-  let body = "";
-  for (let i = start; i < src.length; i++) {
-    const c = src[i];
-    if (c === "(" || c === "[" || c === "{" || c === "<") depth++;
-    else if (c === ")" || c === "]" || c === "}" || c === ">" && src[i - 1] !== "=") depth--;
-    if (depth === 0) return body.trim() === "" ? 0 : commas + 1;
-    if (i > start) {
-      if (c === "," && depth === 1) commas++;
-      body += c;
-    }
+function findWorkspace(start, here) {
+  const dirs = [nearestFolder(start)];
+  while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
+  for (let level = dirs.length - 1; level >= 0; level--) {
+    const dir = dirs[level];
+    if (!existsSync6(join5(dir, WORKSPACE_MARKER))) continue;
+    if (level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
   }
   return null;
 }
-function isTestFile(file2) {
-  return TEST_PATTERNS.some((p) => pathMatches(file2, p));
+function targetOf(path) {
+  const root = strictCommonRoot(nearestFolder(path));
+  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
 }
-function topLevelFunctions(g) {
-  const out = /* @__PURE__ */ new Map();
-  for (const ed of g.edges) {
-    if (ed.relation !== "contains" || g.nodes.get(ed.source)?.kind !== "file") continue;
-    const n = g.nodes.get(ed.target);
-    if (n?.kind === "function" && !isTestFile(n.file)) out.set(n.id, n);
-  }
-  return [...out.values()];
-}
-function newFunctions(e, g, task) {
-  const r = runBounded(e, task.cwd, "git", ["diff", "-U0", "--no-color", `${task.base_sha}..refs/heads/${task.branch}`]);
-  if (r.code !== 0) return [];
-  const added = /* @__PURE__ */ new Map();
-  let file2 = null;
-  for (const l of r.stdout.split("\n")) {
-    if (l.startsWith("+++ ")) file2 = l.startsWith("+++ b/") ? l.slice(6) : null;
-    else if (file2) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
-      if (!m) continue;
-      const start = Number(m[1]);
-      const count = m[2] === void 0 ? 1 : Number(m[2]);
-      if (count > 0) (added.get(file2) ?? added.set(file2, []).get(file2)).push([start, start + count - 1]);
-    }
-  }
-  return topLevelFunctions(g).filter((n) => (added.get(n.file) ?? []).some(([a, b]) => n.line >= a && n.line <= b));
-}
-var taskLabel = (id) => `task #${id}: `;
-var matches = (checkout, f, x, xCheckout = checkout) => {
-  if (normaliseName(f.name) !== normaliseName(x.name)) return false;
-  const a = paramCount(checkout, f.file, f.line);
-  const b = paramCount(xCheckout, x.file, x.line);
-  return a === null || b === null || a === b;
-};
-var MAX_IN_PROGRESS_TASKS = 20;
-function inProgressFunctions(e, caller) {
-  const rows = caller ? e.db.prepare(
-    `SELECT * FROM tasks WHERE status = 'open' AND id != ?1 AND parent_id IS NOT ?1 AND id IS NOT ?2 AND cwd != ?3
-         ORDER BY id DESC LIMIT ?4`
-  ).all(caller.id, caller.parent_id, caller.cwd, MAX_IN_PROGRESS_TASKS) : e.db.prepare("SELECT * FROM tasks WHERE status = 'open' ORDER BY id DESC LIMIT ?").all(MAX_IN_PROGRESS_TASKS);
-  const out = [];
-  for (const t of rows.reverse()) {
-    try {
-      const g = loadGraph(t.cwd);
-      if (!g) continue;
-      const head = branchHead(e, t);
-      if (!head || !g.built_at_commit || !(head.startsWith(g.built_at_commit) || g.built_at_commit.startsWith(head))) continue;
-      for (const node2 of newFunctions(e, g, t)) out.push({ task_id: t.id, node: node2, cwd: t.cwd });
-    } catch {
-    }
-  }
-  return out;
-}
-function openDuplicates(e, task_id) {
-  return e.db.prepare("SELECT * FROM duplicates WHERE task_id = ? AND status = 'open' ORDER BY id").all(task_id);
-}
-var branchHead = (e, task) => runBounded(e, task.cwd, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]).stdout.trim();
-function checkDuplicates(e, task_id) {
-  const task = getTask(e, task_id).task;
-  const g = loadGraph(task.cwd);
-  if (!g) return [];
-  const top = topLevelFunctions(g);
-  const fresh = newFunctions(e, g, task);
-  const head = branchHead(e, task);
-  const freshIds = new Set(fresh.map((n) => n.id));
-  const pool = [
-    ...top.map((node2) => ({ node: node2, file: node2.file, cwd: task.cwd, here: true })),
-    ...inProgressFunctions(e, task).map((o) => ({ node: o.node, file: `${taskLabel(o.task_id)}${o.node.file}`, cwd: o.cwd, here: false }))
-  ];
-  return tx(e, () => {
-    const now = e.now().toISOString();
-    for (const d of openDuplicates(e, task_id)) {
-      const f = fresh.find((n) => n.file === d.new_file && n.name === d.new_symbol);
-      const x = pool.find((p) => p.file === d.existing_file && p.node.name === d.existing_symbol);
-      if (f && x && matches(task.cwd, f, x.node, x.cwd)) continue;
-      e.db.prepare("UPDATE duplicates SET status = 'resolved', closed_at = ? WHERE id = ?").run(now, d.id);
-    }
-    for (const f of fresh) {
-      for (const x of pool) {
-        if (x.node.id === f.id && x.here) continue;
-        if (x.here && freshIds.has(x.node.id) && x.node.id < f.id) continue;
-        if (!matches(task.cwd, f, x.node, x.cwd)) continue;
-        const prior = e.db.prepare(
-          "SELECT id, status FROM duplicates WHERE task_id = ? AND new_file = ? AND new_symbol = ? AND existing_file = ? AND existing_symbol = ?"
-        ).get(task_id, f.file, f.name, x.file, x.node.name);
-        if (prior?.status === "open" || prior?.status === "dismissed") continue;
-        if (prior) {
-          e.db.prepare(
-            "UPDATE duplicates SET status = 'open', commit_sha = ?, new_line = ?, existing_line = ?, closed_by = NULL, closed_at = NULL, found_at = ? WHERE id = ?"
-          ).run(head, f.line, x.node.line, now, prior.id);
-        } else {
-          const r = e.db.prepare(
-            `INSERT INTO duplicates (task_id, commit_sha, new_symbol, new_file, new_line, existing_symbol, existing_file, existing_line, status, found_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?) ON CONFLICT DO NOTHING`
-          ).run(task_id, head, f.name, f.file, f.line, x.node.name, x.file, x.node.line, now);
-          if (Number(r.changes) === 0) continue;
-        }
-        logEvent(e, MAP_ACTOR2, "possible_duplicate", task_id, { new: `${f.file}:${f.line}`, existing: `${x.file}:${x.node.line}`, symbol: f.name });
-      }
-    }
-    logEvent(e, MAP_ACTOR2, "duplicate_check_done", task_id, { head });
-    return openDuplicates(e, task_id);
-  });
-}
-function ensureDuplicateCheck(e, task_id) {
-  if (!e.policy.code_map.enabled) return;
-  const task = getTask(e, task_id).task;
-  const head = branchHead(e, task);
-  const last = e.db.prepare("SELECT payload_json FROM events WHERE task_id = ? AND kind = 'duplicate_check_done' ORDER BY id DESC LIMIT 1").get(task_id);
-  if (last && JSON.parse(last.payload_json).head === head) return;
-  const b = buildGraph(e, task.cwd);
-  if (!b.ok) throw new EngineError("MAP_BROKEN", `the duplicate check could not run: ${b.error}`);
-  checkDuplicates(e, task_id);
-}
-function afterCommit(e, checkout) {
-  const branch = runBounded(e, checkout, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  if (!branch) return;
-  const row = e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ? AND branch = ? ORDER BY id DESC LIMIT 1").get(checkout, branch);
-  if (row) checkDuplicates(e, row.id);
-}
-function dismissDuplicate(e, input2) {
-  const d = e.db.prepare("SELECT * FROM duplicates WHERE id = ?").get(input2.id);
-  if (!d) throw new EngineError("NO_TASK", `no possible duplicate with id ${input2.id}`);
-  if (d.status !== "open") throw new EngineError("BAD_EVIDENCE", `possible duplicate #${d.id} is already ${d.status}`);
-  if (!input2.reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required to dismiss a possible duplicate");
-  if (input2.actor.session_id === "unknown" && !input2.actor.agent_id) {
-    throw new EngineError("BAD_EVIDENCE", "an unidentified caller can't dismiss a possible duplicate; pass your actor");
-  }
-  const v = getTask(e, d.task_id);
-  const commit = [...v.evidence].reverse().find((x) => x.kind === "commit" && x.ok);
-  const author = commit ? commit.recorded_by : v.task.created_by;
-  const by = actorId(input2.actor);
-  if (by === author) throw new EngineError("BAD_EVIDENCE", "the task's author can't dismiss its own possible duplicate; ask a reviewer");
-  e.db.prepare("UPDATE duplicates SET status = 'dismissed', reason = ?, closed_by = ?, closed_at = ? WHERE id = ?").run(input2.reason, by, e.now().toISOString(), d.id);
-  logEvent(e, input2.actor, "duplicate_dismissed", d.task_id, { id: d.id, reason: input2.reason });
-  return e.db.prepare("SELECT * FROM duplicates WHERE id = ?").get(d.id);
-}
-
-// engine/src/claims.ts
-var ENGINE3 = { session_id: "engine" };
-var iso2 = (e) => e.now().toISOString();
-function isClaimExempt(e, path) {
-  return isExempt(path, e.policy) || e.policy.claims.exempt.some((p) => pathMatches(path, p));
-}
-function holderOf(e, path) {
-  const row = e.db.prepare(
-    `SELECT c.id AS claim_id, t.* FROM claims c JOIN tasks t ON t.id = c.task_id
-     WHERE c.kind = 'file' AND c.target = ? AND c.status = 'active'`
-  ).get(path);
-  if (!row) return null;
-  const { claim_id, ...task } = row;
-  return { claim_id, task };
-}
-function heldMessage(path, holder) {
-  return `${path} is held by task #${holder.id} (goal: ${holder.goal}); report to your CTO, which can check it with claim_status and allow it with allow_edit.`;
-}
-function hasGrant(e, task_id, path) {
-  return e.db.prepare("SELECT 1 FROM claim_grants WHERE task_id = ? AND path = ? LIMIT 1").get(task_id, path) !== void 0;
-}
-function mayEdit(e, task, holder, path) {
-  return holder.id === task.id || holder.cwd === task.cwd || holder.id === task.parent_id || holder.parent_id === task.id || task.task_group !== null && holder.task_group === task.task_group && holder.parent_id === task.parent_id || hasGrant(e, task.id, path);
-}
-function checkEdit(e, task, path, actor = ENGINE3, take = true, tool_use_id = null) {
-  if (isClaimExempt(e, path)) return { ok: true };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const held2 = holderOf(e, path);
-    if (held2) {
-      if (mayEdit(e, task, held2.task, path)) return { ok: true };
-      logEvent(e, actor, "claim_denied", task.id, {
-        path,
-        holder: held2.task.id,
-        claim_id: held2.claim_id,
-        holder_feature_key: held2.task.feature_key,
-        requester_feature_key: task.feature_key,
-        tool_use_id
-      });
-      return { ok: false, holder: held2.task, claim_id: held2.claim_id };
-    }
-    if (!take) return { ok: true };
-    try {
-      tx(e, () => {
-        const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', ?, 'active', ?)").run(task.id, path, iso2(e));
-        logEvent(e, actor, "claim_taken", task.id, { path, claim_id: Number(r.lastInsertRowid) });
-      });
-      return { ok: true };
-    } catch (x) {
-      if (!(x instanceof Error) || !/UNIQUE constraint failed/.test(x.message)) throw x;
-    }
-  }
-  const held = holderOf(e, path);
-  if (held && !mayEdit(e, task, held.task, path)) return { ok: false, holder: held.task, claim_id: held.claim_id };
-  return { ok: true };
-}
-function passClaims(e, from, to, actor = ENGINE3) {
-  const rows = e.db.prepare("SELECT id, kind, target FROM claims WHERE task_id = ? AND status = 'active' ORDER BY id").all(from.id);
-  for (const c of rows) {
-    e.db.prepare("UPDATE claims SET task_id = ? WHERE id = ?").run(to.id, c.id);
-    logEvent(e, actor, "claim_passed", to.id, { claim_id: c.id, kind: c.kind, path: c.target, from: from.id, to: to.id });
-  }
-}
-function releaseClaims(e, task, actor, reason) {
-  const rows = e.db.prepare("SELECT id, kind, target FROM claims WHERE task_id = ? AND status = 'active' ORDER BY id").all(task.id);
-  for (const c of rows) releaseOne(e, c, task.id, actor, reason);
-}
-function releaseOnClose(e, task_id, actor) {
-  if (hasPrOrMergeStep(e, task_id)) return;
-  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
-  if (task) releaseClaims(e, task, actor, "closed with no pr or merge step");
-}
-function removeOnClose(e, task_id) {
-  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
-  if (!task || task.parent_id === null || task.status !== "done") return;
-  if (hasPrOrMergeStep(e, task_id)) return;
-  removeWorktreeLogged(e, task);
-}
-function hasPrOrMergeStep(e, task_id) {
-  return e.db.prepare("SELECT 1 FROM steps WHERE task_id = ? AND name IN ('pr', 'merge') LIMIT 1").get(task_id) !== void 0;
-}
-function removeWorktreeLogged(e, task) {
+function memberOf(ws, root) {
+  let real2 = root;
   try {
-    removeWorktree(e, task);
-  } catch (x) {
-    logEvent(e, ENGINE3, "worktree_kept", task.id, { path: task.cwd, reason: x instanceof Error ? x.message : String(x) });
-  }
-}
-function releaseOne(e, c, task_id, actor, reason) {
-  e.db.prepare("UPDATE claims SET status = 'released', released_at = ? WHERE id = ?").run(iso2(e), c.id);
-  logEvent(e, actor, "claim_released", task_id, { claim_id: c.id, kind: c.kind, path: c.target, ...reason ? { reason } : {} });
-  if (c.kind !== "file") return;
-  const grant = e.db.prepare(
-    `SELECT g.id, g.task_id FROM claim_grants g JOIN tasks t ON t.id = g.task_id
-     WHERE g.path = ? AND g.task_id != ? AND t.status = 'open' ORDER BY g.id DESC LIMIT 1`
-  ).get(c.target, task_id);
-  if (!grant) return;
-  const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'file', ?, 'active', ?)").run(grant.task_id, c.target, iso2(e));
-  logEvent(e, actor, "claim_taken", grant.task_id, { path: c.target, claim_id: Number(r.lastInsertRowid), from_grant: grant.id });
-}
-var SYNC_BUDGET_MS = 1e4;
-function syncMerged(e, opts = {}) {
-  const rows = e.db.prepare(
-    `SELECT * FROM tasks WHERE parent_id IS NULL AND status = 'done' AND (
-       id IN (SELECT task_id FROM claims WHERE status = 'active') OR cwd LIKE '%/' || ? || '/%') ORDER BY id`
-  ).all(WORKTREES_DIR);
-  const todo = rows.map((task) => ({
-    task,
-    hasClaims: e.db.prepare("SELECT 1 FROM claims WHERE task_id = ? AND status = 'active'").get(task.id) !== void 0,
-    hasTree: task.cwd.includes(`/${WORKTREES_DIR}/`) && existsSync7(task.cwd)
-  })).filter((x) => x.hasClaims || x.hasTree);
-  const check2 = opts.check ?? mergeCheck(opts.budget_ms ?? SYNC_BUDGET_MS);
-  for (const { task, hasClaims, hasTree } of todo) {
-    if (Date.now() >= check2.deadline) return;
-    try {
-      if (mergedIntoMain(e, task, check2)) {
-        if (hasClaims) tx(e, () => releaseClaims(e, task, ENGINE3));
-        if (hasTree) removeWorktree(e, task);
-        logMerged(e, task, check2);
-      } else if (hasClaims && task.branch && prState(e, check2, task.branch) === "CLOSED") {
-        tx(e, () => releaseClaims(e, task, ENGINE3, "pr closed"));
-      }
-    } catch (x) {
-      if (x instanceof OutOfBudget) return;
-      if (!(x instanceof EngineError)) throw x;
-    }
-  }
-}
-function logMerged(e, task, check2) {
-  try {
-    if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'task_merged' AND task_id = ? LIMIT 1").get(task.id)) return;
-    const into = check2.main?.replace(/^refs\/(remotes\/origin|heads)\//, "") || defaultBranch(e, e.repo.root);
-    logEvent(e, ENGINE3, "task_merged", task.id, { into });
+    real2 = realpathSync2(root);
   } catch {
   }
+  return isMemberRoot(ws.root, real2) ? { name: basename4(real2), root: real2, set_up: setUp(real2) } : null;
 }
-var MAX_CLAIM_DIFF = 8e3;
-function claimStatus(e, rawPath) {
-  const path = claimPath(e, rawPath);
-  const held = holderOf(e, path);
-  if (!held) return { path, holder: null, diff: "", grants: [] };
-  const { task } = held;
-  const grants = e.db.prepare(
-    "SELECT task_id, reason, by, at FROM claim_grants WHERE claim_id = ? AND path = ? ORDER BY id"
-  ).all(held.claim_id, path);
-  const out = { path, holder: { task_id: task.id, title: task.title, goal: task.goal, cwd: task.cwd }, diff: "", grants };
-  if (!existsSync7(task.cwd)) return { ...out, note: `the holder's worktree is gone (${task.cwd}), so its changes cannot be shown` };
-  const tracked = runBounded(e, task.cwd, "git", ["ls-files", "--error-unmatch", "--", path], HOOK_GIT_TIMEOUT_MS).code === 0;
-  const fresh = !tracked && existsSync7(join7(task.cwd, path));
-  const r = fresh ? runBounded(e, task.cwd, "git", ["diff", "--no-index", "--no-color", "--", "/dev/null", path], HOOK_GIT_TIMEOUT_MS) : runBounded(e, task.cwd, "git", ["diff", "--no-color", task.base_sha, "--", path], HOOK_GIT_TIMEOUT_MS);
-  if (r.code !== 0 && !(fresh && r.code === 1)) return { ...out, note: `could not read the holder's changes: ${r.stderr.trim()}` };
-  out.diff = r.stdout.length > MAX_CLAIM_DIFF ? `${r.stdout.slice(0, MAX_CLAIM_DIFF)}
-(truncated)` : r.stdout;
-  return out;
-}
-function allowEdit(e, input2) {
-  if (!input2.owner && input2.actor?.agent_id) throw new EngineError("OWNER_ONLY", "a worker cannot allow edits; report to your CTO");
-  const reason = input2.reason?.trim();
-  if (!reason) throw new EngineError("BAD_EVIDENCE", "a reason is required");
-  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(input2.task_id);
-  if (!task) throw new EngineError("NO_TASK", `no task with id ${input2.task_id}`);
-  if (task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${task.id} is ${task.status}`);
-  const path = claimPath(e, input2.path, task);
-  input2 = { ...input2, path };
-  const held = holderOf(e, path);
-  if (!held) throw new EngineError("BAD_EVIDENCE", `${path} is not held by any task`);
-  const by = input2.owner ? "owner" : actorId(input2.actor ?? { session_id: "unknown" });
-  if (!input2.owner) {
-    const s = input2.actor?.session_id;
-    if (!s || !ownsTask(e, s, task.id) || !ownsTask(e, s, held.task.id)) {
-      throw new EngineError(
-        "OWNER_ONLY",
-        `only the CTO of both task #${task.id} and the holder, task #${held.task.id}, can allow this; the owner runs: ${ownerCommand(e, `estack allow --task ${task.id} --path ${input2.path} --reason <text>`)}`
-      );
-    }
+var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
+var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
+function resolveRepo(ws, repo) {
+  let member = ws.members.find((m) => m.name === repo) ?? null;
+  if (!member) {
+    const t = targetOf(isAbsolute3(repo) ? repo : join5(ws.root, repo));
+    if (t.kind === "repo") member = memberOf(ws, t.root);
   }
-  tx(e, () => {
-    if (e.db.prepare("SELECT 1 FROM claim_grants WHERE claim_id = ? AND task_id = ? AND path = ?").get(held.claim_id, task.id, path)) return;
-    e.db.prepare("INSERT INTO claim_grants (claim_id, task_id, path, reason, by, at) VALUES (?, ?, ?, ?, ?, ?)").run(held.claim_id, task.id, input2.path, reason, by, iso2(e));
-    logEvent(e, input2.actor ?? { session_id: "owner" }, "claim_granted", task.id, { path: input2.path, holder: held.task.id, by });
-  });
-}
-function releaseClaim(e, rawPath, reason) {
-  if (!reason || !reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required");
-  const path = claimPath(e, rawPath);
-  tx(e, () => {
-    const held = holderOf(e, path);
-    if (!held) throw new EngineError("BAD_EVIDENCE", `${path} is not held by any task`);
-    releaseOne(e, { id: held.claim_id, kind: "file", target: path }, held.task.id, { session_id: "owner" }, reason);
-  });
-}
-function releaseTaskClaims(e, task_id, reason) {
-  if (!reason || !reason.trim()) throw new EngineError("BAD_EVIDENCE", "a reason is required");
-  return tx(e, () => {
-    const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(task_id);
-    if (!task) throw new EngineError("NO_TASK", `no task with id ${task_id}`);
-    const { n } = e.db.prepare("SELECT COUNT(*) n FROM claims WHERE task_id = ? AND status = 'active'").get(task_id);
-    if (n === 0) throw new EngineError("BAD_EVIDENCE", `task #${task_id} holds nothing`);
-    releaseClaims(e, task, { session_id: "owner" }, reason);
-    return n;
-  });
-}
-function claimPath(e, path, task) {
-  let base = task?.cwd ?? e.repo.root;
-  if (isAbsolute2(path)) {
-    const cwds = e.db.prepare("SELECT cwd FROM tasks WHERE cwd != ''").all().map((r) => r.cwd).filter((c) => path === c || path.startsWith(c + "/")).sort((x, y) => y.length - x.length);
-    if (cwds.length > 0) base = cwds[0];
+  if (!member) {
+    const names = ws.members.map((m) => m.name).join(", ") || "none";
+    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
   }
-  return areaPath(base, path);
+  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
+  return member;
 }
-function claimSymbol(e, input2) {
-  const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(input2.task_id);
-  if (!task) throw new EngineError("NO_TASK", `no task with id ${input2.task_id}`);
-  if (task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${task.id} is ${task.status}`);
-  if (!input2.name.trim()) throw new EngineError("BAD_EVIDENCE", "a name is required");
-  const want = normaliseName(input2.name);
-  const parent = task.parent_id === null ? void 0 : e.db.prepare("SELECT cwd FROM tasks WHERE id = ?").get(task.parent_id);
-  const g = loadGraph(task.cwd) ?? (parent ? loadGraph(parent.cwd) : null);
-  const hit = g ? topLevelFunctions(g).find((n) => normaliseName(n.name) === want) : void 0;
-  if (hit) return { status: "exists", file: hit.file, line: hit.line };
-  return tx(e, () => {
-    const rows = e.db.prepare("SELECT id, task_id, target FROM claims WHERE kind = 'new_symbol' AND status = 'active'").all();
-    const mine = rows.find((r2) => normaliseName(r2.target) === want);
-    if (mine) {
-      if (mine.task_id === task.id) return { status: "claimed" };
-      const holder = e.db.prepare("SELECT feature_key FROM tasks WHERE id = ?").get(mine.task_id);
-      logEvent(e, input2.actor, "claim_denied", task.id, {
-        symbol: input2.name,
-        file: input2.file,
-        holder: mine.task_id,
-        claim_id: mine.id,
-        holder_feature_key: holder.feature_key,
-        requester_feature_key: task.feature_key,
-        tool_use_id: null
-      });
-      return { status: "claimed_by", task_id: mine.task_id };
+function enclosingWorkspace(folder) {
+  const ws = findWorkspace(folder);
+  return ws === null || ws.root === realpathSync2(folder) ? null : ws.root;
+}
+function workspaceBelow(root) {
+  let level = [root];
+  for (let depth = 1; depth <= MARKER_LEVELS; depth++) {
+    const next = [];
+    for (const dir of level) {
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const d of entries) {
+        if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
+        const sub = join5(dir, d.name);
+        if (existsSync6(join5(sub, ".git"))) continue;
+        if (existsSync6(join5(sub, WORKSPACE_MARKER))) return sub;
+        next.push(sub);
+      }
     }
-    const r = e.db.prepare("INSERT INTO claims (task_id, kind, target, status, at) VALUES (?, 'new_symbol', ?, 'active', ?)").run(task.id, input2.name, iso2(e));
-    logEvent(e, input2.actor, "symbol_claimed", task.id, { name: input2.name, file: input2.file, claim_id: Number(r.lastInsertRowid) });
-    return { status: "claimed" };
-  });
+    level = next;
+  }
+  return null;
 }
-function activeClaims(e) {
-  return e.db.prepare(
-    `SELECT c.kind, c.target, c.task_id, t.title FROM claims c JOIN tasks t ON t.id = c.task_id
-     WHERE c.status = 'active' ORDER BY c.kind, c.target`
-  ).all();
+function initWorkspace(folder) {
+  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
+  const root = realpathSync2(folder);
+  if (commonRoot(root) !== null) {
+    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
+  }
+  const outer = enclosingWorkspace(root);
+  if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
+  const marker = join5(root, WORKSPACE_MARKER);
+  const created = !existsSync6(marker);
+  if (created) {
+    const inner = workspaceBelow(root);
+    if (inner !== null) {
+      throw new EngineError("BAD_INPUT", `${root} contains the workspace ${inner}; a marker here would take it over. Remove ${inner}'s marker first, or choose another folder`);
+    }
+    writeFileSync2(marker, MARKER_CONTENT);
+  }
+  return { workspace: root, created, members: listMembers(root) };
 }
-function strayWorktrees(e) {
-  const list = e.exec.run("git", ["worktree", "list", "--porcelain"], { cwd: e.repo.root, timeoutMs: HOOK_GIT_TIMEOUT_MS });
-  if (list.code !== 0) return [];
-  const known = new Set(e.db.prepare("SELECT cwd FROM tasks WHERE status IN ('planned','starting','open','done') AND cwd != ''").all().map((r) => r.cwd));
-  const starting = e.db.prepare("SELECT id FROM tasks WHERE status = 'starting'").all().map((r) => `${r.id}-`);
-  const kept = new Set(keptWorktrees(e).map((k) => k.path));
-  return list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).filter((p) => p.includes(`/${WORKTREES_DIR}/`) && !known.has(p) && !kept.has(p) && !starting.some((s) => basename3(p).startsWith(s)));
+function suggestedDenyRules(ws) {
+  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
 }
-function keptWorktrees(e) {
-  const rows = e.db.prepare(
-    `SELECT t.id AS task_id, t.title, t.cwd AS path,
-       (SELECT payload_json FROM events v WHERE v.kind = 'worktree_kept' AND v.task_id = t.id ORDER BY v.id DESC LIMIT 1) AS p
-     FROM tasks t WHERE t.id IN (SELECT task_id FROM events WHERE kind = 'worktree_kept') ORDER BY t.id`
-  ).all();
-  return rows.map((r) => {
-    const kept = JSON.parse(r.p);
-    return { task_id: r.task_id, title: r.title, path: typeof kept.path === "string" ? kept.path : r.path, reason: String(kept.reason ?? "") };
-  }).filter((k) => existsSync7(k.path));
+
+// engine/src/repo.ts
+function findRepo(cwd) {
+  let common;
+  try {
+    common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: HOOK_GIT_TIMEOUT_MS,
+      killSignal: "SIGKILL"
+    }).trim();
+  } catch (x) {
+    const e = x;
+    if (e.code === "ETIMEDOUT" || e.signal) throw new GitInterrupted(`git failed in ${cwd}: ${e.code === "ETIMEDOUT" ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${e.signal}`}`);
+    throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
+  }
+  return repoAt(realpathSync3(dirname4(common)));
 }
+function repoAt(root) {
+  const estackDir = join6(root, ".estack");
+  return { root, estackDir, optedIn: existsSync7(join6(estackDir, "policy.yaml")) };
+}
+
+// engine/src/policy.ts
+var DEFAULT_CLAIMS_EXEMPT = [
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "poetry.lock",
+  "uv.lock",
+  "go.sum",
+  "Gemfile.lock",
+  "composer.lock"
+];
+var strings = external_exports.array(external_exports.string());
+var PolicySchema = external_exports.object({
+  actions: external_exports.object({ auto: strings, ask: strings, deny: strings }),
+  patterns: external_exports.record(external_exports.string(), strings).default({}),
+  task_types: external_exports.record(external_exports.string(), strings.superRefine((steps, ctx) => {
+    for (const s of steps) {
+      if (!Object.hasOwn(STEP_EVIDENCE, s)) ctx.addIssue({ code: "custom", message: `unknown step "${s}"` });
+    }
+  })),
+  protected_paths: strings.default([]),
+  exempt_paths: strings.default([]),
+  commands: external_exports.object({ test: external_exports.string().optional(), verify: external_exports.string().optional(), worktree_setup: external_exports.string().optional() }).default({}),
+  handover: external_exports.object({
+    threshold: external_exports.number().gt(0).max(1).default(0.5),
+    window_tokens: external_exports.number().int().positive().default(2e5)
+  }).default({ threshold: 0.5, window_tokens: 2e5 }),
+  code_map: external_exports.object({ enabled: external_exports.boolean().default(false), exclude: strings.default([]) }).default({ enabled: false, exclude: [] }),
+  claims: external_exports.object({ exempt: strings.default(DEFAULT_CLAIMS_EXEMPT) }).default({ exempt: DEFAULT_CLAIMS_EXEMPT })
+});
+function parsePolicy(yamlText) {
+  let raw;
+  try {
+    raw = (0, import_yaml.parse)(yamlText);
+  } catch (e) {
+    throw new EngineError("POLICY_INVALID", `policy.yaml is not valid YAML: ${e.message}`);
+  }
+  const r = PolicySchema.safeParse(raw);
+  if (!r.success) {
+    const msg = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+    throw new EngineError("POLICY_INVALID", `invalid policy.yaml: ${msg}`);
+  }
+  return r.data;
+}
+function loadPolicy(repo) {
+  if (!repo.optedIn) throw new EngineError("NOT_OPTED_IN", "not an estack repository: run /estack:setup");
+  return parsePolicy(readFileSync3(join7(repo.estackDir, "policy.yaml"), "utf8"));
+}
+function defaultPolicyYaml(opts) {
+  return `
+# .estack/policy.yaml
+actions:
+  auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
+  ask:   [git_push, merge, deploy, db_migration, delete_outside_repo, send_message]
+  deny:  [force_push_protected, edit_secrets, disable_hooks]
+patterns:                 # how shell commands map to actions
+  git_push:      ["git push*", "gh pr create*"]
+  merge:         ["gh pr merge*"]
+  deploy:        ["npm run deploy*", "pnpm run deploy*", "pnpm deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*"]
+  db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql * -c *", "mysql * -e *"]
+  force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
+task_types:
+  feature:  [plan, reuse_check, implement, test, verify, review, pr]
+  bugfix:   [reproduce, reuse_check, fix, test, verify, pr]
+  refactor: [plan, reuse_check, implement, test, verify, pr]
+  spike:    [explore, report]          # no code merged
+protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
+exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**"]   # editable with no task
+commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
+  test:   "npm test"
+  verify: "npm run build && npm run test:e2e"
+  # worktree_setup: "npm ci"   # run in each new worktree the engine makes (optional)
+claims:                   # files that parallel tasks may all edit; never held (lockfiles and the like)
+  exempt: ${JSON.stringify(DEFAULT_CLAIMS_EXEMPT)}
+code_map:                 # Graphify code map (section 9 of the design)
+  enabled: ${opts.codeMap}   # false when Graphify is missing or finds no supported language
+  exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
+# handover:               # when to suggest handing the session over (all optional)
+#   threshold: 0.5        # fraction of the context window in use
+#   window_tokens: 200000 # size of the context window
+`.trimStart();
+}
+var DEFAULT_POLICY_YAML = defaultPolicyYaml({ codeMap: false, exclude: [] });
+var DEFAULT_BRIEF_MD = `# Project brief
+
+## Goals
+
+What this project is for and who it serves.
+
+## Architecture
+
+The main parts and how they fit together.
+
+## Conventions
+
+Naming, testing and review habits agents should follow.
+
+## Out of scope
+
+Things agents must not change or build.
+`;
+function initRepo(cwd, opts = {}) {
+  const repo = findRepo(cwd);
+  mkdirSync2(repo.estackDir, { recursive: true });
+  const created = [];
+  const files = [
+    ["policy.yaml", defaultPolicyYaml({ codeMap: opts.codeMap ?? false, exclude: opts.exclude ?? [] })],
+    ["brief.md", DEFAULT_BRIEF_MD],
+    [".gitignore", "state.db*\n"]
+  ];
+  for (const [name, content] of files) {
+    const p = join7(repo.estackDir, name);
+    if (existsSync8(p)) continue;
+    writeFileSync3(p, content);
+    created.push(`.estack/${name}`);
+  }
+  openDb(join7(repo.estackDir, "state.db")).close();
+  return { created };
+}
+
+// engine/src/engine.ts
+function ownerCommand(e, command) {
+  if (e.member === void 0) return command;
+  const at = command.indexOf(" --");
+  return at < 0 ? `${command} --repo ${e.member}` : `${command.slice(0, at)} --repo ${e.member}${command.slice(at)}`;
+}
+function openEngine(cwd, deps = {}) {
+  return openRepo(findRepo(cwd), cwd, deps);
+}
+function openEngineAt(root, deps = {}) {
+  return openRepo(repoAt(root), root, deps);
+}
+function openRepo(repo, cwd, deps) {
+  const policy = loadPolicy(repo);
+  const db = openDb(join8(repo.estackDir, "state.db"));
+  return { db, policy, repo, exec: deps.exec ?? realExec, now: deps.now ?? (() => /* @__PURE__ */ new Date()), cwd };
+}
+
+// engine/src/hooks.ts
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
+import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -36953,165 +37111,6 @@ function contextRatio(transcriptPath, windowTokens) {
 
 // engine/src/place.ts
 import { realpathSync as realpathSync4 } from "node:fs";
-
-// engine/src/workspace.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync8, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute3, join as join8, resolve as resolve3 } from "node:path";
-var WORKSPACE_MARKER = ".estack-workspace.yaml";
-var MARKER_LEVELS = 3;
-var MARKER_CONTENT = "# This folder is an estack workspace (estack engine design, section 16).\nversion: 1\n";
-var isDir = (p) => {
-  try {
-    return statSync2(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-var GitInterrupted = class extends EngineError {
-  constructor(message) {
-    super("NOT_A_REPO", message);
-  }
-};
-function strictCommonRoot(dir) {
-  const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: HOOK_GIT_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-    env: { ...process.env, LC_ALL: "C" }
-  });
-  const stderr = (r.stderr ?? "").trim();
-  if (r.status === 128 && /not a git repository/i.test(stderr)) return null;
-  const common = r.error || r.status !== 0 ? "" : r.stdout.trim();
-  if (common) return realpathSync3(dirname4(common));
-  const timedOut = r.error?.code === "ETIMEDOUT";
-  if (timedOut || r.signal !== null) {
-    throw new GitInterrupted(`git failed in ${dir}: ${timedOut ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${r.signal}`}`);
-  }
-  throw new EngineError("NOT_A_REPO", `git failed in ${dir}: ${r.error?.message ?? (stderr || `exit ${r.status}`)}`);
-}
-function commonRoot(dir) {
-  try {
-    return strictCommonRoot(dir);
-  } catch {
-    return null;
-  }
-}
-var setUp = (root) => existsSync8(join8(root, ".estack", "policy.yaml"));
-function nearestFolder(path) {
-  let p = resolve3(path);
-  while (!isDir(p)) {
-    const up = dirname4(p);
-    if (up === p) break;
-    p = up;
-  }
-  return realpathSync3(p);
-}
-var isMemberRoot = (base, real2) => dirname4(real2) === base && isDir(join8(real2, ".git"));
-function listMembers(root) {
-  const base = realpathSync3(root);
-  const members2 = [];
-  for (const name of readdirSync(base)) {
-    let real2;
-    try {
-      real2 = realpathSync3(join8(base, name));
-    } catch {
-      continue;
-    }
-    if (!isMemberRoot(base, real2)) continue;
-    members2.push({ name, root: real2, set_up: setUp(real2) });
-  }
-  return members2.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-}
-function findWorkspace(start, here) {
-  const dirs = [nearestFolder(start)];
-  while (dirs.length <= MARKER_LEVELS && dirname4(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname4(dirs.at(-1)));
-  for (let level = dirs.length - 1; level >= 0; level--) {
-    const dir = dirs[level];
-    if (!existsSync8(join8(dir, WORKSPACE_MARKER))) continue;
-    if (level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
-  }
-  return null;
-}
-function targetOf(path) {
-  const root = strictCommonRoot(nearestFolder(path));
-  return root === null ? { kind: "outside" } : { kind: "repo", root, set_up: setUp(root) };
-}
-function memberOf(ws, root) {
-  let real2 = root;
-  try {
-    real2 = realpathSync3(root);
-  } catch {
-  }
-  return isMemberRoot(ws.root, real2) ? { name: basename4(real2), root: real2, set_up: setUp(real2) } : null;
-}
-var notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
-var needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
-function resolveRepo(ws, repo) {
-  let member = ws.members.find((m) => m.name === repo) ?? null;
-  if (!member) {
-    const t = targetOf(isAbsolute3(repo) ? repo : join8(ws.root, repo));
-    if (t.kind === "repo") member = memberOf(ws, t.root);
-  }
-  if (!member) {
-    const names = ws.members.map((m) => m.name).join(", ") || "none";
-    throw new EngineError("NO_REPO", `no repository "${repo}" in the workspace ${ws.root} (members: ${names})`);
-  }
-  if (!member.set_up) throw new EngineError("NOT_SET_UP", notSetUpReason(member.root));
-  return member;
-}
-function enclosingWorkspace(folder) {
-  const ws = findWorkspace(folder);
-  return ws === null || ws.root === realpathSync3(folder) ? null : ws.root;
-}
-function workspaceBelow(root) {
-  let level = [root];
-  for (let depth = 1; depth <= MARKER_LEVELS; depth++) {
-    const next = [];
-    for (const dir of level) {
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const d of entries) {
-        if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
-        const sub = join8(dir, d.name);
-        if (existsSync8(join8(sub, ".git"))) continue;
-        if (existsSync8(join8(sub, WORKSPACE_MARKER))) return sub;
-        next.push(sub);
-      }
-    }
-    level = next;
-  }
-  return null;
-}
-function initWorkspace(folder) {
-  if (!isDir(folder)) throw new EngineError("BAD_INPUT", `no such folder: ${folder}`);
-  const root = realpathSync3(folder);
-  if (commonRoot(root) !== null) {
-    throw new EngineError("BAD_INPUT", "a workspace is a folder that isn't inside a git repository");
-  }
-  const outer = enclosingWorkspace(root);
-  if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
-  const marker = join8(root, WORKSPACE_MARKER);
-  const created = !existsSync8(marker);
-  if (created) {
-    const inner = workspaceBelow(root);
-    if (inner !== null) {
-      throw new EngineError("BAD_INPUT", `${root} contains the workspace ${inner}; a marker here would take it over. Remove ${inner}'s marker first, or choose another folder`);
-    }
-    writeFileSync3(marker, MARKER_CONTENT);
-  }
-  return { workspace: root, created, members: listMembers(root) };
-}
-function suggestedDenyRules(ws) {
-  return ws.members.filter((m) => !m.set_up).map((m) => `Read(./${m.name}/**)`);
-}
-
-// engine/src/place.ts
 function placeOf(start) {
   let t;
   try {
@@ -37277,11 +37276,11 @@ function lastConsumedBy(e, session_id) {
   const row = e.db.prepare("SELECT * FROM handovers WHERE kind = 'session' AND consumed_by LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1").get(`${session_id.replace(/[\\%_]/g, "\\$&")}/%`);
   return row ? toHandover(row) : null;
 }
-function busyRefusal(busy) {
-  const noTest = busy.some(({ v }) => !v.steps.some((s) => s.name === "test"));
+function busyRefusal(busy2) {
+  const noTest = busy2.some(({ v }) => !v.steps.some((s) => s.name === "test"));
   return new EngineError(
     "BAD_EVIDENCE",
-    `workers are still mid-task: ${busy.map(({ repo, v }) => `${repo ? `${repo} ` : ""}#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
+    `workers are still mid-task: ${busy2.map(({ repo, v }) => `${repo ? `${repo} ` : ""}#${v.task.id} next: ${v.next?.name}`).join(", ")}; wait for them or pass workers_done${noTest ? " (a worker-bound task with no test step counts as busy until it closes; pass workers_done if the workers are finished)" : ""}`
   );
 }
 function carriedInput(input2, prev) {
@@ -37312,8 +37311,8 @@ function sessionBody(e, merged, actor, auto) {
 }
 function saveSessionHandover(e, input2, actor, auto = false, cwd) {
   if (!input2.workers_done && !auto) {
-    const busy = busyWorkerTasks(e, actor.session_id);
-    if (busy.length > 0) throw busyRefusal(busy.map((v) => ({ v })));
+    const busy2 = busyWorkerTasks(e, actor.session_id);
+    if (busy2.length > 0) throw busyRefusal(busy2.map((v) => ({ v })));
   }
   const prev = auto ? latestSessionHandover(e, actor.session_id) ?? lastConsumedBy(e, actor.session_id) : null;
   const body = sessionBody(e, carriedInput(input2, prev), actor, auto);
@@ -37357,8 +37356,8 @@ function saveWorkspaceHandover(ws, deps, input2, actor, auto) {
       throw x;
     }
   });
-  const busy = seen.flatMap((s) => s.busy);
-  if (busy.length > 0) throw busyRefusal(busy);
+  const busy2 = seen.flatMap((s) => s.busy);
+  if (busy2.length > 0) throw busyRefusal(busy2);
   const merged = carriedInput(input2, newest(seen.map((s) => s.own)) ?? newest(seen.map((s) => s.consumed)));
   const targets = (seen.some((s) => s.holds) ? seen.filter((s) => s.holds) : seen).map((s) => s.m);
   const saved = eachMember(targets, deps, "the handover was saved", (e, m) => {
@@ -37897,6 +37896,10 @@ function isMarker(ev) {
   if (!raw) return false;
   return [raw, resolveReal(ev.cwd, raw)].some((p) => basename5(p).toLowerCase() === WORKSPACE_MARKER);
 }
+var HOOK_BUSY_MS = 3500;
+var HOOK_RETRY_WAIT_MS = 500;
+var BUSY_DENIAL = "estack: the state database is busy (another estack call is writing); retry the call";
+var isBusy = (x) => /database is locked/i.test(x instanceof Error ? x.message : String(x));
 function setupAllowed(place, s, ev, deps) {
   if (s.kind === "workspace_init") return resolveReal(ev.cwd, s.folder) === resolveReal(ev.cwd, startFolder(ev, deps));
   if (place.kind !== "repo") return false;
@@ -38191,34 +38194,48 @@ function sessionPlace(ev, deps) {
 }
 function runHook(name, ev, deps = {}) {
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
+  const was = busy.timeoutMs;
+  busy.timeoutMs = deps.busyMs ?? HOOK_BUSY_MS;
   try {
-    const place = sessionPlace(ev, deps);
-    if (place.kind === "dormant") return null;
-    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
-    if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
-    if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
-    return inCwdRepo(ev, deps, (e) => {
-      switch (name) {
-        case "session-start":
-          return sessionStart2(e, ev);
-        case "pre-compact":
-          return preCompact2(e, ev);
-        case "user-prompt-submit":
-          return userPromptSubmit(e, ev);
-        case "stop":
-          return stop2(e, { ...ev, hook_event_name: "Stop" });
-        case "subagent-stop":
-          return stop2(e, { ...ev, hook_event_name: "SubagentStop" });
-        default:
-          return null;
-      }
-    });
+    try {
+      return runHookOnce(name, ev, deps);
+    } catch (x) {
+      if (!isBusy(x)) throw x;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, deps.retryWaitMs ?? HOOK_RETRY_WAIT_MS);
+      return runHookOnce(name, ev, deps);
+    }
   } catch (x) {
     if (!gate) return null;
+    if (isBusy(x)) return deny(BUSY_DENIAL);
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
+  } finally {
+    busy.timeoutMs = was;
   }
+}
+function runHookOnce(name, ev, deps) {
+  const place = sessionPlace(ev, deps);
+  if (place.kind === "dormant") return null;
+  if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+  if (name === "post-tool-use") return routeApproval(place, ev, deps);
+  if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+  if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
+  return inCwdRepo(ev, deps, (e) => {
+    switch (name) {
+      case "session-start":
+        return sessionStart2(e, ev);
+      case "pre-compact":
+        return preCompact2(e, ev);
+      case "user-prompt-submit":
+        return userPromptSubmit(e, ev);
+      case "stop":
+        return stop2(e, { ...ev, hook_event_name: "Stop" });
+      case "subagent-stop":
+        return stop2(e, { ...ev, hook_event_name: "SubagentStop" });
+      default:
+        return null;
+    }
+  });
 }
 
 // engine/src/checks.ts
@@ -48747,9 +48764,9 @@ function status(e, json2, out) {
   if (json2) {
     const shown = open2.map((t) => ({ ...t.task, steps: t.steps.map((s) => ({ name: s.name, status: s.status })), next: t.next?.name ?? null }));
     const waiting = planned.map((p) => ({ ...p.task, steps: [], next: null, depends_on: p.depends_on, overlaps: p.overlaps }));
-    const busy = starting.map((s) => ({ ...s.task, steps: [], next: null, stale: s.stale }));
+    const busy2 = starting.map((s) => ({ ...s.task, steps: [], next: null, stale: s.stale }));
     return out(JSON.stringify({
-      tasks: [...shown, ...busy, ...waiting],
+      tasks: [...shown, ...busy2, ...waiting],
       claims,
       kept_worktrees: kept,
       stray_worktrees: stray

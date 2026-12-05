@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -945,5 +946,33 @@ describe("workers and the push check", () => {
     }
     // A delete has no source: the current branch is checked.
     expect(reason(bash(dir, "git push origin :feat/x"))).toContain("no estack task for branch main");
+  });
+
+  describe("a busy database", () => {
+    const fast = { exec: fakeExec({}), busyMs: 200, retryWaitMs: 100 };
+    const editGate = (dir: string) => runHook("pre-tool-use", ev(dir, { tool_name: "Edit", tool_input: { file_path: join(dir, "a.ts") } }), fast) as any;
+
+    test("a busy database is retried, then denied as temporary", () => {
+      const dir = repo();
+      task(dir);
+      const holder = new DatabaseSync(join(dir, ".estack", "state.db"));
+      holder.exec("BEGIN IMMEDIATE");
+      try {
+        const r = editGate(dir);
+        expect(decision(r)).toBe("deny");
+        expect(reason(r)).toBe("estack: the state database is busy (another estack call is writing); retry the call");
+      } finally { holder.exec("ROLLBACK"); holder.close(); }
+    });
+
+    test("a lock released within the retry budget lets the Edit pass", async () => {
+      const dir = repo();
+      task(dir);
+      const code = `const { DatabaseSync } = require("node:sqlite"); const d = new DatabaseSync(process.argv[1]); d.exec("BEGIN IMMEDIATE"); console.log("held"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); d.exec("COMMIT");`;
+      const child = spawn(process.execPath, ["--no-warnings", "-e", code, join(dir, ".estack", "state.db")], { stdio: ["ignore", "pipe", "inherit"] });
+      await new Promise<void>((res) => child.stdout.once("data", () => res()));
+      const r = editGate(dir);
+      expect(decision(r)).not.toBe("deny");
+      await new Promise((res) => child.on("exit", res));
+    });
   });
 });

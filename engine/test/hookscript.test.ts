@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openEngine } from "../src/engine";
@@ -97,5 +97,59 @@ describe("the hook script, as shipped", { timeout: 60_000 }, () => {
     open(dir);
     run("pre-compact", dir, { hook_event_name: "PreCompact", trigger: "manual" });
     expect(count(dir, "SELECT COUNT(*) FROM handovers")).toBe(1);
+  });
+
+  test("a session started in a subfolder is gated", () => {
+    const dir = repo();
+    const sub = join(dir, "packages", "api");
+    mkdirSync(sub, { recursive: true });
+    const r = run("pre-tool-use", sub, { hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(sub, "a.ts") }, tool_use_id: "t1" });
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  test("a linked worktree without the uncommitted policy is gated", () => {
+    const dir = makeRepo();
+    initRepo(dir);
+    const wt = join(tempDir("estack-wt-"), "wt");
+    git(dir, "worktree", "add", wt, "-b", "feat/x", "HEAD");
+    const r = run("pre-tool-use", wt, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git push --force origin main" }, tool_use_id: "t1" });
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  const fakeNode = () => {
+    const bin = tempDir("estack-bin-");
+    const marker = join(bin, "node-started");
+    writeFileSync(join(bin, "node"), `#!/bin/sh\ncat >/dev/null\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+    return { path: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, marker };
+  };
+
+  test("outside any repository the script starts no node and prints nothing", () => {
+    const dir = tempDir("estack-plain-");
+    const { path, marker } = fakeNode();
+    for (const tool of ["Edit", "Read"]) {
+      const r = runScript("pre-tool-use", ev(dir, { hook_event_name: "PreToolUse", tool_name: tool, tool_input: { file_path: join(dir, "a.ts") } }), { CLAUDE_PROJECT_DIR: dir, PATH: path });
+      expect(r.stdout).toBe("");
+    }
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("the map-on check finds the main checkout's policy", () => {
+    const dir = repo();
+    const p = join(dir, ".estack", "policy.yaml");
+    writeFileSync(p, readFileSync(p, "utf8").replace("enabled: false", "enabled: true"));
+    const sub = join(dir, "packages", "api");
+    mkdirSync(sub, { recursive: true });
+    const { path, marker } = fakeNode();
+    runScript("pre-tool-use", ev(sub, { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: join(sub, "a.ts") } }), { CLAUDE_PROJECT_DIR: sub, PATH: path });
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  test("hooks.json has a blocking-on-failure gate group and a plain Read and Grep group", () => {
+    const manifest = JSON.parse(readFileSync(join(root, "core/hooks/hooks.json"), "utf8"));
+    const groups = manifest.hooks.PreToolUse;
+    expect(groups.map((g: any) => g.matcher)).toEqual(["Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__plugin_estack_estack__.*", "Read|Grep"]);
+    expect(groups[0].hooks[0].onFailure).toBe("block");
+    expect(groups[1].hooks[0].onFailure).toBeUndefined();
+    expect(groups.every((g: any) => g.hooks[0].timeout === 10)).toBe(true);
   });
 });

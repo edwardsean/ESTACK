@@ -7,6 +7,7 @@ import {
   activityAfter, buildTaskBody, handoverGoal, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
   type Handover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
+import { busy } from "./db";
 import { openEngine, ownerCommand, type Engine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
@@ -293,7 +294,13 @@ function isMarker(ev: HookEvent): boolean {
   return [raw, resolveReal(ev.cwd, raw)].some((p) => basename(p).toLowerCase() === WORKSPACE_MARKER);
 }
 
-type HookDeps = EngineDeps & { projectDir?: string };
+type HookDeps = EngineDeps & { projectDir?: string; busyMs?: number; retryWaitMs?: number };
+
+/** A busy database is waited on for this long, then once more after a short pause: 3.5 s + 0.5 s + 3.5 s stays under 8 s. */
+const HOOK_BUSY_MS = 3500;
+const HOOK_RETRY_WAIT_MS = 500;
+const BUSY_DENIAL = "estack: the state database is busy (another estack call is writing); retry the call";
+const isBusy = (x: unknown): boolean => /database is locked/i.test(x instanceof Error ? x.message : String(x));
 
 /**
  * Setting a repository up is the owner's call (section 16): an agent may run `estack init` only in the session's own
@@ -688,28 +695,43 @@ function sessionPlace(ev: HookEvent, deps: { projectDir?: string }): Place {
 export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookOutput {
   // Read and Grep fail open; every other PreToolUse path fails closed.
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
+  const was = busy.timeoutMs;
+  busy.timeoutMs = deps.busyMs ?? HOOK_BUSY_MS;
   try {
-    const place = sessionPlace(ev, deps);
-    if (place.kind === "dormant") return null;
-    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
-    if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
-    // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
-    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
-    if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
-    return inCwdRepo(ev, deps, (e) => {
-      switch (name) {
-        case "session-start": return sessionStart(e, ev);
-        case "pre-compact": return preCompact(e, ev);
-        case "user-prompt-submit": return userPromptSubmit(e, ev);
-        case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
-        case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
-        default: return null;
-      }
-    });
+    try {
+      return runHookOnce(name, ev, deps);
+    } catch (x) {
+      if (!isBusy(x)) throw x;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, deps.retryWaitMs ?? HOOK_RETRY_WAIT_MS);
+      return runHookOnce(name, ev, deps);
+    }
   } catch (x) {
     if (!gate) return null;
+    if (isBusy(x)) return deny(BUSY_DENIAL);
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
+  } finally {
+    busy.timeoutMs = was;
   }
+}
+
+function runHookOnce(name: string, ev: HookEvent, deps: HookDeps): HookOutput {
+  const place = sessionPlace(ev, deps);
+  if (place.kind === "dormant") return null;
+  if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+  if (name === "post-tool-use") return routeApproval(place, ev, deps);
+  // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
+  // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
+  if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+  if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
+  return inCwdRepo(ev, deps, (e) => {
+    switch (name) {
+      case "session-start": return sessionStart(e, ev);
+      case "pre-compact": return preCompact(e, ev);
+      case "user-prompt-submit": return userPromptSubmit(e, ev);
+      case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
+      case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
+      default: return null;
+    }
+  });
 }
