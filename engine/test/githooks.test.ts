@@ -268,6 +268,26 @@ describe("git hooks", { timeout: 60_000 }, () => {
     expect(gitTry(dir, true, "push", "origin", "feat/x").status).toBe(0);
   });
 
+  test("pre-push checks the commit a push of HEAD or a raw sha sends", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    expect(gitTry(dir, true, "push", "origin", "HEAD").status).toBe(0);
+    // The Bash gate judged the branch before the commit ran; pre-push sees the commit actually sent.
+    const r = spawnSync("/bin/sh", ["-c", "git commit -q --allow-empty -m late && git push -u origin HEAD"],
+      { cwd: dir, env: { ...process.env, CLAUDECODE: "1" }, encoding: "utf8" });
+    const late = git(dir, "rev-parse", "HEAD");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(`commit ${late} was added after verify; run run_check with step verify again`);
+    for (const ref of ["@:feat/x", `${late}:refs/heads/feat/x`]) {
+      const again = gitTry(dir, true, "push", "origin", ref);
+      expect(again.status, ref).not.toBe(0);
+      expect(again.stderr).toContain(`commit ${late} was added after verify`);
+    }
+    const other = gitTry(dir, true, "push", "origin", `${late}:refs/heads/feat/y`);
+    expect(other.status).not.toBe(0);
+    expect(other.stderr).toContain("no estack task for branch feat/y");
+  });
+
   test("pre-push refuses a commit other than the verified one and passes the verified one", () => {
     const { dir } = setup();
     verifiedFeature(dir);

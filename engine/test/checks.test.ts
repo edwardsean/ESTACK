@@ -133,6 +133,26 @@ describe("runCheck", () => {
     expect(getTask(e, id).evidence).toEqual([]);
   });
 
+  test("verify refuses uncommitted changes to tracked files; untracked files do not count", () => {
+    const dir = makeRepo("work");
+    writeCommands(dir, { test: "true", verify: "true" });
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    execFileSync("git", ["add", "a.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "a"], { cwd: dir });
+    const e = openEngine(dir);
+    const id = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: cto, cwd: dir }).task.id;
+    force(e, id, ["plan", "reuse_check", "implement", "test"]);
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    writeFileSync(join(dir, "scratch.txt"), "untracked\n");
+    const err = code(() => runCheck(e, { task_id: id, step: "verify", actor: cto }));
+    expect(err.code).toBe("BAD_EVIDENCE");
+    expect(err.message).toContain("uncommitted changes");
+    expect(err.message).toContain("commit or stash");
+    expect(getTask(e, id).evidence).toEqual([]);
+    execFileSync("git", ["commit", "-q", "-am", "two"], { cwd: dir });
+    expect(runCheck(e, { task_id: id, step: "verify", actor: cto }).ok).toBe(true);
+  });
+
   test("verify runs again after its step is done", () => {
     const dir = makeRepo();
     writeCommands(dir, { test: "true", verify: "test ! -f fail-verify" });

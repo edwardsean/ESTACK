@@ -31141,6 +31141,14 @@ function runCheck(e, input2) {
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
   if (input2.step === "verify") {
+    const dirty = runBounded(e, v.task.cwd, "git", ["status", "--porcelain", "--untracked-files=no"]);
+    if (dirty.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${v.task.cwd}: ${dirty.stderr.trim()}`);
+    if (dirty.stdout.trim() !== "") {
+      throw new EngineError(
+        "BAD_EVIDENCE",
+        `the worktree ${v.task.cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`
+      );
+    }
     ensureDuplicateCheck(e, v.task.id);
     const open2 = openDuplicates(e, v.task.id);
     if (open2.length > 0) {
@@ -49575,40 +49583,50 @@ function recordAsk(e, ev, taskId, action, command) {
   logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
 }
 function pushedBranch(e, cwd, command) {
-  const current = (dir2) => runBounded(e, dir2, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
+  const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
   const parts = shellSegments(cwd, command);
-  for (const { words, dir: here, git: gitDir, cd } of parts) {
-    if (cd) continue;
-    const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
-    const pr = words.indexOf("pr", gh);
-    if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args2 = words.slice(pr + 2);
-      for (const [i, w] of args2.entries()) {
-        const head = w === "--head" || w === "-H" ? args2[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
-        if (head) return { branch: head.split(":").at(-1), pr: true, kind: "branch", dir: here };
-      }
-      return { branch: current(here), pr: true, kind: "branch", dir: here };
-    }
-    const git2 = words.findIndex((w) => /(^|\/)git$/.test(w));
-    const at = words.indexOf("push");
-    if (git2 < 0 || at < git2) continue;
-    const args = words.slice(at + 1);
-    const ref = positionals(args)[1];
-    if (args.some((w) => w === "--delete" || w === "-d")) {
-      return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, "") };
-    }
-    if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir };
-    const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
-    const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
-    if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest };
-    if (from !== void 0 && from !== "" && from !== "HEAD") {
-      const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
-      return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest };
-    }
-    return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest };
+  const pushes = parts.filter((p) => !p.cd && pushPart(p.words) !== null);
+  const first = pushes[0];
+  if (first === void 0) {
+    const dir = parts.at(-1)?.dir ?? cwd;
+    return { branch: current(dir), pr: false, kind: "branch", dir, single: false };
   }
-  const dir = parts.at(-1)?.dir ?? cwd;
-  return { branch: current(dir), pr: false, kind: "branch", dir };
+  const { words, dir: here, git: gitDir } = first;
+  const part = pushPart(words);
+  const args = part.args;
+  if (part.pr) {
+    const single2 = pushes.length === 1;
+    for (const [i, w] of args.entries()) {
+      const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+      if (head) return { branch: head.split(":").at(-1), pr: true, kind: "branch", dir: here, single: single2 };
+    }
+    return { branch: current(here), pr: true, kind: "branch", dir: here, single: single2 };
+  }
+  const refs = positionals(args).slice(1);
+  const single = pushes.length === 1 && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
+  const ref = refs[0];
+  if (args.some((w) => w === "--delete" || w === "-d")) {
+    return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
+  }
+  if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
+  const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
+  if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
+  if (from !== void 0 && from !== "" && from !== "HEAD") {
+    const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
+    return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
+  }
+  return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest, single };
+}
+var MORE_REFS = /* @__PURE__ */ new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
+function pushPart(words) {
+  const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
+  const pr = words.indexOf("pr", gh);
+  if (gh >= 0 && pr > gh && words[pr + 1] === "create") return { pr: true, args: words.slice(pr + 2) };
+  const git2 = words.findIndex((w) => /(^|\/)git$/.test(w));
+  const at = words.indexOf("push");
+  if (git2 < 0 || at < git2) return null;
+  return { pr: false, args: words.slice(at + 1) };
 }
 var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
 var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
@@ -49633,7 +49651,7 @@ function preBash(e, ev) {
   return pushGate(e, ev, command, v);
 }
 function pushGate(e, ev, command, v) {
-  const { branch, pr, dest, kind, dir } = pushedBranch(e, ev.cwd, command);
+  const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
   const ask = (taskId, why) => {
     recordAsk(e, ev, taskId, v.action, command);
@@ -49673,6 +49691,7 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
+  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, so the owner must confirm`);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -50284,17 +50303,23 @@ function prePush(e, cwd, stdin) {
   }
   for (const line of stdin.split("\n")) {
     const [localRef, localSha, remoteRef] = line.trim().split(/\s+/);
-    if (!localRef || !localSha) continue;
-    const refusal = main2 !== null && remoteRef === `refs/heads/${main2}` ? intoDefault(main2) : branchRefusal(e, localRef, localSha);
+    if (!localRef || !localSha || !remoteRef) continue;
+    const refusal = main2 !== null && remoteRef === `refs/heads/${main2}` ? intoDefault(main2) : branchRefusal(e, cwd, localRef, localSha, remoteRef);
     if (refusal === null) continue;
-    if (consumeOverride(e, "git_push", `pre-push:${localRef.replace(/^refs\/heads\//, "")}`) !== null) continue;
+    if (consumeOverride(e, "git_push", `pre-push:${remoteRef.replace(/^refs\/heads\//, "")}`) !== null) continue;
     return refusal;
   }
   return null;
 }
-function branchRefusal(e, localRef, localSha) {
-  if (ZEROS.test(localSha) || !localRef.startsWith("refs/heads/")) return null;
-  const b = localRef.slice("refs/heads/".length);
+function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
+  if (ZEROS.test(localSha) || !remoteRef.startsWith("refs/heads/")) return null;
+  let b = remoteRef.slice("refs/heads/".length);
+  if (localRef.startsWith("refs/heads/")) b = localRef.slice("refs/heads/".length);
+  else if (localRef === "HEAD" || localRef === "@") {
+    const head = runBounded(e, cwd, "git", ["symbolic-ref", "--quiet", "HEAD"], HOOK_GIT_TIMEOUT_MS);
+    const on = head.code === 0 ? head.stdout.trim() : "";
+    if (on.startsWith("refs/heads/")) b = on.slice("refs/heads/".length);
+  }
   const r = pushReadiness(e, b);
   if (!r.task) return `no estack task for branch ${b}`;
   if (r.verify === "skipped") return null;

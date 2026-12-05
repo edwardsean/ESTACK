@@ -38,6 +38,13 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
   if (input.step === "verify") {
+    // Verify records HEAD as the commit it tested, so tracked files must match it; untracked files don't count (ruling R7).
+    const dirty = runBounded(e, v.task.cwd, "git", ["status", "--porcelain", "--untracked-files=no"]);
+    if (dirty.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${v.task.cwd}: ${dirty.stderr.trim()}`);
+    if (dirty.stdout.trim() !== "") {
+      throw new EngineError("BAD_EVIDENCE",
+        `the worktree ${v.task.cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`);
+    }
     ensureDuplicateCheck(e, v.task.id);
     const open = openDuplicates(e, v.task.id);
     if (open.length > 0) {

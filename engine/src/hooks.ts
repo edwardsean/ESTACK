@@ -149,53 +149,69 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
 }
 
 /**
- * What a `git push` or `gh pr create` command pushes. `branch` is the local branch: the ref `git push` names (the source side
- * of `src:dst`) or the `--head`/`-H` `gh pr create` names, else the current branch of the checkout it runs in. A leading
- * `cd <dir>` moves that checkout for the later segments, as `git -C <dir>` does for its own; `dir` is that checkout, where
- * the branch's head is read. `dest` is the remote branch a refspec or a delete names. `kind` is `tag` for a ref that
- * resolves under refs/tags/ (or `--tags` with no ref), `delete` for `--delete`, `-d` or `:<ref>`, else `branch`.
- * `pr` says which command it was.
+ * What a `git push` or `gh pr create` command pushes, judged on its first push part. `branch` is the local branch: the
+ * ref `git push` names (the source side of `src:dst`) or the `--head`/`-H` `gh pr create` names, else the current branch
+ * of the checkout it runs in. A leading `cd <dir>` moves that checkout for the later segments, as `git -C <dir>` does for
+ * its own; `dir` is that checkout, where the branch's head is read. `dest` is the remote branch a refspec or a delete
+ * names. `kind` is `tag` for a ref that resolves under refs/tags/ (or `--tags` with no ref), `delete` for `--delete`, `-d`
+ * or `:<ref>`, else `branch`. `pr` says which command it was. `single` is true only when the command has that one push
+ * part, with at most one refspec and none of the options that send more refs: only then can it send no more than the
+ * one branch judged.
  */
 function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const current = (dir: string) =>
     runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
   const parts = shellSegments(cwd, command);
-  for (const { words, dir: here, git: gitDir, cd } of parts) {
-    if (cd) continue;
-    const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
-    const pr = words.indexOf("pr", gh);
-    if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args = words.slice(pr + 2);
-      for (const [i, w] of args.entries()) {
-        const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
-        // A fork head is owner:branch; the branch is the part after the colon.
-        if (head) return { branch: head.split(":").at(-1)!, pr: true, kind: "branch", dir: here };
-      }
-      return { branch: current(here), pr: true, kind: "branch", dir: here };
-    }
-    const git = words.findIndex((w) => /(^|\/)git$/.test(w));
-    const at = words.indexOf("push");
-    if (git < 0 || at < git) continue;
-    const args = words.slice(at + 1);
-    const ref = positionals(args)[1];
-    if (args.some((w) => w === "--delete" || w === "-d")) {
-      return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, "") };
-    }
-    if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir };
-    // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
-    const [from, to] = ref === undefined ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
-    const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
-    if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest };
-    if (from !== undefined && from !== "" && from !== "HEAD") {
-      const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
-      return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest };
-    }
-    return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest };
+  const pushes = parts.filter((p) => !p.cd && pushPart(p.words) !== null);
+  const first = pushes[0];
+  if (first === undefined) {
+    const dir = parts.at(-1)?.dir ?? cwd;
+    return { branch: current(dir), pr: false, kind: "branch", dir, single: false };
   }
-  const dir = parts.at(-1)?.dir ?? cwd;
-  return { branch: current(dir), pr: false, kind: "branch", dir };
+  const { words, dir: here, git: gitDir } = first;
+  const part = pushPart(words)!;
+  const args = part.args;
+  if (part.pr) {
+    const single = pushes.length === 1;
+    for (const [i, w] of args.entries()) {
+      const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+      // A fork head is owner:branch; the branch is the part after the colon.
+      if (head) return { branch: head.split(":").at(-1)!, pr: true, kind: "branch", dir: here, single };
+    }
+    return { branch: current(here), pr: true, kind: "branch", dir: here, single };
+  }
+  const refs = positionals(args).slice(1);
+  const single = pushes.length === 1 && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
+  const ref = refs[0];
+  if (args.some((w) => w === "--delete" || w === "-d")) {
+    return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
+  }
+  if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
+  // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
+  const [from, to] = ref === undefined ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
+  if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
+  if (from !== undefined && from !== "" && from !== "HEAD") {
+    const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
+    return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
+  }
+  return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest, single };
 }
-type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string };
+type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string; single: boolean };
+
+/** `git push` options that send refs beyond the ones named. */
+const MORE_REFS = new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
+
+/** A part's push: `gh pr create` (args after it) or `git push` (args after `push`), else null. */
+function pushPart(words: string[]): { pr: boolean; args: string[] } | null {
+  const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
+  const pr = words.indexOf("pr", gh);
+  if (gh >= 0 && pr > gh && words[pr + 1] === "create") return { pr: true, args: words.slice(pr + 2) };
+  const git = words.findIndex((w) => /(^|\/)git$/.test(w));
+  const at = words.indexOf("push");
+  if (git < 0 || at < git) return null;
+  return { pr: false, args: words.slice(at + 1) };
+}
 
 const bashCommand = (ev: HookEvent): string => (typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "");
 const blocked = (v: Extract<CommandVerdict, { kind: "deny" }>) =>
@@ -235,10 +251,11 @@ function preBash(e: Engine, ev: HookEvent): HookOutput {
  * A push, or another action that runs only on a verified commit (spec 17.6). Nothing goes into the default branch; a tag
  * push or a remote branch deletion asks; otherwise the newest open or done task on the pushed branch must have passed
  * verify on exactly the branch's head, whatever the policy lists. Then an auto_when_verified action runs without asking
- * and one under `ask` asks. A skipped verify asks. An owner override turns any of the denials into a prompt.
+ * when the command sends only that branch (one push part, at most one refspec, no --tags and the like), and asks
+ * otherwise; one under `ask` asks. A skipped verify asks. An owner override turns any of the denials into a prompt.
  */
 function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandVerdict, { kind: "ask" | "verified" }>): HookOutput {
-  const { branch, pr, dest, kind, dir } = pushedBranch(e, ev.cwd, command);
+  const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr
     ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>"
     : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
@@ -274,6 +291,8 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
+  // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
+  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, so the owner must confirm`);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }

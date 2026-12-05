@@ -963,6 +963,7 @@ describe("workers and the push check", () => {
       if (o.policy) {
         const p = join(dir, ".estack", "policy.yaml");
         writeFileSync(p, o.policy(readFileSync(p, "utf8")));
+        sh(dir, "commit", "-q", "-am", "policy");   // verify refuses uncommitted changes to tracked files
       }
       const bare = tempDir("estack-bare-");
       sh(bare, "init", "--bare", "-b", "main");
@@ -1069,6 +1070,25 @@ describe("workers and the push check", () => {
         expect(decision(r), command).toBe("deny");
         expect(reason(r)).toContain("was added after verify");
       }
+    });
+
+    test("a push that sends more than the one verified branch asks, and keeps the denials", () => {
+      const { dir } = feature();
+      sh(dir, "tag", "v1.2.3");
+      for (const command of [
+        "git push origin feat/x v1.2.3", "git push origin feat/x --tags", "git push --follow-tags origin feat/x",
+        "git push origin feat/x :release", "git push origin feat/x && git push origin --delete release",
+        "git push --all origin", "git push --mirror origin", "git push --prune origin feat/x",
+        "git push -u origin HEAD && gh pr create --fill",
+      ]) {
+        expect(decision(bash(dir, command, { tool_use_id: command })), command).toBe("ask");
+      }
+      expect(rows(dir, "SELECT * FROM events WHERE kind = 'auto_allowed'")).toHaveLength(0);
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "one" }))).toBe("allow");
+      sh(dir, "commit", "--allow-empty", "-m", "late");
+      const late = bash(dir, "git push origin feat/x --tags", { tool_use_id: "late" });
+      expect(decision(late)).toBe("deny");
+      expect(reason(late)).toContain("was added after verify");
     });
 
     test("a subagent's push is denied", () => {
