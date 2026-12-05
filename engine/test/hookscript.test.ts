@@ -152,4 +152,18 @@ describe("the hook script, as shipped", { timeout: 60_000 }, () => {
     expect(groups[1].hooks[0].onFailure).toBeUndefined();
     expect(groups.every((g: any) => g.hooks[0].timeout === 10)).toBe(true);
   });
+
+  for (const kb of [70, 300, 1024]) {
+    test(`large writes are judged, not rejected: ${kb} KB`, () => {
+      const wr = (dir: string) => ({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "big.txt"), content: "x".repeat(kb * 1024) }, tool_use_id: "w1" });
+      const withTask = repo();
+      open(withTask);
+      const ok = run("pre-tool-use", withTask, wr(withTask));
+      expect(ok.stdout).toBe("");
+      const without = repo();
+      const denied = run("pre-tool-use", without, wr(without));
+      expect(denied.stdout).toContain("start_task");
+      expect(denied.stdout).not.toContain("invalid hook event");
+    });
+  }
 });

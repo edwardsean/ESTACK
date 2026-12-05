@@ -1,11 +1,10 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Engine } from "./engine";
 import { openEngine } from "./engine";
 import { runHook, type HookEvent } from "./hooks";
 import { runCheck } from "./checks";
-import { serveStdio } from "./mcp";
 import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelease, ownerReleaseTask, recordOverride, skipStep } from "./owner";
 import { preCommit, prePush, installGitHooks } from "./githooks";
 import { afterCommit } from "./duplicates";
@@ -260,7 +259,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
         throw x;
       }
       try {
-        const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readFileSync(0, "utf8"));
+        const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
         io.err(`estack: ${msg}\n`);
         return 1;
@@ -442,7 +441,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const gate = name === "pre-tool-use";
       let ev: HookEvent;
       try {
-        ev = JSON.parse(io.stdin ?? readFileSync(0, "utf8")) as HookEvent;
+        ev = JSON.parse(io.stdin ?? readStdin()) as HookEvent;
         if (ev === null || typeof ev !== "object") throw new Error("not an object");
       } catch {
         if (gate) io.out(JSON.stringify(runHookDeny("invalid hook event on stdin")));
@@ -453,14 +452,40 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       return 0;
     }
     case "mcp":
-      serveStdio(io.cwd).catch((x: unknown) => {
-        io.err(`estack: ${x instanceof Error ? x.message : String(x)}\n`);
-        process.exitCode = 1;
-      });
+      import("./mcp")
+        .then((m) => m.serveStdio(io.cwd))
+        .catch((x: unknown) => {
+          io.err(`estack: ${x instanceof Error ? x.message : String(x)}\n`);
+          process.exitCode = 1;
+        });
       return 0;
     default:
       throw new Usage(cmd ? `unknown command ${cmd}` : "no command given");
   }
+}
+
+// Reads fd 0 to EOF. A non-blocking pipe (the MCP SDK's stdio import leaves stdin that way) throws EAGAIN once its
+// buffer is empty, so wait a moment and read on.
+export function readStdin(): string {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.alloc(65536);
+  for (;;) {
+    let n: number;
+    try {
+      n = readSync(0, buf, 0, buf.length, null);
+    } catch (x) {
+      const code = (x as NodeJS.ErrnoException).code;
+      if (code === "EAGAIN") {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        continue;
+      }
+      if (code === "EOF") break;
+      throw x;
+    }
+    if (n === 0) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function main(argv: string[], io: Io): number {
