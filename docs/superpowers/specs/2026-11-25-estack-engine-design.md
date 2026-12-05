@@ -4,7 +4,7 @@ Date: 2026-11-25
 Status: approved 2026-11-25; amendment 1 (2026-11-26, code map uses Graphify; revised
 2026-11-27 after the phase 5 spike) approved 2026-11-27; amendment 2 (2026-11-28, parallel
 work) approved 2026-11-28; amendment 3 (2026-11-29, workspaces) approved 2026-11-29;
-amendment 4 (2026-12-05, make it work) draft, builder-checked and studio-reviewed 2026-12-05
+amendment 4 (2026-12-05, make it work) approved 2026-12-05
 
 **Amendment 4 (2026-12-05).** An audit on 2026-12-04 ran estack in real Claude Code
 sessions (2.1.336) for the first time and found that several guarantees were silently off:
