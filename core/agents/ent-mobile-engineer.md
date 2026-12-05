@@ -31,7 +31,7 @@ Prove it by building and running the client's own checks, and report the command
 - Each requirement from the brief with the command that proves it and the output that command printed.
 - What you could not check and why, especially anything needing a real device.
 
-Do not open a PR, do not merge, and do not run a gated command. Push and deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
+Do not open a PR, do not merge, and do not run a gated command. You never push: your orchestrator pushes a verified branch. Deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
 
 ## Claude Code specifics
 

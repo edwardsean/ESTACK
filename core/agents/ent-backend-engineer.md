@@ -31,7 +31,7 @@ Stay inside your worktree. Your writes are attributable because they are isolate
 - What you could not check and why.
 - Anything in the brief that turned out to be wrong, so the orchestrator can route it back instead of discovering it at integration.
 
-Do not open a PR, do not merge, and do not run a gated command. Push, deploy, and migration commands ask a human, and that prompt belongs to the orchestrator rather than to you.
+Do not open a PR, do not merge, and do not run a gated command. You never push: your orchestrator pushes a verified branch. Deploy and migration commands ask a human, and that prompt belongs to the orchestrator rather than to you.
 
 ## Claude Code specifics
 

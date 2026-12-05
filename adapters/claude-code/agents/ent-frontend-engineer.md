@@ -31,7 +31,7 @@ Stay inside your worktree, so your writes stay attributable to this seat.
 - The contract fields you consume, by version, and any you had to guess at.
 - What you could not check and why, named rather than left implied.
 
-Do not open a PR, do not merge, and do not run a gated command. Push and deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
+Do not open a PR, do not merge, and do not run a gated command. You never push: your orchestrator pushes a verified branch. Deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
 
 ## Claude Code specifics
 

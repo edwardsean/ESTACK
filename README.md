@@ -153,11 +153,11 @@ described in words.
 
 **CLI.** Run `npm link` once in the estack clone to get `estack` on your PATH,
 or call `node --no-warnings adapters/claude-code/engine/estack.mjs`. Commands:
-`init`, `status [--json]`, `handovers`, `run --task <id> --step <test|verify>`, `skip`,
-`cancel`, `override`, `allow` and `release` (owner only: let a task into a held
+`init`, `status [--json]`, `handovers`, `capabilities [--json]` (what this engine supports, for tools such as estack studio), `run --task <id> --step <test|verify>`, `skip`,
+`cancel` (both take `--json`), `override`, `allow` and `release` (owner only: let a task into a held
 file, accept an overlap across CTOs, free a stale hold with `--path`, or every claim of an abandoned task with `--task`), `map update|status|suggest` (build the code map, show it,
 suggest what to exclude), and `mcp`, plus `git-hook` and `map-hook`, which the
-installed git hooks call. Exit codes: 0 on success, 1 for an engine or
+installed git hooks call, and `hook` and `tool`, which Claude Code's hooks and the MCP server call (not for you to run). Exit codes: 0 on success, 1 for an engine or
 internal error, 2 for a usage error, and 3 when `run` ran the check but it
 failed.
 
@@ -182,10 +182,11 @@ keys: `commands.worktree_setup` (for example `npm ci`) and `claims.exempt`.
 ### Handover
 
 Long sessions fill their context. The engine measures it and, past
-`handover.threshold` (default 0.5 of `handover.window_tokens`, default 200000),
-suggests a handover. Set `window_tokens: 1000000` in `.estack/policy.yaml` on a
-1M-token model. If the context grows past `window_tokens` anyway, the engine
-measures it against 1000000 instead.
+`handover.threshold` (default 0.5 of `handover.window_tokens`, default 1000000),
+suggests a handover. The default suits a 1M-token model; on a smaller one set
+`window_tokens` in `.estack/policy.yaml` (for example 200000). If the context
+grows past `window_tokens` anyway, the engine measures it against 1000000
+instead.
 
 1. Finish the step you are on and let the workers report.
 2. Run `/estack:handover`. It records the goal, the remaining plan, decisions,
@@ -203,6 +204,13 @@ with "it may still be running" and asks you first. A session handover whose
 session has no open task left is not offered at all when it has no plan left,
 when its session kept working after saving it, or when it is more than 24 hours
 old: that is finished or abandoned work.
+
+An automatic handover (saved before a compaction) is only restored to the session
+that was compacted; no other session is offered it, though `estack handovers` lists
+it as `auto` and you can resume it by id. A session started in a workspace folder
+(HQ) is shown the waiting handovers and never told to resume one on its own.
+`/estack:resume` with a feature's task id also takes over that feature's open
+workers.
 
 Handovers stay in the worktree they were saved from. A new session is only
 offered, and a plain resume only takes, a handover saved from its own
@@ -225,7 +233,7 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 | `PreToolUse` (edit tools, `Bash`, estack MCP tools) | Denies an edit with no open task, an edit to a protected path, any `ask` or push action from a worker, and the hard-coded set (touching `.estack/state.db`, `estack skip`/`cancel`/`override`, `--no-verify` or `git commit -n`, `core.hooksPath` in any case, mentioning `CLAUDECODE`). Lets a push or `gh pr create` run without asking when the task on its branch passed `verify` on exactly the commit being pushed, and logs `auto_allowed`. Denies a push with no verify evidence, a push of a commit added after verify, and any push into the default branch, and logs `gate_denied`. Asks the owner when verify was skipped, for a tag push or a remote branch deletion, and for merge, deploy and migration. Fails closed if the engine errors |
 | `PreToolUse` (`Read`, `Grep`) | With the code map on, "look at the map first": an agent on a task whose `reuse_check` is not done is denied once on its first read of mapped code, until it has run a code-map tool (`context_for`, `find_existing` or `who_uses`) itself. The `reuse_check` step itself still needs a `context_for` or `find_existing` search. Fails open: any error lets the read through |
 | `PostToolUse` (`Bash`) | Records an approved command in the events log. Never blocks |
-| `SessionStart` | Tells the session the repository is opted in and lists open tasks. On every start that is not a compaction (startup, `/clear`, resume) it hints at waiting handovers; it tells the session to load one on its own only when exactly one is waiting for its own worktree and that handover's session has not been active in the last 10 minutes, and otherwise lists them by id and asks the owner. After a compaction it restores the state saved for that compaction, or shows the session's open tasks as they are now |
+| `SessionStart` | Starts with one fixed line, `estack: hooks active in <main checkout path>` (in a workspace, `estack: hooks active in workspace <workspace path>`), on every start including a compaction; a session without it has no working gates and is told to report that and do no gated work. If a task-changing engine tool is called without the hook's stamp it fails with `HOOKS_OFF`, and the read tools answer with a `warning`. Then tells the session the repository is opted in and lists open tasks. On every start that is not a compaction (startup, `/clear`, resume) it hints at waiting handovers; it tells the session to load one on its own only when exactly one is waiting for its own worktree and that handover's session has not been active in the last 10 minutes, and otherwise lists them by id and asks the owner. After a compaction it restores the state saved for that compaction, or shows the session's open tasks as they are now |
 | `UserPromptSubmit` | Every prompt: reminds the session of its task's next step. Once per task step, and only past `handover.threshold` of the context window: suggests a handover |
 | `PreCompact` | Saves a session handover before the conversation is compacted, only when the main session (not a worker) has open tasks. Never blocks |
 | `Stop` | Blocks once when a session task has commits made after the task started but no evidence on its implement or fix step |
