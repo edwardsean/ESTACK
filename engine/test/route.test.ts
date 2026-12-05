@@ -1072,6 +1072,27 @@ describe("the command gate reads commands, not text (spec 17.7)", () => {
     expect(reason(bash(a, "git clean -fdx"))).toMatch(/^engine_state: blocked by estack \(pattern git clean -x\): .*\.estack\/state\.db.*-e \.estack/);
   });
 
+  test("a push over ssh is the remote's: it never runs on its own, even on the branch verify passed on (R9b)", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    expect(decision(bash(a, `git push origin ${f.branch}`))).toBe("allow");
+    // A second push the gate sees only as text (R8) is no single push either.
+    for (const command of [`ssh host 'git push origin ${f.branch}'`, `ssh -p 22 host git push origin ${f.branch}`,
+      `git push origin ${f.branch} && setsid git push origin other`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain("sends more than that branch");
+    }
+  });
+
+  test("an unknown program running a push is judged by the push gate (R8)", () => {
+    const { a } = workspace();
+    for (const command of ["setsid git push origin main", "git submodule foreach git push origin main"]) {
+      expect.soft(decision(bash(a, command)), command).toBe("deny");
+    }
+  });
+
   test("from a member without estack, a commit is found by its words, and a mention of one passes", () => {
     const { ws, c } = workspace();
     expect(reason(bash(ws, `cd ${c} && git commit -m x`))).toBe(notSetUpReason(c));

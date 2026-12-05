@@ -156,15 +156,19 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
  * its own; `dir` is that checkout, where the branch's head is read. `dest` is the remote branch a refspec or a delete
  * names. `kind` is `tag` for a ref that resolves under refs/tags/ (or `--tags` with no ref), `delete` for `--delete`, `-d`
  * or `:<ref>`, else `branch`. `pr` says which command it was. `single` is true only when the command has that one push
- * part, with at most one refspec and none of the options that send more refs: only then can it send no more than the
- * one branch judged.
+ * part, with at most one refspec and none of the options that send more refs, sent from this machine (no part `ssh`
+ * sends, ruling R9b), and no push the gate only sees as text (Reading.texts, ruling R8): only then can it send no more
+ * than the one branch judged.
  */
 function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const current = (dir: string) =>
     runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  const parts = readCommand(parseCommand(cwd, command)).segments;
+  const read = readCommand(parseCommand(cwd, command));
+  const parts = read.segments;
   const pushes = parts.filter((p) => !p.cd && pushPart(p.words) !== null);
   const first = pushes[0];
+  const alone = pushes.length === 1 && first.remote !== true
+    && !readingMatches({ segments: [], texts: read.texts }, [...PUSH_FORMS, ...(e.policy.patterns.git_push ?? [])]);
   if (first === undefined) {
     const dir = parts.at(-1)?.dir ?? cwd;
     return { branch: current(dir), pr: false, kind: "branch", dir, single: false };
@@ -173,7 +177,7 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const part = pushPart(words)!;
   const args = part.args;
   if (part.pr) {
-    const single = pushes.length === 1;
+    const single = alone;
     for (const [i, w] of args.entries()) {
       const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
       // A fork head is owner:branch; the branch is the part after the colon.
@@ -182,7 +186,7 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
     return { branch: current(here), pr: true, kind: "branch", dir: here, single };
   }
   const refs = positionals(args).slice(1);
-  const single = pushes.length === 1 && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
+  const single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
   const ref = refs[0];
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
@@ -200,6 +204,8 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
 }
 type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string; single: boolean };
 
+/** The commands that push, as patterns. */
+const PUSH_FORMS = ["git push*", "gh pr create*"];
 /** `git push` options that send refs beyond the ones named. */
 const MORE_REFS = new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
 

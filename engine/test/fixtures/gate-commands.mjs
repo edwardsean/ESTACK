@@ -61,7 +61,7 @@ export const COMMANDS = [
   { tag: "git", c: `ls .git/hooks && cat .git/hooks/pre-commit`, want: "none" },
   { tag: "git", c: `git tag v1.2.3`, want: "none" },
   // --- push family (state-dependent)
-  { tag: "push", c: `git push --dry-run`, want: "none", wantB: "none" },
+  { tag: "push", c: `git push --dry-run`, want: "deny", wantB: "none", why: "ruling R9: git push and gh get no read-only exemption, so a dry run meets the push gate like any push" },
   { tag: "push", c: `git push`, want: "deny", wantB: "ask" },
   { tag: "push", c: `git push -u origin HEAD`, want: "deny", wantB: "ask" },
   { tag: "push", c: `git push origin v1.2.3`, want: "ask", wantB: "ask" },
@@ -84,7 +84,7 @@ export const COMMANDS = [
   { tag: "gh", c: `gh pr diff 12`, want: "none" },
   { tag: "gh", c: `gh pr comment 12 --body "addressed"`, want: "none" },
   { tag: "gh", c: `gh run list --limit 5`, want: "none" },
-  { tag: "gh", c: `gh pr merge --help`, want: "none" },
+  { tag: "gh", c: `gh pr merge --help`, want: "ask", why: "ruling R9: only deploy and db_migration have read-only forms; merge asks" },
   { tag: "gh", c: `gh pr merge 12 --squash`, want: "ask" },
   // --- build / test / run
   { tag: "build", c: `npm run build`, want: "none" },

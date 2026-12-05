@@ -168,11 +168,51 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
   test("read-only forms of deploy and migration commands pass; the others still ask", () => {
     for (const c of ["npm run deploy -- --dry-run", "kubectl rollout status deployment/web", "kubectl apply --dry-run=client -f k8s/",
       "helm upgrade --install web ./chart --dry-run", "rails db:migrate:status", "npm run migrate:status", `psql mydb -c "select count(*) from users"`,
-      "alembic upgrade head --sql", "gh pr merge --help", "pnpm deploy --filter api ./out"]) {
+      "alembic upgrade head --sql", "pnpm deploy --filter api ./out", "psql mydb -c '\\dt'", "npm run db:migrate:make add_users"]) {
       expect.soft(v(c), c).toEqual({ kind: "none" });
     }
     for (const c of ["kubectl rollout restart deployment/web", `psql -c "drop table users" mydb`, "rails db:migrate", "npm run deploy:docs"]) {
       expect.soft(v(c), c).toMatchObject({ kind: "ask" });
+    }
+  });
+
+  test("R9: only deploy and db_migration have read-only forms, every task word must be one, and an option's value is a value", () => {
+    for (const c of ["rails db:migrate db:migrate:status", "psql mydb -c '\\i migrations/001.sql'", "psql mydb -c '\\! git push origin main'",
+      `psql mydb -c "select 1" -f migrations/001.sql`, "helm upgrade web ./chart --description --dry-run", "gh pr merge 12 --subject --dry-run",
+      "gh pr merge --help"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask" });
+    }
+    for (const c of ["git push -o --dry-run origin main", "git push -o -n origin main", "gh pr create --title --dry-run", "git push --dry-run"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+  });
+
+  test("R8: a mention is data only where the program is known to treat it so; elsewhere the text match still holds", () => {
+    const deny = [
+      "setsid git push --no-verify origin main", "/usr/bin/time git commit -n -m x", "arch -arm64 git commit --no-verify -m x",
+      "strace -f git commit --no-verify -m x", "flock /tmp/l git commit --no-verify -m x", "watch git commit --no-verify -m x",
+      "chronic git commit --no-verify -m x", "unbuffer git commit --no-verify -m x", "gtimeout 10 git commit --no-verify -m x",
+      "find . -exec git commit --no-verify -m x \\;", "su -c 'git commit --no-verify -m x'", "script -qc 'git commit --no-verify -m x' /dev/null",
+      "git rebase -x 'git commit --amend --no-edit -n' main", "git -c alias.c='!git commit -n -m x' c", "npx -c 'git commit --no-verify -m x'",
+      "npm exec -c 'git commit --no-verify -m x'", `env -S "git commit --no-verify -m x"`, "dotenv -- git commit --no-verify -m x",
+      "op run -- git commit --no-verify -m x", "direnv exec . git commit --no-verify -m x", "setsid estack skip --task 1",
+      "function f { git commit --no-verify -m x; }; f", "coproc git commit --no-verify -m x", "pnpm exec git commit --no-verify -m x",
+      "poetry run git commit -n -m x", "uv run git commit -n -m x",
+      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git commit -m x",
+      `export GIT_CONFIG_PARAMETERS="'core.hooksPath'='/x'"`, "FLAGS=--no-verify; git commit $FLAGS -m x", "D=.estack; sqlite3 $D/state.db",
+    ];
+    for (const c of deny) expect.soft(v(c), c).toMatchObject({ kind: "deny", hardcoded: true });
+    for (const c of ["git submodule foreach git push origin main", "setsid git push origin main"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+    // Launchers are read as the program they run, so the word rules name what they found.
+    expect(v("poetry run git commit -n -m x")).toMatchObject({ pattern: "git commit -n" });
+    expect(v("pnpm exec git commit --no-verify -m x")).toMatchObject({ pattern: "git commit --no-verify" });
+    expect(v("D=.estack; sqlite3 $D/state.db")).toMatchObject({ action: "engine_state", pattern: "*.estack/state.db*" });
+    // Known readers, searches and git's own data still pass.
+    for (const c of [`grep -rn -- "--no-verify" .`, `rg -n CLAUDECODE src`, `echo "next step: git push"`, `printf '%s\\n' "$CLAUDECODE"`,
+      `git log --oneline --grep="git push"`, `git commit -m "docs: explain why --no-verify is blocked"`, "sqlite3 dev-state.db .tables", "rm -rf $OUT"]) {
+      expect.soft(v(c), c).toEqual({ kind: "none" });
     }
   });
 });
