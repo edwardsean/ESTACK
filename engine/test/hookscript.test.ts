@@ -1,0 +1,93 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { openEngine } from "../src/engine";
+import { initRepo } from "../src/policy";
+import { startTask } from "../src/tasks";
+import { makeRepo, tempDir } from "./helpers";
+
+const S = "sess-script";
+const root = join(__dirname, "../..");
+
+// The core script looks for the engine at ../../engine/estack.mjs, which only exists in the adapter. So the test
+// copies the core script (the source under test, no rebuild needed) beside a link to the adapter's built bundle.
+const shipped = (() => {
+  const base = tempDir("estack-shipped-");
+  mkdirSync(join(base, "hooks", "scripts"), { recursive: true });
+  mkdirSync(join(base, "engine"));
+  copyFileSync(join(root, "core/hooks/scripts/estack-hook.sh"), join(base, "hooks/scripts/estack-hook.sh"));
+  symlinkSync(join(root, "adapters/claude-code/engine/estack.mjs"), join(base, "engine/estack.mjs"));
+  return join(base, "hooks/scripts/estack-hook.sh");
+})();
+
+export function runScript(hook: string, event: object, env: Record<string, string> = {}): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync("/bin/sh", [shipped, hook], { input: JSON.stringify(event), encoding: "utf8", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env } });
+  return { status: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+}
+
+const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function repo(): string {
+  const dir = makeRepo();
+  initRepo(dir);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "estack");
+  return dir;
+}
+const ev = (dir: string, o: object) => ({ session_id: S, cwd: dir, ...o });
+const run = (hook: string, dir: string, o: object) => runScript(hook, ev(dir, o), { CLAUDE_PROJECT_DIR: dir });
+const open = (dir: string, type = "feature") => {
+  const e = openEngine(dir);
+  try { startTask(e, { title: "t", type, goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir }); } finally { e.db.close(); }
+};
+const count = (dir: string, sql: string): number => {
+  const e = openEngine(dir);
+  try { return (e.db.prepare(sql).get() as any)["COUNT(*)"]; } finally { e.db.close(); }
+};
+
+describe("the hook script, as shipped", { timeout: 60_000 }, () => {
+  const events: Array<[string, object]> = [
+    ["pre-tool-use", { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm run deploy" }, tool_use_id: "t1" }],
+    ["post-tool-use", { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "npm run deploy" }, tool_use_id: "t1" }],
+    ["session-start", { hook_event_name: "SessionStart", source: "startup" }],
+    ["user-prompt-submit", { hook_event_name: "UserPromptSubmit", prompt: "hello" }],
+    ["stop", { hook_event_name: "Stop" }],
+    ["pre-compact", { hook_event_name: "PreCompact", trigger: "manual" }],
+    ["subagent-stop", { hook_event_name: "SubagentStop", agent_id: "A" }],
+  ];
+  for (const [hook, event] of events) {
+    test(`every hook prints at most one JSON object: ${hook}`, () => {
+      const dir = repo();
+      open(dir);
+      const r = run(hook, dir, event);
+      expect(r.status).toBe(0);
+      const out = r.stdout.trim();
+      if (out !== "") expect(() => JSON.parse(out)).not.toThrow();
+    });
+  }
+
+  test("an approved Bash call is recorded once", () => {
+    const dir = repo();
+    open(dir);
+    const cmd = { tool_name: "Bash", tool_input: { command: "npm run deploy" }, tool_use_id: "tu-1" };
+    run("pre-tool-use", dir, { hook_event_name: "PreToolUse", ...cmd });
+    run("post-tool-use", dir, { hook_event_name: "PostToolUse", ...cmd });
+    expect(count(dir, "SELECT COUNT(*) FROM approvals")).toBe(1);
+    expect(count(dir, "SELECT COUNT(*) FROM events WHERE kind='approved'")).toBe(1);
+  });
+
+  test("a Stop block is one valid object", () => {
+    const dir = repo();
+    open(dir, "bugfix");
+    git(dir, "commit", "--allow-empty", "-m", "work");
+    const r = run("stop", dir, { hook_event_name: "Stop" });
+    expect(JSON.parse(r.stdout).decision).toBe("block");
+  });
+
+  test("pre-compact writes one handover", () => {
+    const dir = repo();
+    open(dir);
+    run("pre-compact", dir, { hook_event_name: "PreCompact", trigger: "manual" });
+    expect(count(dir, "SELECT COUNT(*) FROM handovers")).toBe(1);
+  });
+});

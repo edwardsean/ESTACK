@@ -32,7 +32,8 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 engine="$(dirname "$0")/../../engine/estack.mjs"
 if [ "$1" != "pre-tool-use" ]; then
-  printf '%s' "$input" | exec node --no-warnings "$engine" hook "$1"
+  printf '%s' "$input" | node --no-warnings "$engine" hook "$1"
+  exit $?
 fi
 # PreToolUse gates fail closed: if the engine cannot run, a non-zero exit would
 # be a non-blocking error to Claude Code, so turn it into a deny.
