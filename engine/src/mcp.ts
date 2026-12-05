@@ -101,7 +101,12 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
         let hq: InMember = null;
         if (place.kind === "hq") {
           const ws = place.workspace;
-          if (whole?.when(args)) return text(JSON.stringify(whole.run(ws, args, actor), null, 2));
+          if (whole?.when(args)) {
+            // The whole-workspace path opens no engine of its own; the check applies once any member is set up.
+            const stamp = ws.members.some((m) => m.set_up) ? checkStamped(name, args.actor) : null;
+            const out = whole.run(ws, args, actor);
+            return text(JSON.stringify(stamp ? { ...(out as object), warning: stamp } : out, null, 2));
+          }
           if (args.repo === undefined) {
             throw new EngineError("NO_REPO", `this is a workspace session; pass repo (one of: ${ws.members.map((m) => m.name).join(", ") || "none"})`);
           }

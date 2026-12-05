@@ -48217,7 +48217,11 @@ function createServer(cwd, deps = {}) {
         let hq = null;
         if (place.kind === "hq") {
           const ws = place.workspace;
-          if (whole?.when(args)) return text(JSON.stringify(whole.run(ws, args, actor), null, 2));
+          if (whole?.when(args)) {
+            const stamp = ws.members.some((m) => m.set_up) ? checkStamped(name, args.actor) : null;
+            const out2 = whole.run(ws, args, actor);
+            return text(JSON.stringify(stamp ? { ...out2, warning: stamp } : out2, null, 2));
+          }
           if (args.repo === void 0) {
             throw new EngineError("NO_REPO", `this is a workspace session; pass repo (one of: ${ws.members.map((m) => m.name).join(", ") || "none"})`);
           }

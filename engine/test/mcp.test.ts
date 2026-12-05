@@ -435,6 +435,24 @@ describe("in a workspace", () => {
     expect(rows(a, "SELECT session_id, agent_id, role FROM task_bindings WHERE task_id = ?", w.task.id)).toEqual([{ session_id: "hq1", agent_id: null, role: "cto" }]);
   });
 
+  test("an unstamped handover or resume in an HQ session is HOOKS_OFF and changes nothing; status carries the warning", async () => {
+    const { ws, a, b } = workspace();
+    const { call } = await connect(ws);
+    await call("handover", { goal: "g", cwd: ws, actor: HQ });
+    const waiting = () => [a, b].map((d) => rows(d, "SELECT consumed_by FROM handovers WHERE consumed_by IS NULL").length);
+    const before = waiting();
+    expect((await call("resume", { cwd: ws })).text).toMatch(/^HOOKS_OFF:/);
+    expect(waiting()).toEqual(before);
+    const h = await call("handover", { goal: "again", cwd: ws });
+    expect(h.isError).toBe(true);
+    expect(h.text).toMatch(/^HOOKS_OFF:/);
+    expect(waiting()).toEqual(before);
+    const s = await call("status", { cwd: ws });
+    expect(s.isError).toBe(false);
+    expect(typeof json(s).warning).toBe("string");
+    expect(json(await call("status", { cwd: ws, actor: HQ })).warning).toBeUndefined();
+  });
+
   test("HQ tool calls need repo, and every result carries it", async () => {
     const { ws, a, b, c } = workspace();
     const { client, call } = await connect(ws, { graphify: { code: 1 } });
