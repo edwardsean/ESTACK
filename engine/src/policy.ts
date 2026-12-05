@@ -7,7 +7,8 @@ import { findRepo, type Repo } from "./repo";
 import { EngineError, STEP_EVIDENCE } from "./types";
 
 export interface Policy {
-  actions: { auto: string[]; ask: string[]; deny: string[] };
+  /** auto_when_verified: actions that run without asking on the commit a passing verify tested, denied on any other (spec 17.6). */
+  actions: { auto: string[]; ask: string[]; deny: string[]; auto_when_verified: string[] };
   patterns: Record<string, string[]>;
   task_types: Record<string, string[]>;
   protected_paths: string[];
@@ -23,7 +24,7 @@ const DEFAULT_CLAIMS_EXEMPT = ["package.json", "package-lock.json", "pnpm-lock.y
 
 const strings = z.array(z.string());
 const PolicySchema = z.object({
-  actions: z.object({ auto: strings, ask: strings, deny: strings }),
+  actions: z.object({ auto: strings, ask: strings, deny: strings, auto_when_verified: strings.default([]) }),
   patterns: z.record(z.string(), strings).default({}),
   task_types: z.record(z.string(), strings.superRefine((steps, ctx) => {
     for (const s of steps) {
@@ -35,8 +36,8 @@ const PolicySchema = z.object({
   commands: z.object({ test: z.string().optional(), verify: z.string().optional(), worktree_setup: z.string().optional() }).default({}),
   handover: z.object({
     threshold: z.number().gt(0).max(1).default(0.5),
-    window_tokens: z.number().int().positive().default(200000),
-  }).default({ threshold: 0.5, window_tokens: 200000 }),
+    window_tokens: z.number().int().positive().default(1000000),
+  }).default({ threshold: 0.5, window_tokens: 1000000 }),
   code_map: z.object({ enabled: z.boolean().default(false), exclude: strings.default([]) }).default({ enabled: false, exclude: [] }),
   claims: z.object({ exempt: strings.default(DEFAULT_CLAIMS_EXEMPT) }).default({ exempt: DEFAULT_CLAIMS_EXEMPT }),
 });
@@ -66,13 +67,14 @@ export function defaultPolicyYaml(opts: { codeMap: boolean; exclude: string[] })
 # .estack/policy.yaml
 actions:
   auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
-  ask:   [git_push, merge, deploy, db_migration, delete_outside_repo, send_message]
+  ask:   [merge, deploy, db_migration, delete_outside_repo, send_message]
   deny:  [force_push_protected, edit_secrets, disable_hooks]
+  auto_when_verified: [git_push]   # runs without asking on the commit verify passed on; denied on any other
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
   merge:         ["gh pr merge*"]
-  deploy:        ["npm run deploy*", "pnpm run deploy*", "pnpm deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*"]
-  db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql * -c *", "mysql * -e *"]
+  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*"]
+  db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql *-c *", "mysql *-e *"]
   force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
 task_types:
   feature:  [plan, reuse_check, implement, test, verify, review, pr]
@@ -80,7 +82,7 @@ task_types:
   refactor: [plan, reuse_check, implement, test, verify, pr]
   spike:    [explore, report]          # no code merged
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
-exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**"]   # editable with no task
+exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"
@@ -92,7 +94,7 @@ code_map:                 # Graphify code map (section 9 of the design)
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use
-#   window_tokens: 200000 # size of the context window
+#   window_tokens: 1000000 # size of the context window
 `.trimStart();
 }
 

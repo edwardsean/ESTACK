@@ -4,7 +4,7 @@ description: Engineering family. Implements one service's slice of a change agai
 model: opus
 effort: high
 color: blue
-tools: [Read, Grep, Glob, Bash, Write, Edit]
+tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
 disallowedTools: [Agent]
 ---
 # Backend engineer seat
@@ -31,7 +31,7 @@ Stay inside your worktree. Your writes are attributable because they are isolate
 - What you could not check and why.
 - Anything in the brief that turned out to be wrong, so the orchestrator can route it back instead of discovering it at integration.
 
-Do not open a PR, do not merge, and do not run a gated command. Push, deploy, and migration commands ask a human, and that prompt belongs to the orchestrator rather than to you.
+Do not open a PR, do not merge, and do not run a gated command. You never push: your orchestrator pushes a verified branch. Deploy and migration commands ask a human, and that prompt belongs to the orchestrator rather than to you.
 
 ## Claude Code specifics
 

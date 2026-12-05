@@ -321,21 +321,21 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
     await ok(hq1, "complete_step", { repo: "a", task_id: 1, step: "implement", evidence: { kind: "commit", sha }, actor: H1 });
     for (const step of ["test", "verify"]) expect((await ok(hq1, "run_check", { repo: "a", task_id: 1, step, actor: H1 })).check.ok).toBe(true);
 
-    // a's push is now the owner's to confirm. b's feature has the same branch name and id, and still needs b's own verify.
+    // a's push of the verified commit now runs without asking. b's feature has the same branch name and id, and still needs b's own verify.
     const push = `git -C ${wtA1} push -u origin feat/1-checkout`;
-    const asked = bash(HQ1(), push, { tool_use_id: "toolu_push_a" });
-    expect(decision(asked)).toBe("ask");
-    expect(reason(asked)).toBe('git_push (pattern git push*) for task #1 "Checkout": verify is settled, the owner must confirm');
+    const allowed = bash(HQ1(), push, { tool_use_id: "toolu_push_a" });
+    expect(decision(allowed)).toBe("allow");
+    expect(reason(allowed)).toBe(`git_push for task #1 "Checkout": verify passed on ${sha}`);
     for (const command of [`git -C ${wtB1} push -u origin feat/1-checkout`, `cd ${wtB1} && git push -u origin HEAD`]) {
       expect(reason(bash(HQ1(), command)), command).toBe(noVerify(1));
     }
-    // The ask is a's alone. The owner confirms, the push runs, and the approval is recorded in a.
-    expect(events(a, "ask").map((p) => [p.task_id, p.tool_use_id, p.action])).toEqual([[1, "toolu_push_a", "git_push"]]);
-    expect(events(b, "ask")).toEqual([]);
+    // The run is a's alone and recorded there, with no ask. The push runs; with no ask there is no approval to record.
+    expect(events(a, "auto_allowed").map((p) => [p.task_id, p.tool_use_id, p.action, p.head_sha])).toEqual([[1, "toolu_push_a", "git_push", sha]]);
+    expect(events(a, "ask")).toEqual([]);
+    expect(events(b, "auto_allowed")).toEqual([]);
     git(wtA1, "push", "-q", "-u", "origin", "feat/1-checkout");
     expect(hook("post-tool-use", HQ1(), { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: push }, tool_use_id: "toolu_push_a" })).toBeNull();
-    expect(rows(a, "SELECT task_id, action, decision FROM approvals")).toEqual([{ task_id: 1, action: "git_push", decision: "approved" }]);
-    expect(rows(b, "SELECT task_id FROM approvals")).toEqual([]);
+    expect(rows(a, "SELECT task_id FROM approvals")).toEqual([]);
     expect(git(origins.a, "rev-parse", "feat/1-checkout")).toBe(sha);
   });
 
@@ -365,7 +365,7 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
     const allow = { repo: "a", task_id: worker, path: SHARED, reason: "the box needs the shared helper" };
     expect((await hq2("allow_edit", { ...allow, actor: H2 })).text).toMatch(/^OWNER_ONLY: only the CTO of both task #\d+ and the holder, task #1, can allow this/);
     expect((await hq1("allow_edit", { ...allow, actor: H1 })).text).toMatch(/^OWNER_ONLY: only the CTO of both/);
-    expect((await hq2("allow_edit", { ...allow, actor: W.who })).text).toBe("OWNER_ONLY: a worker cannot allow edits; report to your CTO");
+    expect((await hq2("allow_edit", { ...allow, actor: W.who })).text).toMatch(/^OWNER_ONLY: allow_edit is for the orchestrator.*report to your orchestrator/);
     // An agent can't run the owner's command: the hook blocks it, and the CLI refuses it inside Claude Code.
     const args = ["allow", "--repo", "a", "--task", String(worker), "--path", SHARED, "--reason", "the box needs the shared helper", "--json"];
     expect(reason(bash(HQ2(), `estack ${args.join(" ")}`))).toMatch(/^owner_only: blocked by estack/);
@@ -405,8 +405,9 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
 
     // HQ 2 is still running and saved nothing. A fresh session in the workspace folder is offered HQ 1's handover alone.
     const offered = context(hook("session-start", HQ3(), { hook_event_name: "SessionStart", source: "startup" }));
-    expect(offered).toContain(`estack: a workspace handover is waiting (from h1, `);
-    expect(offered).toContain(`goal: ship checkout in a and b; a #${ids.a}, b #${ids.b}). Call the resume tool now`);
+    expect(offered).toContain(`a #${ids.a}, b #${ids.b} from h1`);
+    expect(offered).toContain(`goal: ship checkout in a and b`);
+    expect(offered).not.toContain("Call the resume tool now");
     expect(offered).not.toContain("h2");
 
     const hq3 = await connect(ws);
@@ -475,7 +476,7 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
       ];
       for (const [name, o] of calls) expect(hook(name, s, o), `${s.who.session_id} ${name} ${o.tool_name ?? ""}`).toBeNull();
     }
-    expect(rows(a, "SELECT COUNT(*) n FROM approvals")).toEqual([{ n: 1 }]);
+    expect(rows(a, "SELECT COUNT(*) n FROM approvals")).toEqual([{ n: 0 }]);
     expect(rows(a, "SELECT COUNT(*) n FROM handovers WHERE auto = 1")).toEqual([{ n: 0 }]);
 
     // A session started in a edits c as it could before workspaces.

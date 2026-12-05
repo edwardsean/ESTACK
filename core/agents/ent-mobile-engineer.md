@@ -4,7 +4,7 @@ description: Engineering family. Implements the mobile client slice of a change 
 model: opus
 effort: high
 color: blue
-tools: [Read, Grep, Glob, Bash, Write, Edit]
+tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
 disallowedTools: [Agent]
 ---
 # Mobile engineer seat
@@ -31,7 +31,7 @@ Prove it by building and running the client's own checks, and report the command
 - Each requirement from the brief with the command that proves it and the output that command printed.
 - What you could not check and why, especially anything needing a real device.
 
-Do not open a PR, do not merge, and do not run a gated command. Push and deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
+Do not open a PR, do not merge, and do not run a gated command. You never push: your orchestrator pushes a verified branch. Deploy commands ask a human, and that prompt belongs to the orchestrator rather than to you.
 
 ## Claude Code specifics
 

@@ -12,6 +12,7 @@ import {
   saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, sessionTasks, workspaceHandovers,
   type MemberHandover, type SessionHandoverBody, type TaskHandoverBody,
 } from "../src/handover";
+import { main } from "../src/cli";
 import { runHook } from "../src/hooks";
 import { createServer } from "../src/mcp";
 import { initRepo } from "../src/policy";
@@ -29,6 +30,7 @@ function setup() {
   initRepo(dir);
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "estack init");
+  git(dir, "checkout", "-q", "-b", "work");   // tasks work in place on a branch, not on main
   const e = openEngine(dir, { exec: fakeExec({}) });
   return { dir, e };
 }
@@ -82,7 +84,7 @@ describe("handover assembly", () => {
     expect(h.kind).toBe("task");
     expect(h.task_id).toBe(t.task.id);
     expect(h.consumed_by).toBeNull();
-    expect(b.task).toMatchObject({ id: t.task.id, title: "t", type: "feature", goal: "g", done_check: "d", branch: "main", base_sha: t.task.base_sha });
+    expect(b.task).toMatchObject({ id: t.task.id, title: "t", type: "feature", goal: "g", done_check: "d", branch: "work", base_sha: t.task.base_sha });
     expect(b.steps[0]).toEqual({ name: "plan", status: "done", evidence: [{ kind: "note", ok: true, summary: "the plan" }] });
     expect(b.next_step).toBe("reuse_check");
     expect(b.commits).toEqual([`${sha.slice(0, 7)} add a`]);
@@ -266,9 +268,9 @@ describe("handover assembly", () => {
     const a = start(e, dir);
     saveSessionHandover(e, { goal: "ship X" }, cto);
     saveSessionHandover(e, {}, cto, true);
-    expect(pendingHandovers(e)).toHaveLength(1);
+    expect(pendingHandovers(e, undefined, { includeAuto: true })).toHaveLength(1);
     e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(a.task.id);
-    expect(pendingHandovers(e)).toEqual([]);
+    expect(pendingHandovers(e, undefined, { includeAuto: true })).toEqual([]);
     expect(code(() => consumeHandover(e, fresh))).toBe("NO_TASK");
     // with plan items left it is still worth resuming
     saveSessionHandover(e, { goal: "ship X", plan: ["do Y"] }, cto);
@@ -312,7 +314,7 @@ describe("handover assembly", () => {
     const h = saveSessionHandover(e, { goal: "G", plan: ["P"] }, cto, true);
     const b = start(e, dir);
     done(e, a.task.id, "plan");
-    const r = consumeHandover(e, fresh);
+    const r = consumeHandover(e, fresh, { handover_id: h.id });
     expect(r.handover?.id).toBe(h.id);
     expect(r.views.map((v) => v.task.id)).toEqual([a.task.id, b.task.id]);
     const body = r.handover?.body as SessionHandoverBody;
@@ -379,9 +381,11 @@ describe("handover scoping by checkout", () => {
     start(e, wt, A);
     const a = saveSessionHandover(e, { goal: "a" }, A, true, wt);
     const m = saveSessionHandover(e, { goal: "m", plan: ["p"] }, M, false, dir);
-    expect(pendingHandovers(e, wt).map((h) => h.id)).toEqual([a.id]);
-    expect(pendingHandovers(e, dir).map((h) => h.id)).toEqual([m.id]);
-    expect(pendingHandovers(e).map((h) => h.id)).toEqual([a.id, m.id]);
+    const all = { includeAuto: true };
+    expect(pendingHandovers(e, wt, all).map((h) => h.id)).toEqual([a.id]);
+    expect(pendingHandovers(e, dir, all).map((h) => h.id)).toEqual([m.id]);
+    expect(pendingHandovers(e, undefined, all).map((h) => h.id)).toEqual([a.id, m.id]);
+    expect(pendingHandovers(e).map((h) => h.id)).toEqual([m.id]);
   });
 
   test("resume with no handover named takes only this checkout's", () => {
@@ -389,7 +393,7 @@ describe("handover scoping by checkout", () => {
     start(e, wt, A);
     // main's is older, so a repo-wide "newest" would wrongly pick the worktree's
     const m = saveSessionHandover(e, { goal: "m", plan: ["p"] }, M, false, dir);
-    const a = saveSessionHandover(e, { goal: "a" }, A, true, wt);
+    const a = saveSessionHandover(e, { goal: "a" }, A, false, wt);
     expect(consumeHandover(e, { session_id: "new-main" }, {}, dir).handover?.id).toBe(m.id);
     expect(consumeHandover(e, { session_id: "new-wt" }, {}, wt).handover?.id).toBe(a.id);
   });
@@ -568,7 +572,7 @@ describe("HQ handover and resume", () => {
       "several sessions' handovers are waiting: a #1, b #1 (from hq1-sess, goal: cart); b #2 (from hq2-sess, goal: search); pass repo and handover_id (ask the owner which)");
     const text = sessionStart(ws, NEW.session_id);
     expect(text).not.toContain("Call the resume tool now");
-    expect(text).toContain("estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id.");
+    expect(text).toContain("estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).");
     expect(text.split("\n").filter((l) => / from hq[12]-sess \d+s ago goal: /.test(l))).toEqual([
       expect.stringMatching(/^a #1, b #1 from hq1-sess \d+s ago goal: cart$/),
       expect.stringMatching(/^b #2 from hq2-sess \d+s ago goal: search$/),
@@ -601,7 +605,7 @@ describe("HQ handover and resume", () => {
     });
     expect(workspaceHandovers(w, deps).map((x) => x.handover.from_session)).toEqual([HQ1.session_id]);
     const hq = sessionStart(ws, NEW.session_id);
-    expect(hq).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: cart; a #1\)\. Call the resume tool now/);
+    expect(hq).toMatch(/^a #1 from hq1-sess \d+s ago goal: cart$/m);
     expect(hq).not.toContain("solo work");
   });
 
@@ -619,7 +623,7 @@ describe("HQ handover and resume", () => {
     expect(labels(workspaceHandovers(w, deps))).toEqual(["b #2"]);
     expect(rows(b, "SELECT id, consumed_at FROM handovers ORDER BY id")).toEqual([{ id: 1, consumed_at: null }, { id: 2, consumed_at: null }]);
     // SessionStart and resume speak of G2.
-    expect(sessionStart(ws, NEW.session_id)).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: G2; b #2\)\. Call the resume tool now/);
+    expect(sessionStart(ws, NEW.session_id)).toMatch(/^b #2 from hq1-sess \d+s ago goal: G2$/m);
     const r = await json("resume", { cwd: ws, actor: NEW });
     expect(rowLabels(r.handovers)).toEqual(["b #2"]);
     expect(r.instructions).toContain("Goal: G2.");
@@ -635,7 +639,7 @@ describe("HQ handover and resume", () => {
     // An older row the second save could not supersede (a member it could not open then) still waits beside the newer one.
     inRepo(a, (e) => e.db.prepare("UPDATE handovers SET consumed_by = NULL, consumed_at = NULL").run());
     expect(labels(workspaceHandovers(w, deps))).toEqual(["a #1", "b #2"]);
-    expect(sessionStart(ws, NEW.session_id)).toMatch(/estack: a workspace handover is waiting \(from hq1-sess, \d+s ago, goal: G2; a #1, b #2\)\./);
+    expect(sessionStart(ws, NEW.session_id)).toMatch(/^a #1, b #2 from hq1-sess \d+s ago goal: G2$/m);
     // With another session's handover waiting too, the refusal lists this group by its newest row.
     saveWorkspaceHandover(w, deps, { goal: "theirs", plan: ["Q"] }, HQ2, false);
     expect(message(() => consumeWorkspaceHandover(w, deps, NEW, {})))
@@ -643,5 +647,116 @@ describe("HQ handover and resume", () => {
     const r = await json("resume", { repo: "a", handover_id: 1, cwd: ws, actor: NEW });
     expect(rowLabels(r.handovers)).toEqual(["a #1", "b #2"]);
     expect(r.instructions).toContain("Goal: G2.");
+  });
+});
+
+describe("handover offers go only where they belong", () => {
+  const S1: Actor = { session_id: "s1" };
+  const S2: Actor = { session_id: "s2" };
+  const ctx = (dir: string, session_id: string, source: string) =>
+    (runHook("session-start", { hook_event_name: "SessionStart", session_id, cwd: dir, source }, { exec: fakeExec({}), projectDir: dir }) as any)
+      .hookSpecificOutput.additionalContext as string;
+  const precompact = (dir: string, session_id: string) =>
+    runHook("pre-compact", { hook_event_name: "PreCompact", trigger: "auto", session_id, cwd: dir }, { exec: fakeExec({}), projectDir: dir });
+
+  test("an automatic handover is not offered to another session", () => {
+    const { dir, e } = setup();
+    start(e, dir, S1);
+    precompact(dir, "s1");
+    const text = ctx(dir, "s2", "startup");
+    expect(text).not.toContain("call the resume tool");
+    expect(text).not.toContain("Call the resume tool");
+    expect(text).not.toContain("handover");
+  });
+
+  test("an automatic handover still restores its own session", () => {
+    const { dir, e } = setup();
+    start(e, dir, S1);
+    precompact(dir, "s1");
+    expect(ctx(dir, "s1", "compact")).toContain("context was compacted");
+  });
+
+  test("estack handovers lists automatic rows", () => {
+    const { dir, e } = setup();
+    start(e, dir, S1);
+    precompact(dir, "s1");
+    let out = "";
+    main(["handovers"], { cwd: dir, env: {}, out: (x) => (out += x), err: () => {}, exec: fakeExec({}) });
+    expect(out).toContain("auto");
+  });
+
+  test("an automatic row resumes by id", () => {
+    const { dir, e } = setup();
+    const t = start(e, dir, S1);
+    const h = saveSessionHandover(e, { goal: "g" }, S1, true, dir);
+    const r = consumeHandover(e, S2, { handover_id: h.id });
+    expect(r.views.map((v) => v.task.id)).toEqual([t.task.id]);
+    expect(e.db.prepare("SELECT task_id FROM task_bindings WHERE session_id = 's2'").all()).toEqual([{ task_id: t.task.id }]);
+  });
+
+  test("a quiet manual handover in a repository is still offered", () => {
+    const { dir, e } = setup();
+    start(e, dir, S1);
+    saveSessionHandover(e, { goal: "g" }, S1, false, dir);
+    expect(ctx(dir, "s2", "startup")).toContain("Call the resume tool now");
+  });
+
+  test("HQ is never told to resume on its own", () => {
+    const { ws, a } = makeWorkspace();
+    const clock = { t: Date.now() };
+    const deps = { exec: fakeExec({}), now: () => new Date(clock.t) };
+    const w = findWorkspace(ws)!;
+    const hq1: Actor = { session_id: "hq1-session" };
+    const eA = openEngine(a, deps);
+    startTask(eA, { title: "t", type: "feature", goal: "g", done_check: "d", actor: hq1, cwd: a, worktree: true, workspace: ws });
+    eA.db.close();
+    const [row] = saveWorkspaceHandover(w, deps, { goal: "cart" }, hq1, false);
+    clock.t += 11 * 60 * 1000;
+    const r = runHook("session-start", { hook_event_name: "SessionStart", session_id: "hq2-session", cwd: ws, source: "startup" },
+      { ...deps, projectDir: ws }) as any;
+    const text = r.hookSpecificOutput.additionalContext as string;
+    expect(text).not.toContain("Call the resume tool now");
+    expect(text).toContain(`a #${row.handover.id} from hq1-sess`);
+    expect(text).toContain("estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).");
+  });
+
+  test("an older manual handover the session's automatic one replaced is not offered", () => {
+    const { dir } = setup();
+    const clock = { t: Date.parse("2026-12-05T00:00:00Z") };
+    const deps = { exec: fakeExec({}), now: () => new Date(clock.t) };
+    const e = openEngine(dir, deps);
+    const t = start(e, dir, S1);
+    saveSessionHandover(e, { goal: "old" }, S1, false, dir);
+    logEvent(e, S1, "evidence", t.task.id, { step: "plan" });
+    e.db.close();
+    precompact(dir, "s1");
+    clock.t += 11 * 60 * 1000;
+    const out = (runHook("session-start", { hook_event_name: "SessionStart", session_id: "s2", cwd: dir, source: "startup" },
+      { ...deps, projectDir: dir }) as any).hookSpecificOutput.additionalContext as string;
+    expect(out).not.toContain("Call the resume tool now");
+    expect(out).not.toContain("goal: old");
+  });
+
+  test("a manual task handover covered by a newer automatic session row is not offered", () => {
+    const { dir, e } = setup();
+    const t = start(e, dir, S1);
+    saveTaskHandover(e, t.task.id, {}, S1);
+    saveSessionHandover(e, { goal: "g" }, S1, true, dir);
+    expect(pendingHandovers(e)).toEqual([]);
+  });
+
+  test("resume with a feature's task_id binds its open workers", () => {
+    const { dir, e } = setup();
+    const f = start(e, dir, S1);
+    const worker = (title: string) =>
+      startTask(e, { title, type: "feature", goal: "g", done_check: "d", actor: S1, cwd: dir, worktree: true, parent_task_id: f.task.id }).task;
+    const w1 = worker("w1");
+    const w2 = worker("w2");
+    const w3 = worker("w3");
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(w3.id);
+    const r = consumeHandover(e, { session_id: "s9" }, { task_id: f.task.id });
+    expect(r.views.map((v) => v.task.id)).toEqual([f.task.id, w1.id, w2.id]);
+    const bound = e.db.prepare("SELECT task_id FROM task_bindings WHERE session_id = 's9' ORDER BY task_id").all();
+    expect(bound).toEqual([f.task.id, w1.id, w2.id].map((task_id) => ({ task_id })));
   });
 });

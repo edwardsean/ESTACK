@@ -68,19 +68,31 @@ export function runBounded(e: Engine, cwd: string, file: string, args: string[],
   return r;
 }
 
+export interface PushReadiness { task: Task | null; verify: "none" | "skipped" | "verified"; verified_head: string | null }
+
 /**
- * The one push-readiness rule shared by the Bash gate and the pre-push hook: the newest open or done
- * task on `branch`, and whether its verify step is settled (done or skipped).
+ * The one push-readiness rule shared by the Bash gate and the pre-push hook: the newest open or done task on `branch`,
+ * and its verify state. `verified` when a verify run passed, with `verified_head` the commit its newest passing run
+ * tested; `skipped` when the owner skipped the step; else `none`.
  */
-export function pushReadiness(e: Engine, branch: string): { task: Task | null; verifySettled: boolean } {
+export function pushReadiness(e: Engine, branch: string): PushReadiness {
   const task = (e.db.prepare("SELECT * FROM tasks WHERE branch = ? AND status IN ('open','done') ORDER BY id DESC LIMIT 1")
     .get(branch) as unknown as Task | undefined) ?? null;
-  if (!task) return { task: null, verifySettled: false };
-  const verify = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id) as { status: string } | undefined;
-  return { task, verifySettled: verify?.status === "done" || verify?.status === "skipped" };
+  if (!task) return { task: null, verify: "none", verified_head: null };
+  const passed = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1")
+    .get(task.id) as { payload_json: string } | undefined;
+  if (passed) {
+    const head = (JSON.parse(passed.payload_json) as { head_sha?: unknown }).head_sha;
+    return { task, verify: "verified", verified_head: typeof head === "string" ? head : null };
+  }
+  const step = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id) as { status: string } | undefined;
+  return { task, verify: step?.status === "skipped" ? "skipped" : "none", verified_head: null };
 }
 
-export interface StartResult extends TaskView { worktree_path?: string; setup?: { ok: boolean; output_tail: string }; held_in_area: HeldInArea[] }
+/** `auto_worktree`: the task got its own branch and worktree because the checkout was on the default branch (spec 17.6). */
+export interface StartResult extends TaskView {
+  worktree_path?: string; setup?: { ok: boolean; output_tail: string }; held_in_area: HeldInArea[]; auto_worktree?: true;
+}
 
 /** The step list of a worker task: the type's steps with `pr` replaced by `merge`. */
 const workerSteps = (steps: string[]): string[] => steps.map((s) => (s === "pr" ? "merge" : s));
@@ -170,6 +182,20 @@ export function defaultBranch(e: Engine, cwd: string): string {
     "no default branch: origin/HEAD is not set and there is no local main or master; set it (git remote set-head origin --auto) or create main");
 }
 
+/**
+ * Whether the checkout is on the repository's default branch, for a task that ends in a PR. A repository whose default
+ * branch can't be found is refused rather than guessed: the task could be working on it, and its push could go into it.
+ */
+function onDefaultBranch(e: Engine, checkout: string, type: string): boolean {
+  let main: string;
+  try { main = defaultBranch(e, checkout); } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
+    throw new EngineError("POLICY_INVALID",
+      `a ${type} task ends in a PR, and ${checkout} has no default branch to open it against: origin/HEAD is not set and there is no local main or master; run git remote set-head origin --auto, or create main`);
+  }
+  return runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim() === main;
+}
+
 /** The commit a new feature branches from: origin/<default> (after a bounded fetch) when origin has it, else the local default branch. */
 function featureBase(e: Engine, checkout: string): { ref: string; sha: string } {
   const name = defaultBranch(e, checkout);
@@ -241,7 +267,7 @@ export function startTask(e: Engine, input: {
   const group = planned ? planned.task_group : input.group ?? null;
   // A worker (a task with a parent) always gets its own worktree: one forgotten flag must not put it in the caller's checkout.
   if (parentId !== null && input.worktree === false) throw new EngineError("POLICY_INVALID", "a worker task always gets its own worktree");
-  const worktree = parentId !== null || input.worktree === true;
+  const asked = parentId !== null || input.worktree === true;
   const typeSteps = e.policy.task_types[type];
   if (!typeSteps) throw new EngineError("POLICY_INVALID", `unknown task type "${type}"`);
   if (input.branch?.startsWith("-")) throw new EngineError("POLICY_INVALID", `invalid branch name: ${input.branch}`);
@@ -267,7 +293,7 @@ export function startTask(e: Engine, input: {
     feature_key = input.feature_key ?? makeFeatureKey(title);
   }
   const started = (branch: string) => ({ type, title, branch, feature_key, workspace: input.workspace ?? null });
-  if (parentRow && worktree) {
+  if (parentRow && asked) {
     parent = parentRow;
     if (parent.status !== "open") throw new EngineError("TASK_CLOSED", `parent task ${parent.id} is ${parent.status}`);
   }
@@ -275,6 +301,13 @@ export function startTask(e: Engine, input: {
   const top = runBounded(e, input.cwd ?? e.cwd, "git", ["rev-parse", "--show-toplevel"]);
   if (top.code !== 0) throw new EngineError("NOT_A_REPO", `not a git repository: ${input.cwd ?? e.cwd}`);
   const checkout = top.stdout.trim();
+  // A task that ends in a PR never works on the default branch: started there without `worktree`, it gets its own.
+  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout, type);
+  if (onDefault && input.worktree === false) {
+    throw new EngineError("POLICY_INVALID",
+      `${checkout} is on its default branch, and a ${type} task never works there; leave worktree out to get its own branch and worktree, or switch the checkout to a feature branch`);
+  }
+  const worktree = asked || onDefault;
   // Overlaps are checked for a planned task and for any task started with an area; a planned task also waits for its dependencies.
   // A worker's areas are read against its feature's checkout, a feature's against its own, wherever the call came from.
   const areas = (input.area ?? []).map((p) => areaPath(parentRow ? parentRow.cwd : checkout, p));
@@ -359,7 +392,7 @@ export function startTask(e: Engine, input: {
       insertSteps(e, id, parent ? workerSteps(typeSteps) : typeSteps);
       insertBinding(e, id, input.actor);
       logEvent(e, input.actor, "task_started", id, started(branch));
-      return { ...view(e, id), worktree_path: path, ...(setup ? { setup } : {}), held_in_area };
+      return { ...view(e, id), worktree_path: path, ...(setup ? { setup } : {}), held_in_area, ...(onDefault ? { auto_worktree: true as const } : {}) };
     });
   } catch (x) {
     // A new task stays cancelled; a planned one stays planned. No open task remains. A worktree already made is kept.

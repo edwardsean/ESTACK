@@ -30,7 +30,8 @@ export function contextTokens(transcriptPath: string): number | null {
       const u = o.message?.usage;
       if (!u || typeof u !== "object") continue;
       const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-      return num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+      const total = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+      if (total > 0) return total;   // an all-zero reading is no reading: look further back
     }
     return null;
   } catch {

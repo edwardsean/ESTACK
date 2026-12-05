@@ -1,8 +1,9 @@
 #!/bin/sh
 # Single entry point for every estack Claude Code hook. Dormant (exit 0, no
-# output, no Node start) unless .estack/policy.yaml exists in the project, or a
-# workspace marker (.estack-workspace.yaml) is in the start folder or up to 3
-# folders above it.
+# output, no Node start) unless .estack/policy.yaml exists in the project or in
+# the main checkout of the repository the start folder or cwd is in (so a subfolder
+# or a linked worktree is gated too), or a workspace marker (.estack-workspace.yaml)
+# is in the start folder or up to 3 folders above it.
 input="$(cat)"
 dir="${CLAUDE_PROJECT_DIR:-}"
 cwd="$(printf '%s' "$input" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
@@ -21,10 +22,22 @@ while [ -n "$walk" ] && [ "$n" -le 3 ]; do
   walk="$up"
   n=$((n + 1))
 done
-if [ -z "$ws" ] && [ ! -f "$dir/.estack/policy.yaml" ] && [ ! -f "$cwd/.estack/policy.yaml" ]; then exit 0; fi
+# The main checkout of the repository a folder is in: the parent of git's common dir. Empty outside a repository.
+main_of() {
+  [ -n "$1" ] && [ -d "$1" ] || return 0
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [ -n "$common" ] && dirname "$common"
+}
+mdir=""
+mcwd=""
+if [ -z "$ws" ] && [ ! -f "$dir/.estack/policy.yaml" ] && [ ! -f "$cwd/.estack/policy.yaml" ]; then
+  mdir="$(main_of "${dir:-$cwd}")"
+  if [ -n "$cwd" ] && [ "$cwd" != "${dir:-$cwd}" ]; then mcwd="$(main_of "$cwd")"; fi
+  if [ ! -f "${mdir:-/nonexistent}/.estack/policy.yaml" ] && [ ! -f "${mcwd:-/nonexistent}/.estack/policy.yaml" ]; then exit 0; fi
+fi
 # With the code map off, Read and Grep have nothing to check, so Node is not started. The only "enabled" key in
 # the policy is code_map's. A wrong "off" only skips the map-first rule, which is the fail-open direction.
-if [ "$readtool" = 1 ] && ! grep -Eqs '^  enabled: true[[:space:]]*(#.*)?$' "$dir/.estack/policy.yaml" "$cwd/.estack/policy.yaml" "${ws:-/nonexistent}"/*/.estack/policy.yaml; then exit 0; fi
+if [ "$readtool" = 1 ] && ! grep -Eqs '^  enabled: true[[:space:]]*(#.*)?$' "$dir/.estack/policy.yaml" "$cwd/.estack/policy.yaml" "${mdir:-/nonexistent}/.estack/policy.yaml" "${mcwd:-/nonexistent}/.estack/policy.yaml" "${ws:-/nonexistent}"/*/.estack/policy.yaml; then exit 0; fi
 if ! command -v node >/dev/null 2>&1; then
   [ "$readtool" = 1 ] && exit 0
   case "$1" in pre-tool-use) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"estack: node is not on PATH, so this repository'"'"'s gates cannot run"}}';; esac
@@ -32,7 +45,8 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 engine="$(dirname "$0")/../../engine/estack.mjs"
 if [ "$1" != "pre-tool-use" ]; then
-  printf '%s' "$input" | exec node --no-warnings "$engine" hook "$1"
+  printf '%s' "$input" | node --no-warnings "$engine" hook "$1"
+  exit $?
 fi
 # PreToolUse gates fail closed: if the engine cannot run, a non-zero exit would
 # be a non-blocking error to Claude Code, so turn it into a deny.

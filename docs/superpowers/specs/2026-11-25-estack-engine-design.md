@@ -3,7 +3,17 @@
 Date: 2026-11-25
 Status: approved 2026-11-25; amendment 1 (2026-11-26, code map uses Graphify; revised
 2026-11-27 after the phase 5 spike) approved 2026-11-27; amendment 2 (2026-11-28, parallel
-work) approved 2026-11-28; amendment 3 (2026-11-29, workspaces) approved 2026-11-29
+work) approved 2026-11-28; amendment 3 (2026-11-29, workspaces) approved 2026-11-29;
+amendment 4 (2026-12-05, make it work) approved 2026-12-05
+
+**Amendment 4 (2026-12-05).** An audit on 2026-12-04 ran estack in real Claude Code
+sessions (2.1.336) for the first time and found that several guarantees were silently off:
+the session hooks' output was rejected, no seat could reach the engine, the gates slept in
+subfolders and studio floors, and a commit added after `verify` could still be pushed. It
+also found that estack stopped for the owner more often than his own Claude Code setup
+does. Section 17 is the repair. It also records an owner decision: once the engine has
+verified a branch, agents push it and open its PR without asking; merging stays the
+owner's approval. Sections 7, 10 and 11 change where section 17 says so.
 
 **Amendment 1 (2026-11-26, revised 2026-11-27).** The code map is no longer an indexer
 the engine builds. It is [Graphify](https://github.com/Graphify-Labs/graphify)
@@ -1160,3 +1170,311 @@ All of these go into `docs/studio-contract.md` in the same PR.
 ### Done when
 
 See section 13, phase 7.
+
+## 17. Make it work (amendment 4)
+
+*Added by amendment 4 (2026-12-05).*
+
+### Why
+
+On 2026-12-04 the owner asked what was wrong with the harness and how to make agents need
+him less. The audit ran the plugin in real headless Claude Code sessions (2.1.336) for the
+first time. The engine's own tests all passed, yet in a real session:
+
+- Every hook except PreToolUse ran the engine twice and printed two JSON objects. Claude
+  Code rejects that output, so the SessionStart context, the UserPromptSubmit reminder
+  and the Stop and SubagentStop blocks never reached the agent, and approvals were logged
+  twice (`core/hooks/scripts/estack-hook.sh:34-36`, since 2026-11-27).
+- No seat could call an engine tool: every `core/agents/*.md` has a `tools:` list without
+  them. A worker could not record a step or search the map, and a reviewer seat could not
+  record `review`.
+- The hook script went dormant when a session started in a subfolder of a set-up
+  repository, or in a linked worktree whose checkout has no `.estack/policy.yaml` (every
+  studio floor until the owner commits the policy).
+- A commit added after `verify` passed could still be pushed: `head_sha` is stored with the
+  evidence and never compared.
+- A code task could start on the default branch and its commits went straight onto it.
+- A hook event over about 64 KB (a large Write) was denied as "invalid hook event".
+- A PreToolUse hook that passes its 10 s timeout lets the call through.
+- One `run_check` blocked every other engine call of the session for its whole run.
+- The command gate matched words anywhere in a command, so `grep "git push" docs` or a
+  commit message mentioning `gh pr create` was denied or sent to the owner (an audit of
+  129 ordinary commands judged 51 verdicts wrong).
+- `/estack:setup` was denied by its own gate when it wrote `governance.json`.
+- The handover nudge measured against 200,000 tokens on models with a 1M window.
+
+Fixing the hook script also switches on a dormant problem the estack studio session found:
+a new session in the same checkout or workspace folder is told to "call the resume tool
+now" for another session's waiting handover, including one written automatically before a
+compaction, and both sessions end up bound to the same tasks.
+
+### Goals, non-goals, anti-goals
+
+- **Goals:**
+  - every hook works in a real Claude Code session, proven by tests that run the shipped
+    script and by a live check;
+  - the gates hold wherever a session in a set-up repository starts, and fail closed when
+    they cannot run;
+  - workers and reviewers drive their own steps through the engine;
+  - the owner's decision (2026-12-05): a verified branch is pushed and its PR opened
+    without asking; merge, deploy and migration still ask;
+  - ordinary commands (searches, commit messages, dry runs) are not stopped.
+- **Non-goals (later PRs):** the studio's buttons and inbox (the studio session is doing its
+  side), trimming playbooks and seats, model choices, auto-compact and an unattended loop,
+  a learning step for grants, the second adapter.
+- **Anti-goals:**
+  - a fix that is only proven by engine-level tests again;
+  - a push that reaches the default branch without a PR;
+  - any change to what the studio reads that the studio hears of only after the PR.
+
+### Approaches considered
+
+- **A. Repair inside the current design. Chosen** (owner, 2026-12-05). Keep the engine,
+  hooks and plugin; fix what the audit found.
+- **B. Shrink to the engine and lean on Claude Code's own features** (auto mode,
+  background agents, its own worktrees). Possibly the later direction, but it would throw
+  away working parts before estack has been used once.
+- **C. Make the studio the orchestrator.** Only worth it if real use shows the interactive
+  session is the bottleneck.
+
+For pushes: **auto when verified** (chosen by the owner), ask once per feature, or ask on
+every push (today). For the command gate: **match a command's own words** (chosen),
+keep matching text with a list of exceptions, or move all push and commit rules into the
+git hooks and drop the Bash gate. Matching words keeps the refusal before the command runs
+and still covers commands an agent wraps in `bash -c`.
+
+### 17.1 The hooks run once and are tested as shipped
+
+- The hook script runs the engine once for every hook and passes its exit status on.
+- Tests run `estack-hook.sh` itself, through `/bin/sh`, for every hook name the plugin
+  registers. Each asserts that stdout is empty or exactly one JSON object, and that the
+  engine ran once (for PostToolUse: one `approved` event and one `approvals` row per
+  approved call; for PreCompact: one handover row).
+- **Self-check.** An estack MCP tool call that arrives without a stamped `actor`, in a
+  repository that is set up, means the PreToolUse hook did not run. A task-changing tool
+  then fails with a new error code `HOOKS_OFF`, naming the likely causes (the plugin's
+  hooks are not loaded, the session runs outside the plugin, a Claude Code change). Read
+  tools (`status`, the code-map tools) still answer, with a `warning` field saying the
+  same. The SessionStart context starts with one fixed line: `estack: hooks active in
+  <main checkout path>` in a repository session (a subfolder, linked worktree or studio
+  floor names its main checkout), `estack: hooks active in workspace <workspace path>` in
+  an HQ session and in a session started inside a workspace in no repository (which today
+  prints nothing at session start; it now prints this line and nothing else). The line is
+  printed for every SessionStart source (startup, resume, clear, compact) and is always the
+  first line of the context; the studio reads its presence as "the gates are live". The
+  orchestrator skill tells the agent: in a repository that has
+  `.estack/policy.yaml`, a session without that line has no working gates; report it and
+  do no gated work.
+
+### 17.2 Handover offers go only where they belong
+
+This must land in the same change as 17.1.
+
+- **Automatic handovers** (written by PreCompact) are offered only to the session that
+  was compacted, through `SessionStart` with source `compact`, as today. They are never
+  offered to another session, never put in the "call the resume tool now" line, and are
+  listed by `estack handovers` marked `auto`. The owner or the studio can still resume
+  one by `handover_id`.
+- **In an HQ session**, waiting workspace handovers are listed with their ids and the
+  saving session, and the agent is told to resume one only when the owner or the studio
+  names it. It is never told to resume on its own.
+- **In a repository session**, one waiting manual handover from a session that has been
+  quiet for 10 minutes is still offered with "call the resume tool now". That is the
+  `/clear` flow, and handovers are already scoped to their checkout.
+- `resume` with a feature's `task_id` also binds the caller to that feature's open
+  workers, as a session handover's resume already does, so a fresh session recovering a
+  feature needs one call.
+- Left for later: moving bindings on resume (so the old session loses its tasks). That
+  changes `task_bindings`, which the studio reads.
+
+### 17.3 The gates hold wherever the session starts
+
+- The hook script finds the policy from the repository's main checkout: when the quick
+  checks of the start folder and `cwd` find nothing, it asks git for the common directory
+  (as the engine does) and looks for `<main checkout>/.estack/policy.yaml`. A subfolder, a
+  linked worktree and a studio floor whose checkout lacks the uncommitted policy are all
+  covered, since the engine already reads the main checkout's policy. The script still
+  starts no Node where estack does nothing; the cost there is one git call.
+- **Fail closed on timeout.** The PreToolUse entries for the gating tools (file tools,
+  Bash and the estack MCP tools) set `onFailure: "block"` (Claude Code 2.1.295 or later).
+  Read and Grep get their own entry without it, since they fail open.
+- **Large events.** The hook command reads its whole input whatever its size. The MCP
+  server's code is loaded only by the `mcp` command, which also shortens every hook's
+  start.
+- **Under load.** The git calls that find the repository get the hook's time limit. A
+  busy database gets one bounded retry inside the hook's time budget; if it is still busy,
+  the denial says it is temporary and to retry.
+
+### 17.4 Long commands do not block the engine
+
+The policy's `test` and `verify` commands, `commands.worktree_setup` and `git worktree
+add` run without blocking the MCP server, so other agents' engine calls are answered
+while one runs. A command that times out is killed with everything it started (its
+process group). The state checks around the run (the step is still next, the task still
+open) stay as they are.
+
+### 17.5 Seats reach the engine; only the orchestrator runs it
+
+- Seats keep their `tools:` allow-lists, so no seat gains Bash, web access or other MCP
+  servers it does not have today. Each list adds `ToolSearch` and the sixteen estack tools
+  by full name (`mcp__plugin_estack_estack__status` and so on). The engine refuses what a
+  seat may not do (below), so every seat gets all sixteen. (My call: narrow lists over
+  dropping them.) If the live check shows a plugin seat cannot call an MCP tool named in
+  its list, the fallback is to drop the list and add today's missing tools to
+  `disallowedTools`, so each seat's other capabilities stay as they are.
+- The engine enforces the roles the prose described. A call with an `agent_id` is refused
+  (`OWNER_ONLY`, "report to your orchestrator") for `start_task`, `plan_tasks`,
+  `accept_overlap`, `allow_edit` and `withdraw_task` (the last already is).
+- `worker.md` gets an engine section: the task id and worktree come in the brief; the
+  worker runs `context_for` and `find_existing` itself and records `reuse_check`, records
+  its `implement` or `fix` commit, and runs `run_check` with `test`; it never pushes and
+  never calls the orchestrator's tools. A verifier or reviewer seat runs `run_check` with
+  `verify` and records `review`. The orchestrator records `plan`, `merge` and `pr`.
+
+### 17.6 Pushes (owner decision, 2026-12-05)
+
+- **A new policy list, `actions.auto_when_verified`.** An action in it runs without asking
+  when the task's newest passing `verify` evidence ran on exactly the commit being pushed,
+  and is denied otherwise, naming the fix ("commit <sha> was added after verify; run
+  run_check with step verify again"). `git_push` (which covers `gh pr create`) moves
+  there in the policy `estack init` writes. A policy that keeps `git_push` under `ask`
+  behaves as today. An owner override still turns the denial into a prompt.
+- **What counts as the pushed commit.** For `git push`, the head of the branch being
+  pushed (the parser already finds it). For `gh pr create`, the head of the branch the PR
+  is opened from. The pre-push git hook makes the same check on the commit git is about to
+  send, so a push that slips past the Bash gate meets it again.
+- **The default branch.** Pushing to the default branch is always denied for agents,
+  whether by naming it, by `HEAD:main`, or from a task that sits on it. The pre-push hook
+  refuses any agent push whose remote ref is the default branch. An owner override still
+  allows one push, after a prompt.
+- **No code task on the default branch.** `start_task` for a task type with a `pr` step,
+  called in a checkout that is on the default branch without `worktree`, makes the
+  feature's branch and worktree as if `worktree: true` had been passed, and says so in its
+  result. A spike (no `pr` step) may still run on the default branch.
+- **The same-commit check holds whatever the policy says.** Under `ask` too, a push whose
+  commit is not the verified one is denied rather than asked (the bug the audit found),
+  and the pre-push hook always checks it, without reading the action lists. (My call.)
+- **Verifying again.** While a task is open, `run_check` with `verify` may run again after
+  its `verify` step is done, as often as needed. A passing run adds evidence with the new
+  `head_sha`; a failing run is recorded with `ok` 0 and undoes nothing, and since the push
+  check uses the newest passing run, the changed commit still cannot be pushed. `review`
+  is not reopened by a new commit (left for later). (My call: this keeps the fix loop
+  after a review or a CI failure free of owner stops.)
+- **After the PR.** Once its `pr` step is recorded a task is `done`, so edits need a task
+  again. Follow-up work on the PR (review comments, CI fixes) is a new task started in the
+  same checkout on the same branch, with its own `verify`; the push check takes the newest
+  open or done task on the branch, as today. The orchestrator text says so. (My call.)
+- **A skipped verify.** When the owner skipped `verify` (`estack skip`), there is no
+  verified commit, so a push asks the owner instead of running on its own. (My call.)
+- **Recorded.** A push the hook lets through on its own writes no `ask` event. It writes
+  `auto_allowed` {tool_use_id, action, command, task_id, head_sha} at PreToolUse. A push
+  the hook denies for these rules writes `gate_denied` {tool_use_id, action, command,
+  reason} with `reason` one of `unverified`, `changed_commit`, `default_branch`. Both are
+  new event kinds.
+- **Unchanged:** workers never push (they merge into their feature); `merge`, `deploy` and
+  `db_migration` ask; a tag push and a remote branch deletion ask instead of being denied.
+
+### 17.7 The command gate reads commands, not text
+
+- Each part of a command (as the parser already splits it, after wrappers such as `env`,
+  `sudo`, `timeout` and `nice`) is matched by its program and its words. A pattern such as
+  `git push*` matches a part whose program is `git` and whose subcommand is `push`, git's
+  own options allowed in between. Quoted arguments, commit messages and here-document
+  bodies are data.
+- A string that a shell or interpreter in the command will run (`bash -c`, `sh -c`,
+  `eval`, a here-document fed to a shell, `ssh <host> '<command>'`) is parsed as a command
+  itself; where the parser cannot follow it, it falls back to today's text match, so
+  wrapping a push in `bash -c` is still caught.
+- **Built-in denies become word rules:**
+  - `--no-verify` as an option of `git commit` or `git push`, and `-n` in a short-option
+    cluster of `git commit` only (for `git push`, `-n` is a dry run and passes);
+  - setting `core.hooksPath` (`git config`, `git -c core.hooksPath=...`);
+  - `estack skip|cancel|override|allow|release`, by program and subcommand;
+  - setting or unsetting `CLAUDECODE` (an assignment, `unset`, `env -u`);
+  - a program that writes the engine's own files: `.estack/state.db*`,
+    `.estack/policy.yaml` and `.estack-workspace.yaml` (`sqlite3` on the database, `rm`,
+    `mv` or `cp` onto them, a redirect into them), and `rm` of the `.estack` folder
+    itself. Everything under `.estack/worktrees/` is a worker's working copy and is not
+    covered.
+  Reading (`ls .estack`, `cat .estack/policy.yaml`, `grep CLAUDECODE`) passes.
+- **New rule:** `git clean` with `-x` or `-X` would delete `.estack/state.db`; it is
+  denied unless the command excludes `.estack` (`-e .estack`), and the reason says so.
+- The default `deploy` and `db_migration` patterns drop read-only forms (`--help`,
+  `--dry-run`, `rails db:migrate:status`, `kubectl rollout status`, `psql -c` with a
+  `select`) where a word rule can tell them apart. Which forms exactly is for the builder,
+  using the audit's command list.
+
+### 17.8 Smaller fixes
+
+- `exempt_paths` in the policy `estack init` writes adds `.claude/enterprise/**`, so
+  `/estack:setup` can write the knowledge index and governance file after init.
+- The handover window defaults to 1,000,000 tokens. The ratio skips transcript entries
+  with no usage and logs once (`context_unknown`) when it cannot be read.
+- `estack cancel` and `estack skip` take `--json`, printing `{"ok": true, "task_id",
+  "cancelled": [ids], "kept_worktrees": [...]}` and `{"ok": true, "task_id", "step",
+  "closed"}`, or `{"ok": false, "code", "message"}` with exit 1, as `allow` and `release`
+  do. The studio needs these for its Cancel and Skip buttons.
+- A new command, `estack capabilities --json`, prints `{"ok": true, "capabilities": [...]}`
+  naming what this engine supports, starting with `hooks-main-checkout`,
+  `hooks-active-line`, `auto-when-verified`, `json-cancel-skip`, `resume-binds-workers`
+  and `gate-events`. It writes nothing and runs with `CLAUDECODE` set. The studio uses it
+  to tell an old engine from a new one.
+- The studio contract is corrected (E4): a CTO has a `cto` row on every task it starts,
+  workers included; workers are recognised by `parent_id`.
+
+### For the studio
+
+All of these go into `docs/studio-contract.md` in the same PR, and the studio sees this
+section before it is built:
+
+- the SessionStart lines `estack: hooks active in <main checkout path>` and `estack: hooks
+  active in workspace <workspace path>`, and the new error code
+  `HOOKS_OFF`;
+- handover offers (17.2): automatic rows only to their own session; HQ never told to
+  resume on its own;
+- `git_push` no longer produces an `ask` when verified, so no approval card appears for
+  a verified push; a push of unverified or changed code is denied, and an agent push to
+  the default branch is always denied;
+- the new policy key `actions.auto_when_verified`;
+- `verify` may have several evidence rows after its step is done (17.6), and PR
+  follow-up work is a new task on the same branch;
+- `--json` on `cancel` and `skip`, and `estack capabilities --json`;
+- the event kinds `auto_allowed` and `gate_denied` (17.6);
+- `resume` with a feature's `task_id` binds its open workers too (17.2);
+- new deny wording (not fixed): the verified-commit denial, the `git clean` denial, the
+  busy-database denial, the worker refusals;
+- E4 wording; E1 (names are freed only by `release --task` or the holder closing; `allow
+  --with` does not free them).
+- With 17.3 a floor whose checkout lacks the uncommitted policy is gated through the main
+  checkout, so the studio's pre-flight refusal for that case is no longer needed.
+
+### How it is built
+
+One PR from branch `make-it-work`. Nothing is built until the owner approves this section
+and the estack studio session has reviewed it; the studio's answers are folded in first.
+
+### Done when
+
+The engine and generator tests pass, `npm run check:claude` passes, and a live check in
+real headless Claude Code sessions (`claude -p --plugin-dir`, with `--include-hook-events`
+and `--debug hooks`, in throwaway repositories with a local bare remote) shows each of
+these in the stream or the debug log:
+
+1. SessionStart, UserPromptSubmit, Stop and SubagentStop outputs are accepted
+   (`outcome: success`). The agent quotes the session-start line, and a Stop with an
+   unrecorded commit is blocked once and the agent records the step.
+2. A seat subagent (`estack:estack-verifier`) calls `status` and records `review`; the
+   same seat calling `allow_edit` is refused.
+3. An edit with no task is denied in a session started in a subfolder, and in a linked
+   worktree whose checkout lacks the uncommitted policy.
+4. A 300 KB Write with an open task goes through.
+5. After `verify`, `git push` of the feature branch to the bare remote runs with no
+   prompt; after one more commit it is denied; `git push origin HEAD:main` is denied;
+   `gh pr create --head <branch>` gets `allow` from the hook (the PR itself is not
+   created).
+6. `grep -rn "git push" .`, `git commit -m "explain --no-verify"` and `git log -n 3` pass;
+   `git commit --no-verify` and `git clean -fdx` are denied.
+7. A `status` call sent while a slow `run_check` runs is answered before the check ends.
+8. After a compaction (`/compact` in a scripted session, or a recorded PreCompact), a
+   second session in the same checkout is not told to resume it.
+9. `/estack:setup` runs to the end in a fresh repository without a denial.

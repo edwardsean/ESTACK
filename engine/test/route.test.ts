@@ -8,7 +8,7 @@ import { consumeWorkspaceHandover, saveWorkspaceHandover } from "../src/handover
 import { runHook, type HookEvent } from "../src/hooks";
 import { placeOf } from "../src/place";
 import { initRepo } from "../src/policy";
-import { startTask } from "../src/tasks";
+import { getTask, insertEvidence, startTask } from "../src/tasks";
 import type { Task } from "../src/types";
 import { WORKSPACE_MARKER, findWorkspace, initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeMember as member, makeRepo, makeWorkspace as workspace, tempDir, writeFakeGraph } from "./helpers";
@@ -44,9 +44,15 @@ const asks = (dir: string) =>
   rows(dir, "SELECT task_id, payload_json FROM events WHERE kind = 'ask' ORDER BY id").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.payload_json) }));
 const approvals = (dir: string) => rows(dir, "SELECT task_id, action, command FROM approvals WHERE decision = 'approved' ORDER BY id");
 
+/** Record a passing verify run on the head of the task's branch. */
 function markVerifyDone(dir: string, id: number) {
   const e = openEngine(dir, deps);
-  try { e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(id); } finally { e.db.close(); }
+  try {
+    const { task: t } = getTask(e, id);
+    const head = execFileSync("git", ["rev-parse", `refs/heads/${t.branch}`], { cwd: t.cwd, encoding: "utf8" }).trim();
+    insertEvidence(e, id, "verify", "command", true, { head_sha: head }, { session_id: S });
+    e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(id);
+  } finally { e.db.close(); }
 }
 function editPolicy(dir: string, edit: (yaml: string) => string) {
   const p = join(dir, ".estack", "policy.yaml");
@@ -119,6 +125,7 @@ describe("file tools follow the repository they touch", () => {
     expect(reason(edit(ws, join(a, "infra/main.tf")))).toBe("infra/main.tf is protected by .estack/policy.yaml");
     expect(reason(edit(ws, join(b, "infra/main.tf")))).toBe(`${noTask(b, "infra/main.tf")} Pass repo "b" to start_task.`);
     expect(edit(ws, join(a, "README.md"))).toBeNull();
+    git(a, "checkout", "-q", "-b", "work");   // a code task on main would get its own worktree
     task(a);
     expect(edit(ws, join(a, "src/x.ts"))).toBeNull();
     expect(decision(edit(ws, join(b, "src/x.ts")))).toBe("deny");
@@ -139,6 +146,7 @@ describe("file tools follow the repository they touch", () => {
   test("a session started in A editing B gets the needs-a-task prefix, with or without the marker", () => {
     for (const marker of [true, false]) {
       const { a, b } = workspace(marker);
+      git(a, "checkout", "-q", "-b", "work");
       task(a);
       const r = edit(a, join(b, "src/x.ts"));
       expect(decision(r), `marker: ${marker}`).toBe("deny");
@@ -232,6 +240,7 @@ describe("reads follow the repository they touch", () => {
     writeFileSync(join(a, "src/a.ts"), "export function alpha() {}\n");
     git(a, "add", "-A");
     git(a, "commit", "-m", "code");
+    git(a, "checkout", "-q", "-b", "work");
     const id = task(a).id;
     writeFakeGraph(a, [{ id: "a", label: "a.ts", source_file: "src/a.ts", source_location: "L1" }], []);
     const file = join(a, "src/a.ts");
@@ -243,6 +252,15 @@ describe("reads follow the repository they touch", () => {
     }
     expect(decision(grep(ws, a, { agent_id: "w3" }))).toBe("deny");
     expect(grep(ws, undefined, { agent_id: "w4" })).toBeNull();
+  });
+});
+
+describe("estack capabilities", () => {
+  test("an agent's estack capabilities --json is not denied by the Bash gate", () => {
+    const dir = makeRepo();
+    initRepo(dir);
+    for (const c of ["estack capabilities --json", "estack capabilities"]) expect(decision(bash(dir, c))).not.toBe("deny");
+    expect(decision(bash(dir, "estack skip --task 1 --step plan --reason x"))).toBe("deny");
   });
 });
 
@@ -258,9 +276,10 @@ describe("Bash follows its named folder", () => {
       expect(reason(bash(ws, command)), command).toBe(noVerify(fa.id));
     }
     markVerifyDone(a, fa.id);
-    expect(decision(bash(ws, `cd ${fa.cwd} && git push -u origin HEAD`))).toBe("ask");
-    expect(asks(a)).toMatchObject([{ task_id: fa.id, tool_use_id: "tu1", action: "git_push" }]);
-    expect(asks(b)).toEqual([]);
+    expect(decision(bash(ws, `cd ${fa.cwd} && git push -u origin HEAD`))).toBe("allow");
+    const auto = (dir: string) => rows(dir, "SELECT task_id FROM events WHERE kind = 'auto_allowed'");
+    expect(auto(a)).toEqual([{ task_id: fa.id }]);
+    expect(auto(b)).toEqual([]);
   });
 
   test("git commit, git push and gh pr create into a member without estack are denied; git log there passes", () => {
@@ -322,6 +341,8 @@ describe("Bash follows its named folder", () => {
     member(bare, "c", false);
     initWorkspace(bare);
     expect(reason(bash(bare, "estack allow --repo c --task 1 --path x --reason y"))).toBe("owner_only: blocked by estack (pattern estack allow*)");
+    expect(reason(bash(bare, "estack tool start_task"))).toBe("owner_only: blocked by estack (pattern estack tool*)");
+    expect(reason(bash(bare, "ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool start_task"))).toMatch(/^owner_only: blocked by estack/);
     // In the session's own repository without estack, inside a workspace.
     expect(reason(bash(c, wipe))).toBe(engineState);
     expect(reason(bash(c, "git commit -n -m x"))).toBe("disable_hooks: blocked by estack (pattern git commit -n)");
@@ -400,13 +421,16 @@ describe("Bash follows its named folder", () => {
 
   test("after a cd into a member, a bare git push is that member's push", () => {
     const { ws, a, b } = workspace();
-    const id = task(a).id;   // on a's main
+    // a asks for every push, so the approval is recorded in a.
+    editPolicy(a, (y) => y.replace(/^ {2}auto_when_verified:.*\n/m, "").replace(/^( {2}ask: +\[)/m, "$1git_push, "));
+    git(a, "checkout", "-q", "-b", "work");
+    const id = task(a).id;   // on a's work branch
     const push = (cwd: string, command = "git push") => bash(ws, command, { cwd });
     expect(reason(push(a))).toBe(noVerify(id));
     markVerifyDone(a, id);
     expect(decision(push(a))).toBe("ask");
     expect(asks(a)).toMatchObject([{ task_id: id, tool_use_id: "tu1", action: "git_push", command: "git push" }]);
-    expect(reason(push(b))).toContain("no estack task for branch main");
+    expect(reason(push(b))).toContain("pushing into main goes through a PR");
     expect(asks(b)).toEqual([]);
     expect(postBash(ws, "git push", { cwd: a })).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: id, action: "git_push", command: "git push" }]);
@@ -417,7 +441,8 @@ describe("Bash follows its named folder", () => {
 
   test("a repository session's command in a folder outside every repository meets its own repository's rules (R10)", () => {
     const { ws, a, c } = workspace();
-    const id = task(a).id;   // on a's main
+    git(a, "checkout", "-q", "-b", "work");
+    const id = task(a).id;   // on a's work branch
     const deploy = `cd ${ws} && npm run deploy`;
     const r = bash(a, deploy);
     expect(decision(r)).toBe("ask");
@@ -425,8 +450,8 @@ describe("Bash follows its named folder", () => {
     expect(asks(a)).toEqual([{ task_id: null, tool_use_id: "tu1", action: "deploy", command: deploy }]);
     expect(postBash(a, deploy)).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: deploy }]);
-    // a's push check: the branch named is a's main, whose task has no verify evidence; a bare push there is on no branch.
-    expect(reason(bash(a, `cd ${ws} && git push origin main`))).toBe(noVerify(id));
+    // a's push check: the branch named is a's work, whose task has no verify evidence; a bare push there is on no branch.
+    expect(reason(bash(a, `cd ${ws} && git push origin work`))).toBe(noVerify(id));
     expect(reason(bash(a, `cd ${ws} && git push`))).toContain("no estack task for branch ;");
     // A session started in c, which has no estack, has no rules of its own to apply there.
     for (const command of [deploy, `cd ${ws} && git push origin main`]) expect(bash(c, command), command).toBeNull();
@@ -509,7 +534,7 @@ describe("Bash follows its named folder", () => {
     const f = task(a, { worktree: true });
     markVerifyDone(a, f.id);
     const r = bash(a, `gh pr create --title "feat(api): x" --head ${f.branch}`);
-    expect(decision(r)).toBe("ask");
+    expect(decision(r)).toBe("allow");
     expect(reason(r)).toContain(`for task #${f.id}`);
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
@@ -623,12 +648,16 @@ describe("Bash follows its named folder", () => {
     const f = task(a, { worktree: true });
     markVerifyDone(a, f.id);
     for (const command of [`gh pr create --title "feat(api): x" --head ${f.branch}`, `git -C ${f.cwd} push origin HEAD`,
-      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:other`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
+      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:refs/heads/${f.branch}`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
       const r = bash(a, command);
-      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(decision(r), command).toBe("allow");
       expect.soft(reason(r), command).toContain(`for task #${f.id}`);
     }
-    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("no estack task for branch main");
+    // Into a remote branch of another name, the verified branch is the owner's to send.
+    const other = bash(a, `git push origin ${f.branch}:other`);
+    expect(decision(other)).toBe("ask");
+    expect(reason(other)).toContain(`for task #${f.id}`);
+    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("pushing into main goes through a PR");
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
 
@@ -770,8 +799,11 @@ describe("the session's place", () => {
     expect(asks(a)).toMatchObject([{ task_id: null, tool_use_id: "tu1", action: "deploy" }]);
     expect(postBash(docs, "cd ../a && npm run deploy")).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: "cd ../a && npm run deploy" }]);
-    // The session hooks have no tasks to speak of, even with the cwd in a member.
-    for (const n of ["session-start", "user-prompt-submit", "pre-compact", "stop", "subagent-stop"]) {
+    // The session hooks have no tasks to speak of, even with the cwd in a member; session start says only that the hooks are active.
+    for (const cwd of [docs, a]) {
+      expect((hook("session-start", docs, { cwd, hook_event_name: "SessionStart", source: "startup" }) as any)?.hookSpecificOutput?.additionalContext, `session-start in ${cwd}`).toBe(`estack: hooks active in workspace ${ws}`);
+    }
+    for (const n of ["user-prompt-submit", "pre-compact", "stop", "subagent-stop"]) {
       for (const cwd of [docs, a]) expect(hook(n, docs, { cwd, hook_event_name: n, source: "startup" }), `${n} in ${cwd}`).toBeNull();
     }
     expect(existsSync(join(c, ".estack"))).toBe(false);
@@ -822,10 +854,13 @@ describe("the session's place", () => {
         expect.soft(reason(edit(start, file)), `${start}: ${file}`).toBe(owners);
       }
       expect.soft(reason(hook("pre-tool-use", start, { tool_name: "MultiEdit", tool_input: { file_path: join(ws, WORKSPACE_MARKER) } }))).toBe(owners);
-      // A glob that can reach it is denied too, so `ls .estack-w*` is: as with state.db, a mention is enough.
+      // A program that writes, moves or copies it is denied, a glob that can reach it too; reading it passes (spec 17.7).
       for (const command of [`rm ${ws}/.estack-workspace.yaml`, "rm ../.estack-workspace.yaml", `echo "version: 1" > ${docs}/.estack-workspace.yaml`,
-        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "ls .estack-w*", "cp .Estack-W* /tmp"]) {
+        `mv x ${ws}/.ESTACK-WORKSPACE.YAML`, "cp .estack-w* ..", "cp ../.estack-w*.yaml ../..", "cp .Estack-W* /tmp"]) {
         expect.soft(reason(bash(start, command)), `${start}: ${command}`).toBe("workspace_marker: blocked by estack (pattern *.estack-w*)");
+      }
+      for (const command of ["ls .estack-w*", `cat ${ws}/.estack-workspace.yaml`, `grep -n version ${ws}/.estack-workspace.yaml`]) {
+        expect.soft(bash(start, command), `${start}: ${command}`).toBeNull();
       }
     }
     expect(existsSync(join(ws, WORKSPACE_MARKER))).toBe(true);
@@ -906,25 +941,27 @@ describe("the session hooks in an HQ session", () => {
     const r = hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" });
     expect(r.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(ctx(r).split("\n")).toEqual([
+      `estack: hooks active in workspace ${ws}`,
       `estack: workspace ${ws}. Rules follow the repository each action touches; pass repo to estack tools.`,
       `a: 2 open (feature #${mine.id} Cart [shop-cart] (yours))`,
       `b: 1 open (feature #${theirs.id} Search [search-box] (another session))`,
       "not set up (agents can't change these here): c",
-      expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: find things; b #${h.handover.id}\\)\\. Call the resume tool now, then re-read the files it lists and continue\\.$`)),
+      expect.stringMatching(new RegExp(`^b #${h.handover.id} from hq2-sess \\d+s ago goal: find things$`)),
+      "estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).",
       `brief: ${join(a, ".estack", "brief.md")}`,
     ]);
     // Another session's view of the same workspace: nothing is its own.
     const other = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup", session_id: "hq3" })).split("\n");
-    expect(other[1]).toBe(`a: 2 open (feature #${mine.id} Cart [shop-cart] (another session))`);
+    expect(other[2]).toBe(`a: 2 open (feature #${mine.id} Cart [shop-cart] (another session))`);
   });
 
   test("HQ SessionStart names a member whose estack it can't read, and still lists the others", () => {
     const { ws, b } = workspace();
     editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
     const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
-    expect(lines[1]).toBe("a: 0 open");
-    expect(lines[2]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
-    expect(lines[3]).toBe("not set up (agents can't change these here): c");
+    expect(lines[2]).toBe("a: 0 open");
+    expect(lines[3]).toMatch(/^b: estack can't read it \(.*dance.*\)$/);
+    expect(lines[4]).toBe("not set up (agents can't change these here): c");
   });
 
   test("HQ SessionStart still offers the handovers it can read when a member can't be opened, and says one may be missing", () => {
@@ -933,7 +970,7 @@ describe("the session hooks in an HQ session", () => {
     const [h] = saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "ship the cart" }, { session_id: "hq2-session" }, false);
     editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
     const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
-    expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: ship the cart; a #${h.handover.id}\\)`)));
+    expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^a #${h.handover.id} from hq2-sess \\d+s ago goal: ship the cart`)));
     expect(lines).toContain("a handover may be waiting; b can't be read");
     // Resuming by hand still refuses while b can't be read (R23).
     expect(() => consumeWorkspaceHandover(findWorkspace(ws)!, deps, { session_id: S })).toThrow(/^b: .*dance/);
@@ -1029,5 +1066,91 @@ describe("the session hooks in an HQ session", () => {
     expect(lines.find((l) => l.startsWith("files: "))).toBe(`files: notes.md, ${join(fb.cwd, "new.ts")}`);
     expect(lines).toContain("estack: context was compacted; this is the recorded state of your work. Re-read the listed files before changing anything.");
     expect(lines.join("\n")).not.toContain("handover is waiting");
+  });
+});
+
+describe("the command gate reads commands, not text (spec 17.7)", () => {
+  test("a string a shell or eval runs is still judged; a mention inside it passes; each part counts on its own", () => {
+    const { a } = workspace();
+    mkdirSync(join(a, "sub"));
+    for (const command of [`bash -c "git push origin main"`, `eval "git commit --no-verify"`, "echo hi; git commit --no-verify"]) {
+      expect.soft(decision(bash(a, command)), command).toBe("deny");
+    }
+    for (const command of [`sh -c 'grep "git push" docs'`, "git log | head -5", `grep -rn "git push" docs`, `git commit -m "docs: never pass --no-verify"`]) {
+      expect.soft(bash(a, command), command).toBeNull();
+    }
+    const r = bash(a, "cd sub && npm run deploy");
+    expect(decision(r)).toBe("ask");
+    expect(reason(r)).toBe("deploy needs the owner's approval (pattern npm run deploy*)");
+    expect(reason(bash(a, "git clean -fdx"))).toMatch(/^engine_state: blocked by estack \(pattern git clean -x\): .*\.estack\/state\.db.*-e \.estack/);
+  });
+
+  test("a push over ssh is the remote's: it never runs on its own, even on the branch verify passed on (R9b)", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    expect(decision(bash(a, `git push origin ${f.branch}`))).toBe("allow");
+    // A second push the gate sees only as text (R8) is no single push either.
+    for (const command of [`ssh host 'git push origin ${f.branch}'`, `ssh -p 22 host git push origin ${f.branch}`,
+      `git push origin ${f.branch} && setsid git push origin other`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain("sends more than that branch");
+    }
+  });
+
+  test("Claude Code's PR and push forms with a substitution run on their own after verify, and are denied once the commit changed", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    const pr = `gh pr create --head ${f.branch} --title "feat: x" --body "$(cat <<'EOF'\n## Summary\n- never --no-verify\nEOF\n)"`;
+    const push = `cd ${f.cwd} && git push -u origin "$(git branch --show-current)"`;
+    for (const command of [pr, push]) expect.soft(decision(bash(a, command)), command).toBe("allow");
+    writeFileSync(join(f.cwd, "later.ts"), "x");
+    git(f.cwd, "add", "-A");
+    git(f.cwd, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "later");
+    for (const command of [pr, push]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("deny");
+      expect.soft(reason(r), command).toMatch(/^commit [0-9a-f]+ was added after verify/);
+    }
+  });
+
+  test("a push in a here-document ssh sends asks even on the verified branch", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    for (const command of [`ssh host <<'EOF'\ngit push origin ${f.branch}\nEOF`, `ssh host 'bash -s' <<'EOF'\ngit push origin ${f.branch}\nEOF`,
+      `ssh host "sudo bash" <<'EOF'\ngit push origin ${f.branch}\nEOF`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain("sends more than that branch");
+    }
+  });
+
+  test("a ref that prints the current branch is the branch of the folder the shell runs it in, not git -C's", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    // From the main checkout (on main) the substitution prints main, so this pushes main.
+    const r = bash(a, `git -C ${f.cwd} push -u origin "$(git branch --show-current)"`);
+    expect(decision(r)).toBe("deny");
+    expect(reason(r)).toContain("pushing into main goes through a PR");
+    expect(decision(bash(a, `cd ${f.cwd} && git push -u origin "$(git branch --show-current)"`))).toBe("allow");
+  });
+
+  test("an unknown program running a push is judged by the push gate (R8)", () => {
+    const { a } = workspace();
+    for (const command of ["setsid git push origin main", "git submodule foreach git push origin main"]) {
+      expect.soft(decision(bash(a, command)), command).toBe("deny");
+    }
+  });
+
+  test("from a member without estack, a commit is found by its words, and a mention of one passes", () => {
+    const { ws, c } = workspace();
+    expect(reason(bash(ws, `cd ${c} && git commit -m x`))).toBe(notSetUpReason(c));
+    expect(bash(ws, `cd ${c} && grep -rn "git commit" .`)).toBeNull();
+    // From the workspace folder, only a push names no repository; a mention is no push.
+    expect(bash(ws, `grep -rn "git push" ${c}`)).toBeNull();
   });
 });

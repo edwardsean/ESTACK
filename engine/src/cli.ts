@@ -1,16 +1,15 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Engine } from "./engine";
 import { openEngine } from "./engine";
 import { runHook, type HookEvent } from "./hooks";
 import { runCheck } from "./checks";
-import { serveStdio } from "./mcp";
 import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelease, ownerReleaseTask, recordOverride, skipStep } from "./owner";
 import { preCommit, prePush, installGitHooks } from "./githooks";
 import { afterCommit } from "./duplicates";
 import { defaultPolicyYaml, initRepo, loadPolicy } from "./policy";
-import { realExec, type Exec } from "./exec";
+import { realExec, runningBundle, TOOL_TOKEN, type Exec } from "./exec";
 import { findRepo } from "./repo";
 import { pendingHandovers, savedIn, type SessionHandoverBody } from "./handover";
 import {
@@ -35,8 +34,9 @@ const USAGE = `usage: estack <command>
   workspace init [folder] [--json]                   (mark a folder of repositories as a workspace)
   handovers [--json]                                 (pending handovers)
   run --task <id> --step <test|verify> [--timeout <sec>]
-  skip --task <id> --step <name> --reason <text> [--repo <name|path>]   (owner only)
-  cancel --task <id> --reason <text> [--repo <name|path>]               (owner only)
+  skip --task <id> --step <name> --reason <text> [--repo <name|path>] [--json]   (owner only)
+  cancel --task <id> --reason <text> [--repo <name|path>] [--json]               (owner only)
+  capabilities [--json]                              (what this engine supports)
   override <action> --reason <text> [--task <id>] [--repo <name|path>]  (owner only)
   allow --task <id> --path <path> --reason <text> [--repo <name|path>] [--json]   (owner only: let a task edit a held file)
   allow --task <a> --with <b> --reason <text> [--repo <name|path>] [--json]       (owner only: accept an overlap between two tasks)
@@ -45,7 +45,11 @@ const USAGE = `usage: estack <command>
   (in a workspace folder, --repo names the member repository and is required)
   map <update|status|suggest> [--json]                     (the Graphify code map)
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
+  tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
+
+/** What this engine supports (spec 17.8); a name is added when a feature the studio depends on lands. */
+const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events"];
 
 class Usage extends Error {}
 
@@ -142,7 +146,7 @@ function status(e: Engine, json: boolean, out: (s: string) => void): void {
 }
 
 function handovers(e: Engine, json: boolean, out: (s: string) => void): void {
-  const all = pendingHandovers(e);
+  const all = pendingHandovers(e, undefined, { includeAuto: true });
   if (json) return out(JSON.stringify(all, null, 2) + "\n");
   if (all.length === 0) return out("no pending handovers\n");
   for (const h of all) {
@@ -216,9 +220,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== undefined || opt.exclude !== undefined)) io.out(NOT_APPLIED);
-      const entry = process.argv[1];
-      const enginePath = opt.engine !== undefined ? resolve(io.cwd, opt.engine)
-        : entry && /estack\.mjs$/.test(entry) ? realpathSync(entry) : null;
+      const enginePath = opt.engine !== undefined ? resolve(io.cwd, opt.engine) : runningBundle();
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -260,7 +262,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
         throw x;
       }
       try {
-        const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readFileSync(0, "utf8"));
+        const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
         io.err(`estack: ${msg}\n`);
         return 1;
@@ -350,21 +352,30 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       return r.ok ? 0 : 3;
     }
     case "skip": {
-      const { opt } = parse(rest, ["task", "step", "reason", "repo"]);
+      const { opt, bool } = parse(rest, ["task", "step", "reason", "repo"], ["json"]);
       const a = { task_id: num(need(opt, "task"), "--task"), step: need(opt, "step"), reason: need(opt, "reason") };
-      assertOwner(io.env);
-      withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
-      io.out(`skipped ${a.step} on task ${a.task_id}\n`);
-      return 0;
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const v = withEngine(ownerRoot(io, opt.repo), {}, (e) => skipStep(e, a, io.env));
+        return { fields: { task_id: a.task_id, step: a.step, closed: v.task.status === "done" }, text: `skipped ${a.step} on task ${a.task_id}\n` };
+      });
     }
     case "cancel": {
-      const { opt } = parse(rest, ["task", "reason", "repo"]);
+      const { opt, bool } = parse(rest, ["task", "reason", "repo"], ["json"]);
       const a = { task_id: num(need(opt, "task"), "--task"), reason: need(opt, "reason") };
-      assertOwner(io.env);
-      const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
-      io.out(`cancelled task ${a.task_id}\n`);
-      for (const id of r.cancelled.filter((x) => x !== a.task_id)) io.out(`cancelled task ${id} (under #${a.task_id})\n`);
-      for (const k of r.kept_worktrees) io.out(`kept worktree: ${k.path} (#${k.task_id} ${k.title}): ${k.reason}\n`);
+      return reported(io, bool.has("json"), () => {
+        assertOwner(io.env);
+        const r = withEngine(ownerRoot(io, opt.repo), {}, (e) => cancelTask(e, a, io.env));
+        let text = `cancelled task ${a.task_id}\n`;
+        for (const id of r.cancelled.filter((x) => x !== a.task_id)) text += `cancelled task ${id} (under #${a.task_id})\n`;
+        for (const k of r.kept_worktrees) text += `kept worktree: ${k.path} (#${k.task_id} ${k.title}): ${k.reason}\n`;
+        return { fields: { task_id: a.task_id, cancelled: r.cancelled, kept_worktrees: r.kept_worktrees }, text };
+      });
+    }
+    case "capabilities": {
+      // What this engine supports, for the studio to tell an old engine from a new one. Opens no state.
+      const { bool } = parse(rest, [], ["json"]);
+      io.out(bool.has("json") ? JSON.stringify({ ok: true, capabilities: CAPABILITIES }) + "\n" : CAPABILITIES.join("\n") + "\n");
       return 0;
     }
     case "override": {
@@ -442,7 +453,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const gate = name === "pre-tool-use";
       let ev: HookEvent;
       try {
-        ev = JSON.parse(io.stdin ?? readFileSync(0, "utf8")) as HookEvent;
+        ev = JSON.parse(io.stdin ?? readStdin()) as HookEvent;
         if (ev === null || typeof ev !== "object") throw new Error("not an object");
       } catch {
         if (gate) io.out(JSON.stringify(runHookDeny("invalid hook event on stdin")));
@@ -452,15 +463,54 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       if (output !== null) io.out(JSON.stringify(output));
       return 0;
     }
+    case "tool": {
+      // One engine tool call the MCP server hands to a child process: JSON arguments on stdin, {"isError", "text"} on stdout.
+      if (!io.env[TOOL_TOKEN]) {
+        io.err("estack: estack tool is run by the estack MCP server, not from a shell\n");
+        return 1;
+      }
+      const name = rest[0] ?? "";
+      const input = io.stdin ?? readStdin();
+      import("./mcp")
+        .then((m) => io.out(JSON.stringify(m.runTool(io.cwd, name, input)) + "\n"))
+        .catch((x: unknown) => io.out(JSON.stringify({ isError: true, text: `internal error: ${x instanceof Error ? x.message : String(x)}` }) + "\n"));
+      return 0;
+    }
     case "mcp":
-      serveStdio(io.cwd).catch((x: unknown) => {
-        io.err(`estack: ${x instanceof Error ? x.message : String(x)}\n`);
-        process.exitCode = 1;
-      });
+      import("./mcp")
+        .then((m) => m.serveStdio(io.cwd))
+        .catch((x: unknown) => {
+          io.err(`estack: ${x instanceof Error ? x.message : String(x)}\n`);
+          process.exitCode = 1;
+        });
       return 0;
     default:
       throw new Usage(cmd ? `unknown command ${cmd}` : "no command given");
   }
+}
+
+// Reads fd 0 to EOF. A non-blocking pipe (the MCP SDK's stdio import leaves stdin that way) throws EAGAIN once its
+// buffer is empty, so wait a moment and read on.
+export function readStdin(): string {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.alloc(65536);
+  for (;;) {
+    let n: number;
+    try {
+      n = readSync(0, buf, 0, buf.length, null);
+    } catch (x) {
+      const code = (x as NodeJS.ErrnoException).code;
+      if (code === "EAGAIN") {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        continue;
+      }
+      if (code === "EOF") break;
+      throw x;
+    }
+    if (n === 0) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function main(argv: string[], io: Io): number {

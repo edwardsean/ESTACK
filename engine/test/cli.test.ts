@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "../src/cli";
@@ -19,7 +19,7 @@ function run(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, exec: Exe
   return { status, out, err };
 }
 function setup() {
-  const dir = makeRepo();
+  const dir = makeRepo("work");
   expect(run(dir, ["init"]).status).toBe(0);
   const e = openEngine(dir);
   const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });
@@ -32,6 +32,66 @@ describe("cli", () => {
     const r = run(dir, ["status"]);
     expect(r.status).toBe(1);
     expect(r.err).toBe("estack: not an estack repository: run /estack:setup\n");
+  });
+
+  test("estack tool refuses to run without the server's token", () => {
+    const { dir } = setup();
+    for (const env of [{}, { ESTACK_TOOL_TOKEN: "" }]) {
+      let out = "", err = "";
+      const status = main(["tool", "run_check"], { cwd: dir, env, out: (s) => (out += s), err: (s) => (err += s), stdin: "{}" });
+      expect(status).toBe(1);
+      expect(out).toBe("");
+      expect(err).toMatch(/ESTACK_TOOL_TOKEN|MCP server/);
+    }
+  });
+
+  test("estack tool accepts only the tools the server offloads", async () => {
+    const { dir } = setup();
+    let out = "";
+    main(["tool", "allow_edit"], { cwd: dir, env: { ESTACK_TOOL_TOKEN: "x" }, out: (s) => (out += s), err: () => {}, stdin: "{}" });
+    const deadline = Date.now() + 10_000;
+    while (out === "" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    const r = JSON.parse(out) as { isError: boolean; text: string };
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^unknown tool allow_edit|not offered/);
+  });
+
+  test("capabilities --json names the six features, runs with CLAUDECODE set, and writes no state", () => {
+    const dir = makeRepo();
+    for (const args of [["capabilities", "--json"], ["capabilities"]]) {
+      const r = run(dir, args, { CLAUDECODE: "1" });
+      expect(r.status).toBe(0);
+      expect(r.err).toBe("");
+      if (args.length === 2) {
+        expect(JSON.parse(r.out)).toEqual({ ok: true, capabilities: ["hooks-main-checkout", "hooks-active-line", "auto-when-verified",
+          "json-cancel-skip", "resume-binds-workers", "gate-events"] });
+      } else expect(r.out).toContain("gate-events");
+    }
+    expect(existsSync(join(dir, ".estack"))).toBe(false);
+    const { dir: d2 } = setup();
+    const db = join(d2, ".estack", "state.db");
+    const before = statSync(db).mtimeMs;
+    expect(run(d2, ["capabilities", "--json"], { CLAUDECODE: "1" }).status).toBe(0);
+    expect(statSync(db).mtimeMs).toBe(before);
+  });
+
+  test("cancel --json and skip --json print the spec's shapes; a refusal is {ok:false} with exit 1", () => {
+    const { dir, id } = setup();
+    const s = run(dir, ["skip", "--task", String(id), "--step", "plan", "--reason", "r", "--json"]);
+    expect(s.status).toBe(0);
+    expect(JSON.parse(s.out)).toEqual({ ok: true, task_id: id, step: "plan", closed: false });
+    const bad = run(dir, ["skip", "--task", String(id), "--step", "verify", "--reason", "r", "--json"]);
+    expect(bad.status).toBe(1);
+    expect(JSON.parse(bad.out)).toMatchObject({ ok: false, code: "OUT_OF_ORDER" });
+    const c = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"]);
+    expect(c.status).toBe(0);
+    expect(JSON.parse(c.out)).toEqual({ ok: true, task_id: id, cancelled: [id], kept_worktrees: [] });
+    const again = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"]);
+    expect(again.status).toBe(1);
+    expect(JSON.parse(again.out)).toMatchObject({ ok: false, code: "TASK_CLOSED" });
+    const agent = run(dir, ["cancel", "--task", String(id), "--reason", "r", "--json"], { CLAUDECODE: "1" });
+    expect(agent.status).toBe(1);
+    expect(JSON.parse(agent.out).ok).toBe(false);
   });
 
   test("map-hook with the map off does nothing and exits 0", () => {

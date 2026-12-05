@@ -41,6 +41,7 @@ function fixture(mapFlags: string[], exec: Exec): string {
   writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}test:.*$/m, '  test:   "true"').replace(/^ {2}verify:.*$/m, '  verify: "true"'));
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "estack");
+  git(dir, "checkout", "-q", "-b", "work");   // tasks work in place on a branch, not on main
   return dir;
 }
 
@@ -128,11 +129,11 @@ describe.skipIf(!HAS_GRAPHIFY)("the utils.ts failure, end to end on real Graphif
 
 describe("the code map off, end to end", () => {
   test("with the map off every task type runs end to end", async () => {
-    const gh = fakeExec({ [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"main"}' }, graphify: { code: 127 } });
+    const gh = fakeExec({ [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' }, graphify: { code: 127 } });
     const dir = fixture(["--code-map", "off"], gh);
     const call = await connect(dir, gh);
     for (const type of ["feature", "bugfix", "refactor"]) {
-      const started = await call("start_task", { title: type, type, goal: "g", done_check: "d", actor: W });
+      const started = await call("start_task", { title: type, type, goal: "g", done_check: "d", actor: { session_id: "s1" } });
       expect(started.isError, started.text).toBe(false);
       const id = JSON.parse(started.text).task.id;
       const step = async (s: string, evidence: unknown, actor = W) => {

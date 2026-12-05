@@ -86,10 +86,13 @@ INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
 
 const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
 
+/** How long a statement waits on another writer before SQLite gives up. The hook shortens it so a retry still fits its time limit. */
+export const busy = { timeoutMs: 5000 };
+
 /** Open (creating if needed) the state database, apply pragmas and pending migrations. */
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA busy_timeout=5000");
+  db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
   db.exec("PRAGMA journal_mode=WAL");
   db.exec("PRAGMA foreign_keys=ON");
   const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE name='meta'").get();

@@ -7,7 +7,7 @@ import { openEngine } from "../src/engine";
 import { installGitHooks } from "../src/githooks";
 import { runHook } from "../src/hooks";
 import { recordOverride, skipStep } from "../src/owner";
-import { startTask } from "../src/tasks";
+import { insertEvidence, startTask } from "../src/tasks";
 import { makeRepo, tempDir } from "./helpers";
 
 const root = resolve(__dirname, "../..");
@@ -152,14 +152,15 @@ describe("git hooks", { timeout: 60_000 }, () => {
 
   test("agent push without verify is refused; with verify it passes", () => {
     const { dir } = setup();
+    git(dir, "checkout", "-q", "-b", "feat/x");
     const e = openEngine(dir);
     const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });
-    const r = gitTry(dir, true, "push", "origin", "main");
+    const r = gitTry(dir, true, "push", "origin", "feat/x");
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain(`branch main has no verify evidence (task #${t.task.id})`);
-    e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(t.task.id);
+    expect(r.stderr).toContain(`branch feat/x has no verify evidence (task #${t.task.id})`);
+    insertEvidence(e, t.task.id, "verify", "command", true, { head_sha: git(dir, "rev-parse", "HEAD") }, { session_id: "s" });
     e.db.close();
-    const ok = gitTry(dir, true, "push", "origin", "main");
+    const ok = gitTry(dir, true, "push", "origin", "feat/x");
     expect(ok.stderr).not.toContain("estack:");
     expect(ok.status).toBe(0);
   });
@@ -200,19 +201,16 @@ describe("git hooks", { timeout: 60_000 }, () => {
   test("a chained pre-push hook receives the ref list on stdin", () => {
     const { dir } = setup();
     const marker = join(dir, "stdin.marker");
-    const e = openEngine(dir);
-    const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });
-    e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(t.task.id);
-    e.db.close();
+    verifiedFeature(dir);
     writeFileSync(hook(dir, "pre-push") + ".estack-prev", `#!/bin/sh\ncat > '${marker}'\n`, { mode: 0o755 });
-    const r = gitTry(dir, true, "push", "origin", "main");
+    const r = gitTry(dir, true, "push", "origin", "feat/x");
     expect(r.status).toBe(0);
-    expect(readFileSync(marker, "utf8")).toContain("refs/heads/main");
+    expect(readFileSync(marker, "utf8")).toContain("refs/heads/feat/x");
   });
 
-  const ctoPush = (dir: string, id: string) => runHook("pre-tool-use", {
+  const ctoPush = (dir: string, id: string, command = "git push origin main") => runHook("pre-tool-use", {
     hook_event_name: "PreToolUse", session_id: "s", cwd: dir, tool_name: "Bash",
-    tool_input: { command: "git push origin main" }, tool_use_id: id,
+    tool_input: { command }, tool_use_id: id,
   }) as any;
 
   test("F1 one override: the Bash gate asks without spending it, pre-push spends it once", () => {
@@ -230,21 +228,104 @@ describe("git hooks", { timeout: 60_000 }, () => {
     git(dir, "commit", "--allow-empty", "-m", "more");
     const again = gitTry(dir, true, "push", "origin", "main");
     expect(again.status).not.toBe(0);
-    expect(again.stderr).toContain("no estack task for branch main");
+    expect(again.stderr).toContain("pushing into main goes through a PR");
   });
 
   test("F6 a skipped verify: the Bash gate asks and the agent push passes", () => {
     const { dir } = setup();
+    git(dir, "checkout", "-q", "-b", "fix/y");
     const e = openEngine(dir);
     const t = startTask(e, { title: "t", type: "bugfix", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });
     for (const s of ["reproduce", "reuse_check", "fix", "test", "verify"]) {
       skipStep(e, { task_id: t.task.id, step: s, reason: "owner" }, {});
     }
     e.db.close();
-    const r = ctoPush(dir, "t2");
+    const r = ctoPush(dir, "t2", "git push origin fix/y");
     expect(r.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(r.hookSpecificOutput.permissionDecisionReason).toContain(`task #${t.task.id}`);
-    const ok = gitTry(dir, true, "push", "origin", "main");
+    const ok = gitTry(dir, true, "push", "origin", "fix/y");
+    expect(ok.stderr).not.toContain("estack:");
+    expect(ok.status).toBe(0);
+  });
+
+  /** A feature task on its own branch feat/x with verify evidence at `sha` (the branch head when not given). */
+  function verifiedFeature(dir: string, sha?: string) {
+    git(dir, "checkout", "-q", "-b", "feat/x");
+    const e = openEngine(dir);
+    const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });
+    insertEvidence(e, t.task.id, "verify", "command", true, { head_sha: sha ?? git(dir, "rev-parse", "HEAD") }, { session_id: "s" });
+    e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name IN ('plan','reuse_check','implement','test','verify')").run(t.task.id);
+    e.db.close();
+    return t.task.id;
+  }
+
+  test("pre-push refuses an agent push into the default branch, even of a verified commit", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    const r = gitTry(dir, true, "push", "origin", "feat/x:main");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("pushing into main goes through a PR");
+    expect(gitTry(dir, true, "push", "origin", "feat/x").status).toBe(0);
+  });
+
+  test("pre-push refuses an agent push into a remote branch of another name, unless the owner overrides it", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    for (const ref of ["feat/x:production", "HEAD:production", "feat/x:refs/heads/production"]) {
+      const r = gitTry(dir, true, "push", "origin", ref);
+      expect(r.status, ref).not.toBe(0);
+      expect(r.stderr).toContain("feat/x is pushed under its own name, not into production");
+    }
+    // A push the branch's upstream config sends elsewhere is refused the same way.
+    git(dir, "config", "push.default", "upstream");
+    git(dir, "config", "branch.feat/x.remote", "origin");
+    git(dir, "config", "branch.feat/x.merge", "refs/heads/production");
+    const up = gitTry(dir, true, "push");
+    expect(up.status).not.toBe(0);
+    expect(up.stderr).toContain("not into production");
+    // The owner's own push is not checked, and an owner override lets one agent push through.
+    expect(gitTry(dir, false, "push", "origin", "feat/x:owner-copy").status).toBe(0);
+    const e = openEngine(dir);
+    recordOverride(e, { action: "git_push", reason: "deploy branch" }, {});
+    e.db.close();
+    expect(gitTry(dir, true, "push", "origin", "feat/x:production").status).toBe(0);
+    expect(gitTry(dir, true, "push", "origin", "feat/x:staging").status).not.toBe(0);
+    expect(gitTry(dir, true, "push", "origin", "feat/x").status).toBe(0);
+  });
+
+  test("pre-push checks the commit a push of HEAD or a raw sha sends", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    expect(gitTry(dir, true, "push", "origin", "HEAD").status).toBe(0);
+    // The Bash gate judged the branch before the commit ran; pre-push sees the commit actually sent.
+    const r = spawnSync("/bin/sh", ["-c", "git commit -q --allow-empty -m late && git push -u origin HEAD"],
+      { cwd: dir, env: { ...process.env, CLAUDECODE: "1" }, encoding: "utf8" });
+    const late = git(dir, "rev-parse", "HEAD");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(`commit ${late} was added after verify; run run_check with step verify again`);
+    for (const ref of ["@:feat/x", `${late}:refs/heads/feat/x`]) {
+      const again = gitTry(dir, true, "push", "origin", ref);
+      expect(again.status, ref).not.toBe(0);
+      expect(again.stderr).toContain(`commit ${late} was added after verify`);
+    }
+    const other = gitTry(dir, true, "push", "origin", `${late}:refs/heads/feat/y`);
+    expect(other.status).not.toBe(0);
+    expect(other.stderr).toContain("no estack task for branch feat/y");
+  });
+
+  test("pre-push refuses a commit other than the verified one and passes the verified one", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    git(dir, "commit", "--allow-empty", "-m", "late");
+    const late = git(dir, "rev-parse", "HEAD");
+    const r = gitTry(dir, true, "push", "origin", "feat/x");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(`commit ${late} was added after verify; run run_check with step verify again`);
+    const e = openEngine(dir);
+    const id = (e.db.prepare("SELECT id FROM tasks WHERE branch = 'feat/x'").get() as { id: number }).id;
+    insertEvidence(e, id, "verify", "command", true, { head_sha: late }, { session_id: "s" });
+    e.db.close();
+    const ok = gitTry(dir, true, "push", "origin", "feat/x");
     expect(ok.stderr).not.toContain("estack:");
     expect(ok.status).toBe(0);
   });

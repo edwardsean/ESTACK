@@ -25,6 +25,13 @@ test("sums input, cache read and cache creation tokens of the newest main-thread
   expect(contextTokens(file([asst({ input_tokens: 5 })]))).toBe(5);
 });
 
+test("entries with no usage, or all-zero usage, are skipped for the one before", () => {
+  const p = file([asst({ input_tokens: 7, cache_read_input_tokens: 3 }), asst({ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }),
+    { type: "assistant", message: {} }]);
+  expect(contextTokens(p)).toBe(10);
+  expect(contextTokens(file([asst({ input_tokens: 0 }), { type: "assistant", message: {} }]))).toBeNull();
+});
+
 test("sidechain entries are ignored", () => {
   const p = file([asst({ input_tokens: 100 }), asst({ input_tokens: 999999 }, true)]);
   expect(contextTokens(p)).toBe(100);
@@ -61,10 +68,10 @@ test("I4 past the configured window the ratio falls back to a 1M window, and pas
   expect(contextRatio(file([asst({ input_tokens: 200000 })]), 200000)).toBe(1);
 });
 
-test("handover settings default to 0.5 and 200000 and reject bad values", () => {
-  expect(parsePolicy(DEFAULT_POLICY_YAML).handover).toEqual({ threshold: 0.5, window_tokens: 200000 });
-  const ok = parsePolicy(DEFAULT_POLICY_YAML + "handover:\n  threshold: 0.7\n  window_tokens: 1000000\n");
-  expect(ok.handover).toEqual({ threshold: 0.7, window_tokens: 1000000 });
+test("handover settings default to 0.5 and 1000000 and reject bad values", () => {
+  expect(parsePolicy(DEFAULT_POLICY_YAML).handover).toEqual({ threshold: 0.5, window_tokens: 1000000 });
+  const ok = parsePolicy(DEFAULT_POLICY_YAML + "handover:\n  threshold: 0.7\n  window_tokens: 400000\n");
+  expect(ok.handover).toEqual({ threshold: 0.7, window_tokens: 400000 });
   for (const bad of ["threshold: 0", "threshold: 1.5", "window_tokens: 0", "window_tokens: 1.5", "window_tokens: -5"]) {
     const key = bad.split(":")[0];
     expect(() => parsePolicy(DEFAULT_POLICY_YAML + `handover:\n  ${bad}\n`), bad).toThrow(new RegExp(`POLICY_INVALID|handover\\.${key}`));

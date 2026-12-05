@@ -4,7 +4,7 @@ description: Panel seat 1 of 3 for diverse review and design. Runs an arena bake
 model: opus
 effort: high
 color: blue
-tools: [Read, Grep, Glob, Bash, Write, Edit, WebFetch, WebSearch]
+tools: [Read, Grep, Glob, Bash, Write, Edit, WebFetch, WebSearch, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
 disallowedTools: [Agent]
 ---
 # Panel seat 1

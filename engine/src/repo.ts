@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { HOOK_GIT_TIMEOUT_MS } from "./tasks";
 import { EngineError } from "./types";
+import { GitInterrupted } from "./workspace";
 
 export interface Repo { root: string; estackDir: string; optedIn: boolean }
 
@@ -10,9 +12,11 @@ export function findRepo(cwd: string): Repo {
   let common: string;
   try {
     common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: HOOK_GIT_TIMEOUT_MS, killSignal: "SIGKILL",
     }).trim();
-  } catch {
+  } catch (x) {
+    const e = x as NodeJS.ErrnoException & { signal?: string | null };
+    if (e.code === "ETIMEDOUT" || e.signal) throw new GitInterrupted(`git failed in ${cwd}: ${e.code === "ETIMEDOUT" ? `timed out after ${HOOK_GIT_TIMEOUT_MS} ms` : `killed by ${e.signal}`}`);
     throw new EngineError("NOT_A_REPO", `not a git repository: ${cwd}`);
   }
   return repoAt(realpathSync(dirname(common)));

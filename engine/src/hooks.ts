@@ -7,12 +7,13 @@ import {
   activityAfter, buildTaskBody, handoverGoal, latestSessionHandover, pendingHandovers, saveSessionHandover, sessionTasks,
   type Handover, type SessionHandoverBody, type TaskHandoverBody,
 } from "./handover";
+import { busy } from "./db";
 import { openEngine, ownerCommand, type Engine } from "./engine";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
-  SETUP_MENTION, builtinDeny, classifyCommand, commandFolder, commandMatches, gitInits, isExempt, isProtected, normaliseCommand, parseCommand, positionals,
-  segmentsFolder, setupTargets, shellSegments, strictest, type CommandVerdict, type ParsedCommand, type Segment, type SetupTarget,
+  SETUP_MENTION, builtinDenyParsed, classifyParsed, commandFolder, gitCall, gitInits, isExempt, isProtected, parseCommand, positionals, programOf,
+  readCommand, readingMatches, segmentsFolder, setupTargets, strictest, type CommandVerdict, type ParsedCommand, type Reading, type Segment, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
@@ -143,86 +144,190 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
   return deny(noTask(worktree, rel));
 }
 
+/** Record a call's ask once: a busy database re-runs the whole hook, and the call's first run may already have written it. */
 function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string): void {
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
+  const id = ev.tool_use_id;
+  if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
 }
 
 /**
- * The branch a `git push` or `gh pr create` command is for: the ref `git push` names or the `--head`/`-H` `gh pr create`
- * names, else the current branch of the checkout it runs in. A leading `cd <dir>` moves that checkout for the later
- * segments, as `git -C <dir>` does for its own. `pr` says which command it was.
+ * What a `git push` or `gh pr create` command pushes, judged on its first push part (among the parts of the strings it
+ * runs too, readCommand). `branch` is the local branch: the
+ * ref `git push` names (the source side of `src:dst`) or the `--head`/`-H` `gh pr create` names, else the current branch
+ * of the checkout it runs in. A leading `cd <dir>` moves that checkout for the later segments, as `git -C <dir>` does for
+ * its own; `dir` is that checkout, where the branch's head is read. `dest` is the remote branch a refspec or a delete
+ * names. `kind` is `tag` for a ref that resolves under refs/tags/ (or `--tags` with no ref), `delete` for `--delete`, `-d`
+ * or `:<ref>`, or a destination under refs/tags/, else `branch`. `pr` says which command it was. `single` is true only
+ * when the command has that one push part, with at most one refspec and none of the options that send more refs, sent
+ * from this machine (no part `ssh` sends, ruling R9b), and no push the gate only sees as text (Reading.texts, ruling R8),
+ * that does not force (forces, or a `+` refspec) and sends the branch under its own name (no other `dest`): only then
+ * can it send no more than the one branch judged, where it already goes.
  */
-function pushedBranch(e: Engine, cwd: string, command: string): { branch: string; pr: boolean; dest?: string } {
+function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const current = (dir: string) =>
     runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
-  const parts = shellSegments(cwd, command);
-  for (const { words, dir: here, git: gitDir, cd } of parts) {
-    if (cd) continue;
-    const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
-    const pr = words.indexOf("pr", gh);
-    if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args = words.slice(pr + 2);
-      for (const [i, w] of args.entries()) {
-        const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
-        // A fork head is owner:branch; the branch is the part after the colon.
-        if (head) return { branch: head.split(":").at(-1)!, pr: true };
-      }
-      return { branch: current(here), pr: true };
-    }
-    const git = words.findIndex((w) => /(^|\/)git$/.test(w));
-    const at = words.indexOf("push");
-    if (git < 0 || at < git) continue;
-    const ref = positionals(words.slice(at + 1))[1];
-    // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
-    const [from, to] = ref === undefined ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
-    const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
-    if (from !== undefined && from !== "" && from !== "HEAD") return { branch: from, pr: false, dest };
-    return { branch: current(gitDir), pr: false, dest };
+  const read = readCommand(parseCommand(cwd, command));
+  const parts = read.segments;
+  const pushes = parts.filter((p) => !p.cd && pushPart(p.words) !== null);
+  const first = pushes[0];
+  const alone = pushes.length === 1 && first.remote !== true
+    && !readingMatches({ segments: [], texts: read.texts }, [...PUSH_FORMS, ...(e.policy.patterns.git_push ?? [])]);
+  if (first === undefined) {
+    const dir = parts.at(-1)?.dir ?? cwd;
+    return { branch: current(dir), pr: false, kind: "branch", dir, single: false };
   }
-  return { branch: current(parts.at(-1)?.dir ?? cwd), pr: false };
+  const { words, dir: here, git: gitDir } = first;
+  const part = pushPart(words)!;
+  const args = part.args;
+  if (part.pr) {
+    const single = alone;
+    for (const [i, w] of args.entries()) {
+      const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+      // A fork head is owner:branch; the branch is the part after the colon.
+      if (head) return { branch: head.split(":").at(-1)!, pr: true, kind: "branch", dir: here, single };
+    }
+    return { branch: current(here), pr: true, kind: "branch", dir: here, single };
+  }
+  const refs = positionals(args).slice(1);
+  const ref = refs[0];
+  const forced = args.some(forces) || ref?.startsWith("+") === true;
+  let single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w)) && !forced;
+  if (args.some((w) => w === "--delete" || w === "-d")) {
+    return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
+  }
+  if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
+  // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
+  // A substitution that prints the current branch (Claude Code's `git push -u origin "$(git branch --show-current)"`) names
+  // it: the branch of the folder the shell runs it in, not the one `git -C` names.
+  const named = ref !== undefined && CURRENT_BRANCH.test(ref) ? current(here) : ref;
+  const [from, to] = named === undefined ? [] : named.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
+  if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
+  const branch = from !== undefined && from !== "" && from !== "HEAD" ? from : current(gitDir);
+  // Into a remote branch of another name, only the owner says where a verified branch goes.
+  if (dest !== undefined && dest !== branch) single = false;
+  if (dest?.startsWith("refs/tags/")) return { branch, pr: false, kind: "tag", dir: gitDir, dest, single };
+  if (branch === from) {
+    const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
+    return { branch, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
+  }
+  return { branch, pr: false, kind: "branch", dir: gitDir, dest, single };
+}
+type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string; single: boolean };
+
+/** A ref that is a substitution printing the current branch. */
+const CURRENT_BRANCH = /^\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*\)$/;
+/** The commands that push, as patterns. */
+const PUSH_FORMS = ["git push*", "gh pr create*"];
+/** `git push` options that send refs beyond the ones named. */
+const MORE_REFS = new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
+/**
+ * Whether a `git push` word forces the push: --force, --force-with-lease (with or without its value), --force-if-includes,
+ * or -f in a short-option cluster (before -o, whose value is the rest of the word).
+ */
+function forces(w: string): boolean {
+  if (/^--force(?:-with-lease(?:=.*)?|-if-includes)?$/.test(w)) return true;
+  const short = /^-([a-zA-Z]+)$/.exec(w)?.[1] ?? "";
+  return short.split("o")[0].includes("f");
+}
+
+/**
+ * A part's push, by its program and subcommand (past wrappers): `gh pr create` (args after it) or `git push` (args after
+ * `push`, git's global options allowed before it), else null.
+ */
+function pushPart(words: string[]): { pr: boolean; args: string[] } | null {
+  const at = programOf(words);
+  if (/(^|\/)gh$/.test(words[at] ?? "") && words[at + 1] === "pr" && words[at + 2] === "create") return { pr: true, args: words.slice(at + 3) };
+  const git = gitCall(words);
+  return git?.sub === "push" ? { pr: false, args: git.args } : null;
 }
 
 const bashCommand = (ev: HookEvent): string => (typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "");
 const blocked = (v: Extract<CommandVerdict, { kind: "deny" }>) =>
-  `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
+  `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})${v.why ? `: ${v.why}` : ""}`;
 const mainSessionOnly = (action: string) =>
   `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
 
-function preBash(e: Engine, ev: HookEvent): HookOutput {
+/** The message both push gates give for a commit other than the verified one (spec 17.6). */
+export const changedCommit = (sha: string) => `commit ${sha} was added after verify; run run_check with step verify again`;
+/** The message both push gates give for a push into the default branch. */
+export const intoDefault = (main: string) => `pushing into ${main} goes through a PR; push the feature branch and open its PR`;
+
+/**
+ * Log a gate event once per tool call: a busy database re-runs the whole hook, and the call's first run may already have
+ * written it.
+ */
+function logOnce(e: Engine, ev: HookEvent, kind: "auto_allowed" | "gate_denied", taskId: number | null, payload: Record<string, unknown>): void {
+  const id = ev.tool_use_id;
+  if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = ? AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(kind, id)) return;
+  logEvent(e, actorOf(ev), kind, taskId, { tool_use_id: id ?? null, ...payload });
+}
+
+function preBash(e: Engine, ev: HookEvent, parsed: ParsedCommand): HookOutput {
   const command = bashCommand(ev);
-  const v = classifyCommand(command, e.policy);
+  const v = classifyParsed(parsed, command, e.policy);
   if (v.kind === "none") return null;
   if (v.kind === "deny") return deny(blocked(v));
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
-  if (v.action !== "git_push") {
+  if (v.kind === "ask" && v.action !== "git_push") {
     recordAsk(e, ev, null, v.action, command);
     return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
   }
-  const { branch, pr, dest } = pushedBranch(e, ev.cwd, command);
-  // `git push origin feat/x:main` would reach main without a PR, whatever the source branch's own state.
-  if (dest !== undefined && dest !== branch) {
-    let main: string | null = null;
-    try { main = defaultBranch(e, e.cwd); } catch (x) { if (!(x instanceof EngineError)) throw x; }
-    if (main !== null && dest === main) return deny(`pushing into ${main} goes through a PR; push the feature branch and open its PR`);
-  }
-  const { task: t, verifySettled } = pushReadiness(e, branch);
+  return pushGate(e, ev, command, v);
+}
+
+/**
+ * A push, or another action that runs only on a verified commit (spec 17.6). Nothing goes into the default branch; a tag
+ * push or a remote branch deletion asks; otherwise the newest open or done task on the pushed branch must have passed
+ * verify on exactly the branch's head, whatever the policy lists. Then an auto_when_verified action runs without asking
+ * when the command sends only that branch, under its own name and without forcing (Pushed.single), and the repository's
+ * default branch is known; it asks otherwise. One under `ask` asks. A skipped verify asks. An owner override turns any of
+ * the denials into a prompt.
+ */
+function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandVerdict, { kind: "ask" | "verified" }>): HookOutput {
+  const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr
     ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>"
     : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const refusal = !t
-    ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason …")}\` in a terminal`
-    : !verifySettled
-      ? `task #${t.id} has no verify evidence; run run_check with step verify first`
-      : null;
-  if (refusal !== null) {
+  const ask = (taskId: number | null, why: string) => {
+    recordAsk(e, ev, taskId, v.action, command);
+    return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
+  };
+  const denied = (reason: "unverified" | "changed_commit" | "default_branch", taskId: number | null, message: string) => {
     // Only peek: the git pre-push hook uses the override up, so a declined ask does not spend it.
-    const found = findOverride(e, "git_push");
-    if (found === null) return deny(refusal);
-    recordAsk(e, ev, t?.id ?? null, v.action, command);
-    return pre("ask", `${v.action} (pattern ${v.pattern}) allowed once by an owner override (approval #${found}); the owner must confirm`);
+    const found = findOverride(e, v.action);
+    if (found !== null) return ask(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
+    logOnce(e, ev, "gate_denied", taskId, { action: v.action, command, reason });
+    return deny(message);
+  };
+  let main: string | null = null;
+  try { main = defaultBranch(e, e.cwd); } catch (x) { if (!(x instanceof EngineError)) throw x; }
+  if (main !== null && dest === main) return denied("default_branch", null, intoDefault(main));
+  if (main !== null && kind === "branch" && branch === main) {
+    return denied("default_branch", null, pr ? `a PR from ${main} is not opened; ${where}` : `${intoDefault(main)}; ${where}`);
   }
-  recordAsk(e, ev, t!.id, v.action, command);
-  return pre("ask", `${v.action} (pattern ${v.pattern}) for task #${t!.id} "${t!.title}": verify is settled, the owner must confirm`);
+  if (kind === "tag") return ask(null, "pushes a tag; the owner must confirm");
+  if (kind === "delete") return ask(null, `deletes the remote branch ${dest ?? "named"}; the owner must confirm`);
+  const r = pushReadiness(e, branch);
+  const t = r.task;
+  if (!t) {
+    return denied("unverified", null,
+      `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason …")}\` in a terminal`);
+  }
+  if (r.verify === "skipped") return ask(t.id, `for task #${t.id} "${t.title}": the owner skipped verify, so the owner must confirm`);
+  if (r.verify === "none") return denied("unverified", t.id, `task #${t.id} has no verify evidence; run run_check with step verify first`);
+  const head = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], HOOK_GIT_TIMEOUT_MS);
+  const sha = head.code === 0 ? head.stdout.trim() : null;
+  if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
+  if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
+  if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
+  // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
+  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
+  // With no default branch to check against, a push could be going into it: the owner confirms.
+  if (main === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
+  logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
+  return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
 
 const STAMP_CWD = new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
@@ -273,10 +378,6 @@ function routeRead(ev: HookEvent, deps: EngineDeps): HookOutput {
   return t?.kind === "repo" && t.set_up ? withRoot(t.root, deps, (e) => preRead(e, ev)) : null;
 }
 
-/** Whether a command, as given or normalised, matches one of the patterns, as classifyCommand matches a policy's. */
-const matchesAny = (command: string, patterns: readonly string[]): boolean =>
-  [command, normaliseCommand(command)].some((c) => patterns.some((p) => commandMatches(c, p)));
-
 /** What agents can't do in another member of the workspace that has no estack. */
 const REPO_CHANGES = ["git commit*", "git push*", "gh pr create*"];
 const NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the checkout first";
@@ -293,7 +394,13 @@ function isMarker(ev: HookEvent): boolean {
   return [raw, resolveReal(ev.cwd, raw)].some((p) => basename(p).toLowerCase() === WORKSPACE_MARKER);
 }
 
-type HookDeps = EngineDeps & { projectDir?: string };
+type HookDeps = EngineDeps & { projectDir?: string; busyMs?: number; retryWaitMs?: number };
+
+/** A busy database is waited on for this long, then once more after a short pause: 3.5 s + 0.5 s + 3.5 s stays under 8 s. */
+const HOOK_BUSY_MS = 3500;
+const HOOK_RETRY_WAIT_MS = 500;
+const BUSY_DENIAL = "estack: the state database is busy (another estack call is writing); retry the call";
+const isBusy = (x: unknown): boolean => /database is locked/i.test(x instanceof Error ? x.message : String(x));
 
 /**
  * Setting a repository up is the owner's call (section 16): an agent may run `estack init` only in the session's own
@@ -353,7 +460,7 @@ function setupDenial(place: ActivePlace, ev: HookEvent, deps: HookDeps, { segmen
 function bareMemberChanged(place: ActivePlace, segments: Segment[]): string | null {
   if (!place.workspace) return null;
   for (const s of segments) {
-    if (s.cd || !matchesAny(s.words.join(" "), REPO_CHANGES)) continue;
+    if (s.cd || !readingMatches({ segments: [s], texts: [] }, REPO_CHANGES)) continue;
     const t = targetOf(s.git);
     if (t.kind !== "repo" || t.set_up || (place.kind === "repo" && place.root === t.root)) continue;
     if (memberOf(place.workspace, t.root)) return t.root;
@@ -406,33 +513,37 @@ function bashTarget(place: ActivePlace, ev: HookEvent): BashTarget {
  * the call's tool_use_id, in each member whose own verdict was that ask. A push there names no repository to check: any
  * `git push`, and any command a member's git_push patterns match, whatever that policy asks first.
  */
-function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps): HookOutput {
+function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps, parsed: ParsedCommand, read: Reading): HookOutput {
   const command = bashCommand(ev);
   const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
-    member: m, v: classifyCommand(command, e.policy), push: matchesAny(command, e.policy.patterns.git_push ?? []),
+    member: m, v: classifyParsed(parsed, command, e.policy), push: readingMatches(read, e.policy.patterns.git_push ?? []),
   })));
   const v = strictest(verdicts.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
-  if (matchesAny(command, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
+  if (readingMatches(read, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { member, v: own } of verdicts) {
-    if (own.kind === "ask" && own.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
+    if ((own.kind === "ask" || own.kind === "verified") && own.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
 
-/** Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). */
+/**
+ * Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). Each part is
+ * judged by its words, the parts of the strings it runs too (readCommand, spec 17.7).
+ */
 function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const command = bashCommand(ev);
   const parsed = parseCommand(ev.cwd, command);
   const owners = setupDenial(place, ev, deps, parsed);
   if (owners !== null) return deny(owners);
-  const builtin = builtinDeny(command);
+  const builtin = builtinDenyParsed(parsed, command);
   if (builtin) return deny(blocked(builtin));
   const off = workspaceOffDenial(place, ev, parsed.segments);
   if (off !== null) return deny(off);
-  const bare = bareMemberChanged(place, parsed.segments);
+  const read = readCommand(parsed);
+  const bare = bareMemberChanged(place, read.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
   const to = bashTarget(place, ev);
   if (to === null) return null;
@@ -441,11 +552,11 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
     const member = place.kind === "repo" ? undefined : memberOf(place.workspace, to.root)?.name;
     return withRoot(to.root, deps, (e) => {
       e.member = member;
-      return preBash(e, ev);
+      return preBash(e, ev, parsed);
     });
   }
-  if (to.kind === "no_estack") return matchesAny(command, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
-  return preBashMembers(to.workspace, ev, deps);
+  if (to.kind === "no_estack") return readingMatches(read, REPO_CHANGES) ? deny(notSetUpReason(to.root)) : null;
+  return preBashMembers(to.workspace, ev, deps, parsed, read);
 }
 
 /** PostToolUse records the owner's approval where PreToolUse recorded the call's ask. */
@@ -478,6 +589,8 @@ export function postToolUse(e: Engine, ev: HookEvent): HookOutput {
     "SELECT task_id, payload_json FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? ORDER BY id DESC LIMIT 1",
   ).get(ev.tool_use_id) as { task_id: number | null; payload_json: string } | undefined;
   if (!row) return null;
+  // Once per call: a busy database re-runs the whole hook, after this repository's approval may already be written.
+  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'approved' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(ev.tool_use_id)) return null;
   const p = JSON.parse(row.payload_json) as { action: string; command: string };
   const actor = actorOf(ev);
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;
@@ -579,13 +692,18 @@ function handoverLines(e: Engine, ev: HookEvent): string[] {
   return [];
 }
 
+/** The fixed first line of a repository session's start context: the studio reads it as "the gates are live". */
+export const hooksActiveLine = (root: string) => `estack: hooks active in ${root}`;
+/** The same for a session at or inside a workspace. */
+export const workspaceActiveLine = (root: string) => `estack: hooks active in workspace ${root}`;
+
 export function sessionStart(e: Engine, ev: HookEvent): HookOutput {
   const head = "estack: this repository is opted in; code edits need an open task (start_task), pushes need verify evidence.";
   const open = listOpen(e).slice(0, MAX_CONTEXT_TASKS);
   const lines = open.length
     ? open.map((v) => `#${v.task.id} [${v.task.type}] ${v.task.title} (${v.task.branch}) next: ${v.next?.name ?? "none"}`)
     : ["no open tasks"];
-  return ctxOut("SessionStart", [head, ...lines, ...handoverLines(e, ev)].join("\n"));
+  return ctxOut("SessionStart", [hooksActiveLine(e.repo.root), head, ...lines, ...handoverLines(e, ev)].join("\n"));
 }
 
 /** Save an auto session handover before compaction, if the session has open tasks. Never blocks. */
@@ -626,6 +744,15 @@ export function promptLines(e: Engine, ev: HookEvent, repo?: string): string[] {
        AND json_extract(payload_json, '$.task_id') = ? AND json_extract(payload_json, '$.step') = ? LIMIT 1`,
     ).get(ev.session_id, v.task.id, v.next!.name);
     const ratio = seen ? null : contextRatio(ev.transcript_path, window_tokens);
+    if (ratio === null && !seen) {
+      // Say once per session that the reading failed; the hook runs on every prompt.
+      const said = e.db.prepare("SELECT 1 FROM events WHERE kind = 'context_unknown' AND json_extract(payload_json, '$.session_id') = ? LIMIT 1").get(ev.session_id);
+      if (!said) {
+        logEvent(e, actorOf(ev), "context_unknown", v.task.id, {
+          session_id: ev.session_id, reason: ev.transcript_path ? "no readable usage in the transcript" : "no transcript path",
+        });
+      }
+    }
     if (ratio !== null && ratio >= threshold) {
       logEvent(e, actorOf(ev), "handover_suggested", v.task.id, { session_id: ev.session_id, task_id: v.task.id, step: v.next!.name, ratio });
       lines.push(`estack: context is ${Math.round(ratio * 100)}% full. Finish the current step and collect any running workers, then call the handover tool and tell the owner to run /clear; the new session picks up automatically. Use /compact instead only if the conversation itself must be kept.`);
@@ -683,28 +810,43 @@ function sessionPlace(ev: HookEvent, deps: { projectDir?: string }): Place {
 export function runHook(name: string, ev: HookEvent, deps: HookDeps = {}): HookOutput {
   // Read and Grep fail open; every other PreToolUse path fails closed.
   const gate = name === "pre-tool-use" && !READ_TOOLS.has(ev.tool_name ?? "");
+  const was = busy.timeoutMs;
+  busy.timeoutMs = deps.busyMs ?? HOOK_BUSY_MS;
   try {
-    const place = sessionPlace(ev, deps);
-    if (place.kind === "dormant") return null;
-    if (name === "pre-tool-use") return preToolUse(place, ev, deps);
-    if (name === "post-tool-use") return routeApproval(place, ev, deps);
-    // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
-    // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
-    if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
-    if (place.kind === "inside") return null;
-    return inCwdRepo(ev, deps, (e) => {
-      switch (name) {
-        case "session-start": return sessionStart(e, ev);
-        case "pre-compact": return preCompact(e, ev);
-        case "user-prompt-submit": return userPromptSubmit(e, ev);
-        case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
-        case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
-        default: return null;
-      }
-    });
+    try {
+      return runHookOnce(name, ev, deps);
+    } catch (x) {
+      if (!isBusy(x)) throw x;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, deps.retryWaitMs ?? HOOK_RETRY_WAIT_MS);
+      return runHookOnce(name, ev, deps);
+    }
   } catch (x) {
     if (!gate) return null;
+    if (isBusy(x)) return deny(BUSY_DENIAL);
     const msg = (x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ");
     return deny(`estack: ${msg}`);
+  } finally {
+    busy.timeoutMs = was;
   }
+}
+
+function runHookOnce(name: string, ev: HookEvent, deps: HookDeps): HookOutput {
+  const place = sessionPlace(ev, deps);
+  if (place.kind === "dormant") return null;
+  if (name === "pre-tool-use") return preToolUse(place, ev, deps);
+  if (name === "post-tool-use") return routeApproval(place, ev, deps);
+  // From HQ the session hooks run across the members (section 16); a repository session runs them in the event cwd's
+  // repository, as before. A session started elsewhere in a workspace holds no tasks, so they have nothing to say.
+  if (place.kind === "hq") return hqHook(name, place.workspace, ev, deps);
+  if (place.kind === "inside") return name === "session-start" ? ctxOut("SessionStart", workspaceActiveLine(place.workspace.root)) : null;
+  return inCwdRepo(ev, deps, (e) => {
+    switch (name) {
+      case "session-start": return sessionStart(e, ev);
+      case "pre-compact": return preCompact(e, ev);
+      case "user-prompt-submit": return userPromptSubmit(e, ev);
+      case "stop": return stop(e, { ...ev, hook_event_name: "Stop" });
+      case "subagent-stop": return stop(e, { ...ev, hook_event_name: "SubagentStop" });
+      default: return null;
+    }
+  });
 }

@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
+import { realpathSync } from "node:fs";
 
 export interface ExecResult { code: number | null; stdout: string; stderr: string; timedOut: boolean; durationMs: number }
 export interface Exec {
@@ -26,8 +27,24 @@ export const realExec: Exec = {
     const env = { ...process.env, LC_ALL: "C", ...extra };
     return toResult(spawnSync(file, args, { cwd, env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER }), t);
   },
+  // The command gets its own process group, so a timeout kills everything it started, not only the shell.
   shell(command, { cwd, timeoutMs }) {
     const t = Date.now();
-    return toResult(spawnSync("/bin/sh", ["-c", command], { cwd, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER }), t);
+    // spawnSync honours detached (setsid), though Node's types leave it out.
+    const opts: SpawnSyncOptions & { detached: boolean } = { cwd, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, detached: true };
+    const r = spawnSync("/bin/sh", ["-c", command], opts);
+    if (r.pid && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      try { process.kill(-r.pid, "SIGKILL"); } catch { /* the group is already gone */ }
+    }
+    return toResult(r, t);
   },
 };
+
+/** The estack bundle this process runs from (estack.mjs, its real path), or null when it runs from source. */
+export function runningBundle(): string | null {
+  const entry = process.argv[1];
+  return entry && /estack\.mjs$/.test(entry) ? realpathSync(entry) : null;
+}
+
+/** The environment variable that carries the MCP server's token to `estack tool`; kept here so the CLI need not load the server. */
+export const TOOL_TOKEN = "ESTACK_TOOL_TOKEN";

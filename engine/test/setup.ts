@@ -7,4 +7,5 @@ if (root) process.env.TMPDIR = root;
 // A hook's start folder falls back to CLAUDE_PROJECT_DIR: a test run from inside a Claude Code session must not inherit it.
 delete process.env.CLAUDE_PROJECT_DIR;
 
-afterAll(removeTempDirs);
+// Removing a file's temp folders can pass the 10 s hook default when the machine is loaded (ruling R12).
+afterAll(removeTempDirs, 120_000);

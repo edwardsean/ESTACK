@@ -272,6 +272,7 @@ describe("file claims", { timeout: 60_000 }, () => {
 
   test("holds never block a task in the same checkout", () => {
     const dir = repo();
+    git(dir, "checkout", "-q", "-b", "work");
     const e = openEngine(dir, deps);
     const t1 = startTask(e, { title: "one", type: "feature", goal: "g", done_check: "d", actor: A, cwd: dir }).task;
     expect(checkEdit(e, t1, "src/a.ts")).toEqual({ ok: true });

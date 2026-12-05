@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { describe, expect, test } from "vitest";
 import {
-  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, parseCommand, pathMatches, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
+  builtinDeny, classifyCommand, commandFolder, commandMatches, isExempt, isProtected, parseCommand, pathMatches, readCommand, setupTarget, setupTargets, shellSegments, strictest, type CommandVerdict,
 } from "../src/match";
 import { DEFAULT_POLICY_YAML, parsePolicy } from "../src/policy";
 
@@ -14,12 +14,15 @@ describe("command matching", () => {
     }
   });
 
-  test("git push is ask git_push", () => {
-    expect(classifyCommand("git push origin feat", policy)).toMatchObject({ kind: "ask", action: "git_push" });
+  test("git push is git_push, run when verified; an ask in the same command wins; a policy that asks for it asks", () => {
+    expect(classifyCommand("git push origin feat", policy)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(classifyCommand("git push origin feat && gh pr merge 1", policy)).toMatchObject({ kind: "ask", action: "merge" });
+    const asks = { ...policy, actions: { ...policy.actions, ask: ["git_push", ...policy.actions.ask], auto_when_verified: [] } };
+    expect(classifyCommand("git push origin feat", asks)).toMatchObject({ kind: "ask", action: "git_push" });
   });
 
   test("a push behind a shell prefix is still caught", () => {
-    expect(classifyCommand("cd api && git push origin feat", policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand("cd api && git push origin feat", policy)).toMatchObject({ kind: "verified", action: "git_push" });
   });
 
   test("force push to main is deny, not ask", () => {
@@ -37,7 +40,7 @@ describe("command matching", () => {
     expect(classifyCommand("estack override push --reason x", policy)).toMatchObject({
       kind: "deny", action: "owner_only", hardcoded: true,
     });
-    for (const c of ["estack allow --task 1 --path a --reason x", "estack release --path a --reason x", "estack release --task 3 --reason x", "node /x/estack.mjs release --task 3 --reason x", "env -i PATH=$PATH node /x/estack.mjs allow --task 1 --with 2 --reason x", "node /x/estack.mjs release --path a --reason x"]) {
+    for (const c of ["estack allow --task 1 --path a --reason x", "estack release --path a --reason x", "estack release --task 3 --reason x", "node /x/estack.mjs release --task 3 --reason x", "env -i PATH=$PATH node /x/estack.mjs allow --task 1 --with 2 --reason x", "node /x/estack.mjs release --path a --reason x", "estack tool start_task", "ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool start_task", "env ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool run_check"]) {
       expect(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "owner_only", hardcoded: true });
     }
     expect(classifyCommand("git push --no-verify origin feat", policy)).toMatchObject({
@@ -49,7 +52,7 @@ describe("command matching", () => {
   });
 
   test("a policy with an empty deny list still applies hard-coded denials", () => {
-    const open = { ...policy, actions: { auto: [], ask: [], deny: [] } };
+    const open = { ...policy, actions: { auto: [], ask: [], deny: [], auto_when_verified: [] } };
     expect(classifyCommand("git push --no-verify origin feat", open)).toMatchObject({ kind: "deny", hardcoded: true });
     expect(classifyCommand("git push origin feat", open)).toEqual({ kind: "none" });
   });
@@ -81,7 +84,7 @@ describe("phase 3 review fixes", () => {
 
   test("F5 git global options and extra spaces do not hide a push", () => {
     for (const c of ["git -C . push origin feat", "git -c a=b push", "git  push", "git --no-pager push", "git --git-dir=.git push", "git --work-tree . push"]) {
-      expect(v(c), c).toMatchObject({ kind: "ask", action: "git_push" });
+      expect(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
     }
     expect(v("git -C . status")).toEqual({ kind: "none" });
   });
@@ -113,6 +116,196 @@ describe("phase 3 review fixes", () => {
   });
 });
 
+describe("the gate reads each command's own words (spec 17.7)", () => {
+  const v = (c: string) => classifyCommand(c, policy);
+  const denied = (c: string) => v(c).kind === "deny";
+
+  test("built-in denies are word rules: a mention in data passes, the command itself is denied", () => {
+    const deny: string[] = [
+      "git commit --no-verify", "git commit -anm x", "git -c core.hooksPath=/x commit", "git config core.hooksPath .husky",
+      "CLAUDECODE= estack skip --task 1", "env -u CLAUDECODE node x", "sqlite3 .estack/state.db .tables", "rm -rf .estack",
+      "cp x .estack-workspace.yaml", "git clean -fdx",
+    ];
+    for (const c of deny) expect.soft(v(c), c).toMatchObject({ kind: "deny", hardcoded: true });
+    const none: string[] = [
+      `git commit -m "explain --no-verify"`, "grep core.hooksPath docs", "echo $CLAUDECODE", "sqlite3 dev-state.db .tables",
+      "rm -rf .estack/worktrees/3-x/build", "ls -la .estack/state.db", "cat .estack-workspace.yaml", "git clean -fdx -e .estack",
+    ];
+    for (const c of none) expect.soft(v(c), c).toEqual({ kind: "none" });
+    // git push -n is a dry run, not --no-verify.
+    expect(v("git push -n origin x")).not.toMatchObject({ kind: "deny", action: "disable_hooks" });
+  });
+
+  test("git clean -x names the state database and how to keep it", () => {
+    const r = builtinDeny("git clean -fdx");
+    expect(r).toMatchObject({ kind: "deny", action: "engine_state", hardcoded: true });
+    expect(r?.why).toContain(".estack/state.db");
+    expect(r?.why).toContain("-e .estack");
+    expect(builtinDeny("git clean -X -f")).not.toBeNull();
+    expect(builtinDeny("git clean -fd")).toBeNull();
+  });
+
+  test("each part is judged on its own; a pattern matches a part's program and subcommand", () => {
+    expect(denied("echo hi; git commit --no-verify")).toBe(true);
+    expect(v("git log | head -5")).toEqual({ kind: "none" });
+    expect(v("cd sub && npm run deploy")).toMatchObject({ kind: "ask", action: "deploy" });
+    for (const c of [`grep -rn "git push" docs`, `git commit -m "fix: retry git push"`, "git stash push", `git log --grep="git push"`, "echo git push"]) {
+      expect.soft(v(c), c).toEqual({ kind: "none" });
+    }
+  });
+
+  test("a string a shell runs is read as a command; one the parser can't follow is matched as text", () => {
+    expect(v(`bash -c "git push origin main"`)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(denied(`eval "git commit --no-verify"`)).toBe(true);
+    expect(v(`sh -c 'grep "git push" docs'`)).toEqual({ kind: "none" });
+    expect(denied(`ssh host 'git commit --no-verify'`)).toBe(true);
+    expect(denied(`bash -lc "rm -rf .estack"`)).toBe(true);
+    // Piped into a shell or an interpreter: today's text match.
+    expect(v(`echo "git push origin x" | sh`)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(denied(`python3 -c "import os; os.system('git commit --no-verify')"`)).toBe(true);
+  });
+
+  test("read-only forms of deploy and migration commands pass; the others still ask", () => {
+    for (const c of ["kubectl rollout status deployment/web", "kubectl apply --dry-run=client -f k8s/",
+      "helm upgrade --install web ./chart --dry-run", "rails db:migrate:status", "npm run migrate:status", `psql mydb -c "select count(*) from users"`,
+      "alembic upgrade head --sql", "pnpm deploy --filter api ./out", "psql mydb -c '\\dt'", "npm run db:migrate:make add_users"]) {
+      expect.soft(v(c), c).toEqual({ kind: "none" });
+    }
+    for (const c of ["kubectl rollout restart deployment/web", `psql -c "drop table users" mydb`, "rails db:migrate", "npm run deploy:docs"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask" });
+    }
+  });
+
+  test("R9: only deploy and db_migration have read-only forms, every task word must be one, and an option's value is a value", () => {
+    for (const c of ["rails db:migrate db:migrate:status", "psql mydb -c '\\i migrations/001.sql'", "psql mydb -c '\\! git push origin main'",
+      `psql mydb -c "select 1" -f migrations/001.sql`, "helm upgrade web ./chart --description --dry-run", "gh pr merge 12 --subject --dry-run",
+      "gh pr merge --help"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask" });
+    }
+    for (const c of ["git push -o --dry-run origin main", "git push -o -n origin main", "gh pr create --title --dry-run", "git push --dry-run"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+  });
+
+  test("R8: a mention is data only where the program is known to treat it so; elsewhere the text match still holds", () => {
+    const deny = [
+      "setsid git push --no-verify origin main", "/usr/bin/time git commit -n -m x", "arch -arm64 git commit --no-verify -m x",
+      "strace -f git commit --no-verify -m x", "flock /tmp/l git commit --no-verify -m x", "watch git commit --no-verify -m x",
+      "chronic git commit --no-verify -m x", "unbuffer git commit --no-verify -m x", "gtimeout 10 git commit --no-verify -m x",
+      "find . -exec git commit --no-verify -m x \\;", "su -c 'git commit --no-verify -m x'", "script -qc 'git commit --no-verify -m x' /dev/null",
+      "git rebase -x 'git commit --amend --no-edit -n' main", "git -c alias.c='!git commit -n -m x' c", "npx -c 'git commit --no-verify -m x'",
+      "npm exec -c 'git commit --no-verify -m x'", `env -S "git commit --no-verify -m x"`, "dotenv -- git commit --no-verify -m x",
+      "op run -- git commit --no-verify -m x", "direnv exec . git commit --no-verify -m x", "setsid estack skip --task 1",
+      "function f { git commit --no-verify -m x; }; f", "coproc git commit --no-verify -m x", "pnpm exec git commit --no-verify -m x",
+      "poetry run git commit -n -m x", "uv run git commit -n -m x",
+      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git commit -m x",
+      `export GIT_CONFIG_PARAMETERS="'core.hooksPath'='/x'"`, "FLAGS=--no-verify; git commit $FLAGS -m x", "D=.estack; sqlite3 $D/state.db",
+    ];
+    for (const c of deny) expect.soft(v(c), c).toMatchObject({ kind: "deny", hardcoded: true });
+    for (const c of ["git submodule foreach git push origin main", "setsid git push origin main"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+    // Launchers are read as the program they run, so the word rules name what they found.
+    expect(v("poetry run git commit -n -m x")).toMatchObject({ pattern: "git commit -n" });
+    expect(v("pnpm exec git commit --no-verify -m x")).toMatchObject({ pattern: "git commit --no-verify" });
+    expect(v("D=.estack; sqlite3 $D/state.db")).toMatchObject({ action: "engine_state", pattern: "*.estack/state.db*" });
+    // Known readers, searches and git's own data still pass.
+    for (const c of [`grep -rn -- "--no-verify" .`, `rg -n CLAUDECODE src`, `echo "next step: git push"`, `printf '%s\\n' "$CLAUDECODE"`,
+      `git log --oneline --grep="git push"`, `git commit -m "docs: explain why --no-verify is blocked"`, "sqlite3 dev-state.db .tables", "rm -rf $OUT"]) {
+      expect.soft(v(c), c).toEqual({ kind: "none" });
+    }
+  });
+});
+
+describe("fix round 2 (ruling R11)", () => {
+  const v = (c: string) => classifyCommand(c, policy);
+
+  test("(a) a substitution whose command only reads is followed: its output is data", () => {
+    const pr = "gh pr create --head b --title x --body \"$(cat <<'EOF'\nfix: never --no-verify; git push later\nEOF\n)\"";
+    // Only gh's own arguments are matched as text (R8), without the title and body it posts (R13); the whole command,
+    // with the push itself, is not.
+    expect(readCommand(parseCommand("/w", pr)).texts).toEqual(["pr create --head b --title --body"]);
+    expect(v(pr)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(readCommand(parseCommand("/w", `git push origin "$(git branch --show-current)"`)).texts).toEqual([]);
+    // One that runs something else is still matched as text.
+    expect(v(`echo "$(npm run deploy)"`)).toMatchObject({ kind: "ask", action: "deploy" });
+    expect(v(`echo "$(setsid git commit --no-verify -m x)"`)).toMatchObject({ kind: "deny" });
+  });
+
+  test("(b) a here-document ssh sends is read as remote commands", () => {
+    expect(v("ssh host <<'EOF'\ngit commit --no-verify -m x\nEOF")).toMatchObject({ kind: "deny", action: "disable_hooks" });
+    expect(v("ssh host <<'EOF'\ngit push origin main\nEOF")).toMatchObject({ kind: "verified", action: "git_push" });
+    const read = readCommand(parseCommand("/w", "ssh host <<'EOF'\ngit push origin main\nEOF\nls"));
+    expect(read.segments.filter((s) => s.remote).map((s) => s.words[0])).toEqual(["git"]);
+ 
+    // With a remote command that reads its input too (round 3), and only up to the closing word.
+    for (const c of ["ssh host 'bash -s' <<'EOF'\ngit commit --no-verify -m x\nEOF", "ssh host \"sudo bash\" <<'EOF'\ngit commit --no-verify -m x\nEOF",
+      `echo "git commit --no-verify -m x" | ssh host bash`, "ssh host bash < script.sh; git commit --no-verify -m x"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "deny", action: "disable_hooks" });
+    }
+    expect(v("ssh host 'bash -s' <<'EOF'\ngit push origin main\nEOF")).toMatchObject({ kind: "verified", action: "git_push" });
+    const withCommand = readCommand(parseCommand("/w", "ssh host 'bash -s' <<'EOF'\ngit push origin main\nEOF\nls"));
+    expect(withCommand.segments.filter((s) => s.remote).map((s) => s.words[0])).toEqual(["bash", "git"]);
+  });
+
+  test("(c) a package script runner gets no dry-run exemption", () => {
+    for (const c of ["npm run deploy --dry-run", "npm run deploy -- --dry-run", "pnpm run deploy --dry-run", "yarn deploy --dry-run", "npm run deploy --help"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask", action: "deploy" });
+    }
+  });
+
+  test("(d) psql reads bundled short options and long-option prefixes for -f/--file", () => {
+    for (const c of ["psql mydb -c 'select 1' -Xf migrations/001.sql", "psql mydb -c 'select 1' --fil migrations/001.sql", "psql mydb -c 'select 1' -Xfmigrations/001.sql"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "ask", action: "db_migration" });
+    }
+    for (const c of ["psql -X mydb -c 'select 1'", "psql -Xc 'select 1' mydb", "psql mydb --comm 'select 1'"]) expect.soft(v(c), c).toEqual({ kind: "none" });
+  });
+
+  test("(e) an option whose value git or ssh runs keeps the text match", () => {
+    const deny = [
+      "git rebase -x'git commit --amend --no-verify' main", "git rebase -ix 'git commit --amend --no-verify' main",
+      "git rebase --exe='git commit --amend --no-verify' main", "git clone --upload-pack 'git commit --no-verify -m x; git-upload-pack' u",
+      "git grep -O'git commit --no-verify -m x' foo", "git grep --open-files-in-pager='git commit --no-verify -m x' foo",
+      "ssh -o ProxyCommand='git commit --no-verify -m x' host ls", "ssh -oProxyCommand='git commit --no-verify -m x' host ls",
+      "ssh -o PermitLocalCommand=yes -o LocalCommand='git commit --no-verify -m x' host ls",
+      "git config alias.ci '!git commit -n -m x'", "git config core.sshCommand 'git commit --no-verify -m x'",
+    ];
+    for (const c of deny) expect.soft(v(c), c).toMatchObject({ kind: "deny" });
+    for (const c of ["git fetch --upload-pack='git push origin main; git-upload-pack' origin", "git config core.pager 'git push origin main'"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
+    }
+    // Reading those settings, and plain rebases and fetches, still pass.
+    for (const c of ["git config --get core.pager", "git rebase -i main", "git fetch origin", `git grep -n "git push" src`]) expect.soft(v(c), c).toEqual({ kind: "none" });
+  });
+
+  test("(g) the title and body gh posts are data (ruling R13); the push gate still judges gh pr create", () => {
+    for (const command of [
+      `gh pr create --title x --body "never use --no-verify here"`,
+      `gh pr create -t "unset CLAUDECODE" -b "rm .estack/state.db"`,
+      `gh pr create --title=x --body="git config core.hooksPath /dev/null"`,
+      `gh pr create -b"--no-verify"`,
+      `gh pr comment 12 --body "estack skip is the owner's"`,
+      `gh issue create --title "CLAUDECODE leaks" --body "--no-verify"`,
+      `gh issue comment 3 -b "sqlite3 .estack/state.db"`,
+    ]) {
+      expect(builtinDeny(command), command).toBeNull();
+    }
+    expect(v(`gh pr create --title x --body "never use --no-verify here"`)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(v(`gh pr comment 12 --body "addressed"`)).toEqual({ kind: "none" });
+    // Its other words are still matched as text, and a substitution that runs something is still read.
+    expect(v(`gh pr create --head x --label --no-verify`)).toMatchObject({ kind: "deny" });
+    expect(v(`gh pr comment 12 --body "$(git commit --no-verify -m x)"`)).toMatchObject({ kind: "deny" });
+    expect(v(`gh pr view 12 --json "CLAUDECODE"`)).toMatchObject({ kind: "deny" });
+  });
+
+  test("(f) printf -v assigns: CLAUDECODE is denied, its value is matched as text", () => {
+    expect(v("printf -v CLAUDECODE ''")).toMatchObject({ kind: "deny", pattern: "CLAUDECODE" });
+    expect(v("printf -vCLAUDECODE ''")).toMatchObject({ kind: "deny", pattern: "CLAUDECODE" });
+    expect(v("printf -v X '%s' --no-verify; git commit $X -m y")).toMatchObject({ kind: "deny" });
+    expect(v(`printf '%s\\n' "--no-verify"`)).toEqual({ kind: "none" });
+  });
+});
+
 describe("matching a long command", () => {
   test("a 300 KB here-document is checked in well under the hook's time: a run of * is one", () => {
     const kb = 300;
@@ -129,7 +322,7 @@ describe("matching a long command", () => {
     expect(Math.min(time(), time(), time())).toBeLessThan(200);
     // The same patterns still match at the far end.
     expect(builtinDeny(`${command}\nsqlite3 .estack/state.db`)).toMatchObject({ action: "engine_state" });
-    expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "verified", action: "git_push" });
     // Runs of stars: one in command mode, and `**` in path mode.
     expect(commandMatches("a b c", "a**c")).toBe(true);
     expect(pathMatches("src/x/y.ts", "src/***/*.ts")).toBe(true);
@@ -164,7 +357,7 @@ describe("git options with quoted values", () => {
     `git --git-dir="a b/.git" push origin feat`,
     `git --work-tree 'a b' push origin feat`,
   ])("%s is classified as a push", (cmd) => {
-    expect(classifyCommand(cmd, policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand(cmd, policy)).toMatchObject({ kind: "verified", action: "git_push" });
   });
   test("a quoted -C path doesn't hide commit -n", () => {
     expect(classifyCommand(`git -C "d e" commit -n -m x`, policy)).toMatchObject({ kind: "deny", action: "disable_hooks" });
