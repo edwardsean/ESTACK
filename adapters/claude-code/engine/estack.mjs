@@ -37390,7 +37390,7 @@ function activityAfter(e, h) {
 }
 var STALE_PLAN_MS = 24 * 3600 * 1e3;
 function pendingHandovers(e, checkout, opts = {}) {
-  const rows = e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all().map(toHandover).filter((h) => opts.includeAuto === true || !h.auto);
+  const rows = e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all().map(toHandover);
   const newestSession = /* @__PURE__ */ new Map();
   for (const h of rows) if (h.kind === "session") newestSession.set(h.from_session, h);
   const sessions = [...newestSession.values()];
@@ -37403,7 +37403,7 @@ function pendingHandovers(e, checkout, opts = {}) {
     if (h.body.plan.length === 0) return false;
     return activityAfter(e, h) === null && e.now().getTime() - Date.parse(h.created_at) < STALE_PLAN_MS;
   });
-  return [...live, ...tasks].filter((h) => checkout === void 0 || savedIn(e, h) === checkout).sort((a, b) => a.id - b.id);
+  return [...live, ...tasks].filter((h) => opts.includeAuto === true || !h.auto).filter((h) => checkout === void 0 || savedIn(e, h) === checkout).sort((a, b) => a.id - b.id);
 }
 function savedIn(e, h) {
   if (h.checkout) return h.checkout;

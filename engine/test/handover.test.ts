@@ -267,9 +267,9 @@ describe("handover assembly", () => {
     const a = start(e, dir);
     saveSessionHandover(e, { goal: "ship X" }, cto);
     saveSessionHandover(e, {}, cto, true);
-    expect(pendingHandovers(e)).toHaveLength(1);
+    expect(pendingHandovers(e, undefined, { includeAuto: true })).toHaveLength(1);
     e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(a.task.id);
-    expect(pendingHandovers(e)).toEqual([]);
+    expect(pendingHandovers(e, undefined, { includeAuto: true })).toEqual([]);
     expect(code(() => consumeHandover(e, fresh))).toBe("NO_TASK");
     // with plan items left it is still worth resuming
     saveSessionHandover(e, { goal: "ship X", plan: ["do Y"] }, cto);
@@ -717,6 +717,31 @@ describe("handover offers go only where they belong", () => {
     expect(text).not.toContain("Call the resume tool now");
     expect(text).toContain(`a #${row.handover.id} from hq1-sess`);
     expect(text).toContain("estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).");
+  });
+
+  test("an older manual handover the session's automatic one replaced is not offered", () => {
+    const { dir } = setup();
+    const clock = { t: Date.parse("2026-12-05T00:00:00Z") };
+    const deps = { exec: fakeExec({}), now: () => new Date(clock.t) };
+    const e = openEngine(dir, deps);
+    const t = start(e, dir, S1);
+    saveSessionHandover(e, { goal: "old" }, S1, false, dir);
+    logEvent(e, S1, "evidence", t.task.id, { step: "plan" });
+    e.db.close();
+    precompact(dir, "s1");
+    clock.t += 11 * 60 * 1000;
+    const out = (runHook("session-start", { hook_event_name: "SessionStart", session_id: "s2", cwd: dir, source: "startup" },
+      { ...deps, projectDir: dir }) as any).hookSpecificOutput.additionalContext as string;
+    expect(out).not.toContain("Call the resume tool now");
+    expect(out).not.toContain("goal: old");
+  });
+
+  test("a manual task handover covered by a newer automatic session row is not offered", () => {
+    const { dir, e } = setup();
+    const t = start(e, dir, S1);
+    saveTaskHandover(e, t.task.id, {}, S1);
+    saveSessionHandover(e, { goal: "g" }, S1, true, dir);
+    expect(pendingHandovers(e)).toEqual([]);
   });
 
   test("resume with a feature's task_id binds its open workers", () => {

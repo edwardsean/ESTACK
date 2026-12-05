@@ -312,8 +312,7 @@ export const STALE_PLAN_MS = 24 * 3600 * 1000;
  * left out unless `includeAuto` is set (for a listing, or a resume that names the row).
  */
 export function pendingHandovers(e: Engine, checkout?: string, opts: { includeAuto?: boolean } = {}): Handover[] {
-  const rows = (e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all() as unknown as Row[]).map(toHandover)
-    .filter((h) => opts.includeAuto === true || !h.auto);
+  const rows = (e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all() as unknown as Row[]).map(toHandover);
   const newestSession = new Map<string, Handover>();
   for (const h of rows) if (h.kind === "session") newestSession.set(h.from_session, h);
   const sessions = [...newestSession.values()];
@@ -328,7 +327,9 @@ export function pendingHandovers(e: Engine, checkout?: string, opts: { includeAu
     // Plan items but no open task: worth resuming only while the old session went quiet right after saving it.
     return activityAfter(e, h) === null && e.now().getTime() - Date.parse(h.created_at) < STALE_PLAN_MS;
   });
-  return [...live, ...tasks].filter((h) => checkout === undefined || savedIn(e, h) === checkout).sort((a, b) => a.id - b.id);
+  // Newest and coverage are decided over every row, so an automatic row still supersedes what it replaced; then it is dropped.
+  return [...live, ...tasks].filter((h) => opts.includeAuto === true || !h.auto)
+    .filter((h) => checkout === undefined || savedIn(e, h) === checkout).sort((a, b) => a.id - b.id);
 }
 
 /** The checkout a handover belongs to. Rows saved before schema 4 fall back to the task's worktree, or the main checkout. */
