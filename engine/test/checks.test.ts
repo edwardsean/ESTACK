@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openEngine, type Engine } from "../src/engine";
@@ -73,6 +73,22 @@ describe("runCheck", () => {
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(r.timed_out).toBe(true);
     expect(r.ok).toBe(false);
+  });
+
+  test("a timed-out check leaves nothing running", () => {
+    const { e, id } = setup({ test: "sleep 37 & sleep 37; wait" });
+    toTest(e, id);
+    const running = () => spawnSync("pgrep", ["-f", "sleep 37"], { encoding: "utf8" }).stdout.trim();
+    try {
+      const r = runCheck(e, { task_id: id, step: "test", actor: cto, timeout_ms: 1000 });
+      expect(r.timed_out).toBe(true);
+      // A killed process can take a moment to leave the process table.
+      const until = Date.now() + 2000;
+      while (running() !== "" && Date.now() < until) spawnSync("sleep", ["0.1"]);
+      expect(running()).toBe("");
+    } finally {
+      spawnSync("pkill", ["-KILL", "-f", "sleep 37"]);
+    }
   });
 
   test("the command comes from policy, not the caller", () => {

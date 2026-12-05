@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, test } from "vitest";
 import { runHook } from "../src/hooks";
@@ -358,6 +359,45 @@ describe("mcp server", () => {
       { kind: "file", target: "src/a.ts", task_id: t1.id, title: "One" },
       { kind: "new_symbol", target: "parseMoney", task_id: t1.id, title: "One" }]);
     expect(all.kept_worktrees).toEqual([]);
+  });
+
+  test("a slow check does not hold other calls", async () => {
+    const dir = initedRepo();
+    const p = join(dir, ".estack", "policy.yaml");
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}test:.*$/m, '  test:   "sleep 4"'));
+    // The session's real server: the built bundle over stdio. No hook runs here, so each call carries its actor.
+    const client = new Client({ name: "test", version: "0" });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: ["--no-warnings", join(__dirname, "../../adapters/claude-code/engine/estack.mjs"), "mcp"],
+      cwd: dir, env: process.env as Record<string, string>, stderr: "pipe",
+    }));
+    try {
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+        return { isError: r.isError === true, text: r.content[0].text, at: Date.now() };
+      };
+      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: A });
+      expect(started.isError, started.text).toBe(false);
+      const id = JSON.parse(started.text).task.id;
+      const db = new DatabaseSync(join(dir, ".estack", "state.db"));
+      try { db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name IN ('plan', 'reuse_check', 'implement')").run(id); } finally { db.close(); }
+
+      const checking = call("run_check", { task_id: id, step: "test", actor: A });
+      await new Promise((r) => setTimeout(r, 300));
+      const status = await call("status", { actor: A });
+      const checked = await checking;
+      expect(status.isError, status.text).toBe(false);
+      expect(checked.isError, checked.text).toBe(false);
+      expect(JSON.parse(checked.text).check.ok).toBe(true);
+      expect(checked.at - status.at).toBeGreaterThanOrEqual(2000);
+
+      // The check runs outside the server, behind the same self-check: unstamped, it is HOOKS_OFF.
+      const unstamped = await call("run_check", { task_id: id, step: "verify" });
+      expect(unstamped.isError).toBe(true);
+      expect(unstamped.text).toMatch(/^HOOKS_OFF:/);
+    } finally {
+      await client.close();
+    }
   });
 });
 

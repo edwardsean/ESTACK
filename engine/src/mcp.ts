@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -6,7 +7,7 @@ import { refreshStatus } from "./outcomes";
 import { activeClaims, allowEdit, claimStatus, claimSymbol, keptWorktrees, strayWorktrees } from "./claims";
 import { runCheck } from "./checks";
 import { openEngine, type Engine } from "./engine";
-import type { Exec } from "./exec";
+import { runningBundle, type Exec } from "./exec";
 import {
   consumeHandover, consumeWorkspaceHandover, newestRow, saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, type Handover, type MemberHandover,
 } from "./handover";
@@ -83,17 +84,128 @@ export function checkStamped(tool: string, actor: Actor | undefined): string | n
   return `hooks may be off: ${HOOKS_OFF_MESSAGE}`;
 }
 
-export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date } = {}): McpServer {
-  const server = new McpServer({ name: "estack", version: "0.1.0" });
+type Deps = { exec?: Exec; now?: () => Date };
+interface ToolDef { description: string; inputSchema: z.ZodRawShape }
+type Handler = (args: unknown) => Result;
 
+const codeToolDef = (argName: string, description: string, argHelp: string): ToolDef => ({
+  description,
+  inputSchema: {
+    [argName]: z.string().describe(argHelp),
+    task_id: z.number().int().optional(), cwd: z.string().optional().describe("the caller's working directory (stamped by the hook)"),
+    repo: repoSchema, actor: actorSchema,
+  },
+});
+/** The argument each code-map tool takes its query from. */
+const CODE_ARG: Record<CodeTool, string> = { context_for: "area", find_existing: "description", who_uses: "symbol" };
+
+/** Every engine tool's description and arguments, in the order the server lists them. */
+const TOOLS: Record<string, ToolDef> = {
+  start_task: {
+    description: "Start a task of a policy-defined type; its steps are created in order.",
+    inputSchema: {
+      title: z.string().optional(), type: z.string().optional(), goal: z.string().optional(), done_check: z.string().optional(),
+      branch: z.string().optional(),
+      area: z.union([z.string(), z.array(z.string())]).optional().describe("the folders or files you will change, relative to the checkout root or absolute; with the code map on, the first one's context is returned"),
+      worktree: z.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag"),
+      parent_task_id: z.number().int().optional().describe("the feature this task is a worker of"),
+      group: z.string().optional(), task_id: z.number().int().optional().describe("start this planned task instead of making a new one"),
+      feature_key: z.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
+      cwd: z.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
+      repo: repoSchema, actor: actorSchema,
+    },
+  },
+  context_for: codeToolDef("area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute"),
+  find_existing: codeToolDef("description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words"),
+  who_uses: codeToolDef("symbol", "Code map: who calls or imports a symbol (name, or path::name).", "symbol name, or path::name"),
+  dismiss_duplicate: {
+    description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
+    inputSchema: { duplicate_id: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
+  },
+  plan_tasks: {
+    description: "Record the worker tasks of a feature you own before starting them: each task's areas, the helpers it will add, and what it depends on. Returns the overlaps between tasks and with existing helpers.",
+    inputSchema: {
+      parent_task_id: z.number().int().describe("the feature these tasks belong to"),
+      tasks: z.array(z.object({
+        title: z.string(), type: z.string(), goal: z.string(), done_check: z.string(),
+        area: z.array(z.string()).describe("the folders or files the task will change, relative to the checkout root or absolute; \".\" is the whole repository"),
+        adds: z.array(z.string()).optional().describe("names of shared helpers the task plans to add"),
+        depends_on: z.array(z.union([z.number().int(), z.string()])).optional().describe('task ids, or "#2" for the second task in this batch'),
+        group: z.string().optional().describe("tasks in one group are one piece of work and never overlap each other"),
+      })),
+      repo: repoSchema, actor: actorSchema,
+    },
+  },
+  accept_overlap: {
+    description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
+    inputSchema: { a: z.number().int(), b: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
+  },
+  withdraw_task: {
+    description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
+    inputSchema: { task_id: z.number().int(), repo: repoSchema, actor: actorSchema },
+  },
+  status: {
+    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
+    inputSchema: { task_id: z.number().int().optional(), repo: repoSchema, actor: actorSchema },
+  },
+  claim_status: {
+    description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
+    inputSchema: { path: z.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema },
+  },
+  allow_edit: {
+    description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
+    inputSchema: { task_id: z.number().int().describe("the task that may edit"), path: z.string(), reason: z.string(), repo: repoSchema, actor: actorSchema },
+  },
+  claim_symbol: {
+    description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
+    inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
+  },
+  complete_step: {
+    description: "Complete the task's next step with evidence of the kind that step requires.",
+    inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
+  },
+  run_check: {
+    description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
+    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
+  },
+  handover: {
+    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
+    inputSchema: {
+      task_id: z.number().int().optional(),
+      goal: z.string().optional().describe("the owner's goal for the session"),
+      plan: z.array(z.string()).optional().describe("remaining work not yet started as a task"),
+      decisions: z.array(z.object({ what: z.string(), why: z.string() })).optional(),
+      open_questions: z.array(z.string()).optional(),
+      files: z.array(z.string()).optional().describe("files to re-read that git cannot see"),
+      workers_done: z.boolean().optional().describe("override the check that no worker is mid-task"),
+      cwd: z.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
+      repo: repoSchema, actor: actorSchema,
+    },
+  },
+  resume: {
+    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session. From a workspace folder it takes one session's handover in every repository; handover_id then comes with repo.",
+    inputSchema: {
+      task_id: z.number().int().optional(),
+      handover_id: z.number().int().optional().describe("the handover the owner chose, from the start-of-session list (from a workspace folder, with its repo)"),
+      cwd: z.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
+      repo: repoSchema, actor: actorSchema,
+    },
+  },
+};
+
+/**
+ * Every tool's handler, shared by the MCP server and `estack tool`, so both apply the same checks and give the same
+ * result. Each call opens the engine in `cwd` (or the member an HQ call names) and closes it again.
+ */
+export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handler> {
   /**
    * Open the engine for one call, run fn, always close the database, and turn every failure into an isError result.
    * The server's place is looked up on every call. In HQ the call runs in the member `repo` names and its result carries
    * `repo`, unless `whole` takes it for the whole workspace. `mine` names the task the call changes, if any: the caller's
    * session must own or be bound to it (NOT_YOURS), checked before the tool runs. A repository session's `repo` must name its own repository.
    */
-  function tool<A extends { actor?: Actor; repo?: string }>(name: string, fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>, mine?: (a: A) => number | undefined) {
-    return (args: A): Result => {
+  function tool<A extends { actor?: Actor; repo?: string }>(name: string, fn: (e: Engine, args: A, actor: Actor, hq: InMember) => unknown, whole?: WholeWorkspace<A>, mine?: (a: A) => number | undefined): Handler {
+    return ((args: A): Result => {
       let e: Engine | undefined;
       try {
         const actor = args.actor ?? { session_id: "unknown" };
@@ -134,7 +246,7 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
       } finally {
         try { e?.db.close(); } catch { /* nothing useful to do */ }
       }
-    };
+    }) as Handler;
   }
 
   /**
@@ -152,186 +264,162 @@ export function createServer(cwd: string, deps: { exec?: Exec; now?: () => Date 
     }
   }
 
-  server.registerTool("start_task", {
-    description: "Start a task of a policy-defined type; its steps are created in order.",
-    inputSchema: {
-      title: z.string().optional(), type: z.string().optional(), goal: z.string().optional(), done_check: z.string().optional(),
-      branch: z.string().optional(),
-      area: z.union([z.string(), z.array(z.string())]).optional().describe("the folders or files you will change, relative to the checkout root or absolute; with the code map on, the first one's context is returned"),
-      worktree: z.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag"),
-      parent_task_id: z.number().int().optional().describe("the feature this task is a worker of"),
-      group: z.string().optional(), task_id: z.number().int().optional().describe("start this planned task instead of making a new one"),
-      feature_key: z.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
-      cwd: z.string().optional().describe("the caller's working directory; its worktree becomes the task's (stamped by the hook)"),
-      repo: repoSchema, actor: actorSchema,
-    },
-  }, tool("start_task", (e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
-    const area = typeof a.area === "string" ? [a.area] : a.area;
-    // A feature's key is checked for form, then against other sessions' features (R20). A worker or a planned task
-    // inherits its feature's key, which startTask checks, so it opens no other member.
-    if (a.feature_key !== undefined && a.parent_task_id === undefined && a.task_id === undefined) {
-      checkFeatureKey(a.feature_key);
-      refuseTakenKey(e, a.feature_key, actor, hq);
-    }
-    // From HQ the caller's checkout is the member's main checkout, and the task always gets its own worktree.
-    const v = startTask(e, {
-      title: a.title, type: a.type, goal: a.goal, done_check: a.done_check, branch: a.branch, cwd: hq ? hq.member.root : a.cwd, actor,
-      worktree: hq ? true : a.worktree, parent_task_id: a.parent_task_id, area, group: a.group, task_id: a.task_id,
-      feature_key: a.feature_key, workspace: hq ? hq.workspace.root : null,
-    });
-    // A planned task started by id alone gets the context of the first area it was planned with.
-    const stored = e.db.prepare("SELECT path FROM task_areas WHERE task_id = ? ORDER BY rowid LIMIT 1").get(v.task.id) as { path: string } | undefined;
-    const first = area?.[0] ?? (stored ? stored.path || "." : undefined);
-    return { ...v, feature_key: v.task.feature_key, ...taskContext(e, v, first, actor) };
-  }));
+  const codeTool = (name: CodeTool) => tool(name, (e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor, hq) =>
+    runCodeQuery(e, { tool: name, arg: String(a[CODE_ARG[name]]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id }));
 
-  const codeTool = (name: CodeTool, argName: string, description: string, argHelp: string) =>
-    server.registerTool(name, {
-      description,
-      inputSchema: {
-        [argName]: z.string().describe(argHelp),
-        task_id: z.number().int().optional(), cwd: z.string().optional().describe("the caller's working directory (stamped by the hook)"),
-        repo: repoSchema, actor: actorSchema,
+  return {
+    start_task: tool("start_task", (e, a: { title?: string; type?: string; goal?: string; done_check?: string; branch?: string; area?: string | string[]; cwd?: string; worktree?: boolean; parent_task_id?: number; group?: string; task_id?: number; feature_key?: string; actor?: Actor }, actor, hq) => {
+      const area = typeof a.area === "string" ? [a.area] : a.area;
+      // A feature's key is checked for form, then against other sessions' features (R20). A worker or a planned task
+      // inherits its feature's key, which startTask checks, so it opens no other member.
+      if (a.feature_key !== undefined && a.parent_task_id === undefined && a.task_id === undefined) {
+        checkFeatureKey(a.feature_key);
+        refuseTakenKey(e, a.feature_key, actor, hq);
+      }
+      // From HQ the caller's checkout is the member's main checkout, and the task always gets its own worktree.
+      const v = startTask(e, {
+        title: a.title, type: a.type, goal: a.goal, done_check: a.done_check, branch: a.branch, cwd: hq ? hq.member.root : a.cwd, actor,
+        worktree: hq ? true : a.worktree, parent_task_id: a.parent_task_id, area, group: a.group, task_id: a.task_id,
+        feature_key: a.feature_key, workspace: hq ? hq.workspace.root : null,
+      });
+      // A planned task started by id alone gets the context of the first area it was planned with.
+      const stored = e.db.prepare("SELECT path FROM task_areas WHERE task_id = ? ORDER BY rowid LIMIT 1").get(v.task.id) as { path: string } | undefined;
+      const first = area?.[0] ?? (stored ? stored.path || "." : undefined);
+      return { ...v, feature_key: v.task.feature_key, ...taskContext(e, v, first, actor) };
+    }),
+
+    context_for: codeTool("context_for"),
+    find_existing: codeTool("find_existing"),
+    who_uses: codeTool("who_uses"),
+
+    dismiss_duplicate: tool("dismiss_duplicate", (e, a: { duplicate_id: number; reason: string; actor?: Actor }, actor) =>
+      dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })),
+
+    plan_tasks: tool("plan_tasks", (e, a: { parent_task_id: number; tasks: PlanTaskInput[]; actor?: Actor }, actor) =>
+      planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })),
+
+    accept_overlap: tool("accept_overlap", (e, a: { a: number; b: number; reason: string; actor?: Actor }, actor) => {
+      acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
+      return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
+    }),
+
+    withdraw_task: tool("withdraw_task", (e, a: { task_id: number; actor?: Actor }, actor) => {
+      const { worktree } = withdrawTask(e, a.task_id, actor);
+      return { ...getTask(e, a.task_id), worktree };
+    }),
+
+    status: tool("status", (e, a: { task_id?: number; repo?: string; actor?: Actor }, actor) => {
+      refreshStatus(e);
+      const mark = (v: TaskView) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
+      return a.task_id !== undefined ? mark(getTask(e, a.task_id))
+        : { tasks: listOpen(e).map(mark), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
+    }, { when: (a) => a.repo === undefined && a.task_id === undefined, run: (ws, _a, actor) => workspaceStatus(ws, deps, actor.session_id) }),
+
+    claim_status: tool("claim_status", (e, a: { path: string; actor?: Actor }) => claimStatus(e, a.path)),
+
+    allow_edit: tool("allow_edit", (e, a: { task_id: number; path: string; reason: string; actor?: Actor }, actor) => {
+      allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
+      return { allowed: { task_id: a.task_id, path: a.path } };
+    }),
+
+    claim_symbol: tool("claim_symbol", (e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
+      claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), undefined, (a) => a.task_id),
+
+    complete_step: tool("complete_step", (e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
+      completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), undefined, (a) => a.task_id),
+
+    run_check: tool("run_check", (e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
+      const check = runCheck(e, {
+        task_id: a.task_id, step: a.step, actor,
+        timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
+      });
+      return { check, task: getTask(e, a.task_id) };
+    }, undefined, (a) => a.task_id),
+
+    handover: tool("handover", (e, a: HandoverArgs, actor) => {
+      const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
+      const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
+      return { ...h, next: HANDOVER_SAVED };
+    }, {
+      // From HQ a session handover goes into the members the session works in (section 16).
+      when: (a) => a.task_id === undefined,
+      run: (ws, a, actor) => {
+        const { task_id: _t, actor: _actor, cwd: _cwd, repo: _repo, ...input } = a;
+        return { handovers: saveWorkspaceHandover(ws, deps, input, actor, false).map(withRepo), next: HANDOVER_SAVED };
       },
-    }, tool(name, (e, a: { task_id?: number; cwd?: string; actor?: Actor } & Record<string, unknown>, actor, hq) =>
-      runCodeQuery(e, { tool: name, arg: String(a[argName]), actor, cwd: hq ? memberCwd(hq.member, a.cwd) : a.cwd, task_id: a.task_id })));
-  codeTool("context_for", "area", "Code map: what an area (folder or file) defines, what it uses and what uses it. Call it before writing code.", "folder or file path, relative to the checkout root or absolute");
-  codeTool("find_existing", "description", "Code map: find existing functions that already do what you describe, before you write a new one.", "what you are about to write, in plain words");
-  codeTool("who_uses", "symbol", "Code map: who calls or imports a symbol (name, or path::name).", "symbol name, or path::name");
+    }, (a) => a.task_id),
 
-  server.registerTool("dismiss_duplicate", {
-    description: "Dismiss a possible duplicate the post-commit check found, with a reason. Not callable by the task's author.",
-    inputSchema: { duplicate_id: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool("dismiss_duplicate", (e, a: { duplicate_id: number; reason: string; actor?: Actor }, actor) =>
-    dismissDuplicate(e, { id: a.duplicate_id, reason: a.reason, actor })));
+    resume: tool("resume", (e, a: { task_id?: number; handover_id?: number; cwd?: string; repo?: string; actor?: Actor }, actor) => {
+      const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
+      return { handover, views, instructions: resumeInstructions(handover, views.map((view) => ({ view }))) };
+    }, {
+      // From HQ, resume without task_id takes one session's handover across the members; a task's goes to its repo.
+      when: (a) => a.task_id === undefined,
+      run: (ws, a, actor) => {
+        const { handovers, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
+        return {
+          handovers: handovers.map(withRepo), views: views.map(({ repo, view }) => ({ repo, ...view })),
+          instructions: resumeInstructions(newestRow(handovers), views),
+        };
+      },
+    }),
+  };
+}
 
-  server.registerTool("plan_tasks", {
-    description: "Record the worker tasks of a feature you own before starting them: each task's areas, the helpers it will add, and what it depends on. Returns the overlaps between tasks and with existing helpers.",
-    inputSchema: {
-      parent_task_id: z.number().int().describe("the feature these tasks belong to"),
-      tasks: z.array(z.object({
-        title: z.string(), type: z.string(), goal: z.string(), done_check: z.string(),
-        area: z.array(z.string()).describe("the folders or files the task will change, relative to the checkout root or absolute; \".\" is the whole repository"),
-        adds: z.array(z.string()).optional().describe("names of shared helpers the task plans to add"),
-        depends_on: z.array(z.union([z.number().int(), z.string()])).optional().describe('task ids, or "#2" for the second task in this batch'),
-        group: z.string().optional().describe("tasks in one group are one piece of work and never overlap each other"),
-      })),
-      repo: repoSchema, actor: actorSchema,
-    },
-  }, tool("plan_tasks", (e, a: { parent_task_id: number; tasks: PlanTaskInput[]; actor?: Actor }, actor) =>
-    planTasks(e, { parent_task_id: a.parent_task_id, tasks: a.tasks, actor })));
+/** The tools that can run for minutes (a check's command, a worktree's setup): the bundled server runs each call in a child process. */
+const IN_CHILD = new Set(["run_check", "start_task"]);
 
-  server.registerTool("accept_overlap", {
-    description: "Accept an overlap between two tasks you are the CTO of. Between other CTOs' tasks only the owner can (estack allow).",
-    inputSchema: { a: z.number().int(), b: z.number().int(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool("accept_overlap", (e, a: { a: number; b: number; reason: string; actor?: Actor }, actor) => {
-    acceptOverlap(e, { a: a.a, b: a.b, reason: a.reason, by: actorId(actor), owner: false, actor });
-    return { accepted: [Math.min(a.a, a.b), Math.max(a.a, a.b)] };
-  }));
+/**
+ * `estack tool <name>`: one call with the JSON arguments `input`, checked as the server checks them, run by the
+ * handler the server runs.
+ */
+export function runTool(cwd: string, name: string, input: string): { isError: boolean; text: string } {
+  const def = TOOLS[name];
+  let r: Result;
+  if (def === undefined) r = text(`unknown tool ${name}`, true);
+  else {
+    let args: unknown;
+    try { args = JSON.parse(input); } catch { args = undefined; }
+    const parsed = z.object(def.inputSchema).safeParse(args);
+    if (parsed.success) r = toolHandlers(cwd)[name](parsed.data);
+    else r = text(`invalid arguments for ${name}: ${parsed.error.message}`, true);
+  }
+  return { isError: r.isError === true, text: r.content[0].text };
+}
 
-  server.registerTool("withdraw_task", {
-    description: "Cancel a planned task you own that has not started, or retire an open worker of yours that will not be merged (a bakeoff loser, a worker no longer needed): it is cancelled, its claims are released and its worktree is removed, unless it has uncommitted changes (then it is kept).",
-    inputSchema: { task_id: z.number().int(), repo: repoSchema, actor: actorSchema },
-  }, tool("withdraw_task", (e, a: { task_id: number; actor?: Actor }, actor) => {
-    const { worktree } = withdrawTask(e, a.task_id, actor);
-    return { ...getTask(e, a.task_id), worktree };
-  }));
-
-  server.registerTool("status", {
-    description: "Show one task (with task_id), or all open tasks with the active claims, kept worktrees and stray worktrees (engine worktrees no task accounts for). Each task says whether it is yours (mine). A workspace session without repo gets every member's.",
-    inputSchema: { task_id: z.number().int().optional(), repo: repoSchema, actor: actorSchema },
-  }, tool("status", (e, a: { task_id?: number; repo?: string; actor?: Actor }, actor) => {
-    refreshStatus(e);
-    const mark = (v: TaskView) => ({ ...v, mine: ownsTask(e, actor.session_id, v.task.id) });
-    return a.task_id !== undefined ? mark(getTask(e, a.task_id))
-      : { tasks: listOpen(e).map(mark), claims: activeClaims(e), kept_worktrees: keptWorktrees(e), stray_worktrees: strayWorktrees(e) };
-  }, { when: (a) => a.repo === undefined && a.task_id === undefined, run: (ws, _a, actor) => workspaceStatus(ws, deps, actor.session_id) }));
-
-  server.registerTool("claim_status", {
-    description: "Who holds a file, the holder's goal, what it changed in the file (committed and not) and who was allowed in. Use it before deciding on allow_edit.",
-    inputSchema: { path: z.string().describe("the file, relative to the checkout root"), repo: repoSchema, actor: actorSchema },
-  }, tool("claim_status", (e, a: { path: string; actor?: Actor }) => claimStatus(e, a.path)));
-
-  server.registerTool("allow_edit", {
-    description: "Let a task edit a file another task holds. Only the CTO of both tasks can; across CTOs the owner runs estack allow.",
-    inputSchema: { task_id: z.number().int().describe("the task that may edit"), path: z.string(), reason: z.string(), repo: repoSchema, actor: actorSchema },
-  }, tool("allow_edit", (e, a: { task_id: number; path: string; reason: string; actor?: Actor }, actor) => {
-    allowEdit(e, { task_id: a.task_id, path: a.path, reason: a.reason, actor, owner: false });
-    return { allowed: { task_id: a.task_id, path: a.path } };
-  }));
-
-  server.registerTool("claim_symbol", {
-    description: "Claim the name of a shared helper before you write it. Returns the existing helper to reuse, the task that already claimed the name, or claimed.",
-    inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
-  }, tool("claim_symbol", (e, a: { task_id: number; name: string; file: string; actor?: Actor }, actor) =>
-    claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), undefined, (a) => a.task_id));
-
-  server.registerTool("complete_step", {
-    description: "Complete the task's next step with evidence of the kind that step requires.",
-    inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
-  }, tool("complete_step", (e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
-    completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), undefined, (a) => a.task_id));
-
-  server.registerTool("run_check", {
-    description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
-    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
-  }, tool("run_check", (e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
-    const check = runCheck(e, {
-      task_id: a.task_id, step: a.step, actor,
-      timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
+/** Run one call as `estack tool <name>` from the running bundle, in the server's folder and environment, and wait for it without blocking. */
+function inChild(bundle: string, cwd: string, name: string, args: unknown): Promise<Result> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: process.env });
+    let out = "", err = "";
+    child.stdout.setEncoding("utf8").on("data", (d: string) => { out += d; });
+    child.stderr.setEncoding("utf8").on("data", (d: string) => { err += d; });
+    child.stdin.on("error", () => { /* the child ended before reading; its exit is reported below */ });
+    child.on("error", (x) => resolve(text(`internal error: ${x.message}`, true)));
+    child.on("close", (code) => {
+      try {
+        const r = JSON.parse(out) as { isError: unknown; text: unknown };
+        if (typeof r.text !== "string") throw new Error("no text");
+        resolve(text(r.text, r.isError === true));
+      } catch {
+        resolve(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
+      }
     });
-    return { check, task: getTask(e, a.task_id) };
-  }, undefined, (a) => a.task_id));
+    child.stdin.end(JSON.stringify(args));
+  });
+}
 
-  server.registerTool("handover", {
-    description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
-    inputSchema: {
-      task_id: z.number().int().optional(),
-      goal: z.string().optional().describe("the owner's goal for the session"),
-      plan: z.array(z.string()).optional().describe("remaining work not yet started as a task"),
-      decisions: z.array(z.object({ what: z.string(), why: z.string() })).optional(),
-      open_questions: z.array(z.string()).optional(),
-      files: z.array(z.string()).optional().describe("files to re-read that git cannot see"),
-      workers_done: z.boolean().optional().describe("override the check that no worker is mid-task"),
-      cwd: z.string().optional().describe("the caller's working directory; its checkout scopes who is offered the handover (stamped by the hook)"),
-      repo: repoSchema, actor: actorSchema,
-    },
-  }, tool("handover", (e, a: HandoverArgs, actor) => {
-    const { task_id, actor: _actor, cwd, repo: _repo, ...input } = a;
-    const h = task_id !== undefined ? saveTaskHandover(e, task_id, input, actor) : saveSessionHandover(e, input, actor, false, cwd);
-    return { ...h, next: HANDOVER_SAVED };
-  }, {
-    // From HQ a session handover goes into the members the session works in (section 16).
-    when: (a) => a.task_id === undefined,
-    run: (ws, a, actor) => {
-      const { task_id: _t, actor: _actor, cwd: _cwd, repo: _repo, ...input } = a;
-      return { handovers: saveWorkspaceHandover(ws, deps, input, actor, false).map(withRepo), next: HANDOVER_SAVED };
-    },
-  }, (a) => a.task_id));
-
-  server.registerTool("resume", {
-    description: "Pick up a saved handover (the newest session one, a task's with task_id, or exactly one with handover_id) and bind its open tasks to this session. From a workspace folder it takes one session's handover in every repository; handover_id then comes with repo.",
-    inputSchema: {
-      task_id: z.number().int().optional(),
-      handover_id: z.number().int().optional().describe("the handover the owner chose, from the start-of-session list (from a workspace folder, with its repo)"),
-      cwd: z.string().optional().describe("the caller's working directory; with no selector only its checkout's handovers count (stamped by the hook)"),
-      repo: repoSchema, actor: actorSchema,
-    },
-  }, tool("resume", (e, a: { task_id?: number; handover_id?: number; cwd?: string; repo?: string; actor?: Actor }, actor) => {
-    const { handover, views } = consumeHandover(e, actor, { task_id: a.task_id, handover_id: a.handover_id }, a.cwd);
-    return { handover, views, instructions: resumeInstructions(handover, views.map((view) => ({ view }))) };
-  }, {
-    // From HQ, resume without task_id takes one session's handover across the members; a task's goes to its repo.
-    when: (a) => a.task_id === undefined,
-    run: (ws, a, actor) => {
-      const { handovers, views } = consumeWorkspaceHandover(ws, deps, actor, { repo: a.repo, handover_id: a.handover_id });
-      return {
-        handovers: handovers.map(withRepo), views: views.map(({ repo, view }) => ({ repo, ...view })),
-        instructions: resumeInstructions(newestRow(handovers), views),
-      };
-    },
-  }));
-
+/**
+ * The session's MCP server. Run from the bundle, it runs run_check and start_task in a child process so other calls
+ * are answered meanwhile; with an injected exec (tests) or from source every call runs in this process.
+ */
+export function createServer(cwd: string, deps: Deps = {}): McpServer {
+  const server = new McpServer({ name: "estack", version: "0.1.0" });
+  const handlers = toolHandlers(cwd, deps);
+  const bundle = deps.exec === undefined ? runningBundle() : null;
+  for (const [name, def] of Object.entries(TOOLS)) {
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args: unknown) => inChild(bundle, cwd, name, args) : handlers[name]);
+  }
   return server;
 }
 

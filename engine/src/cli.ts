@@ -9,7 +9,7 @@ import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelea
 import { preCommit, prePush, installGitHooks } from "./githooks";
 import { afterCommit } from "./duplicates";
 import { defaultPolicyYaml, initRepo, loadPolicy } from "./policy";
-import { realExec, type Exec } from "./exec";
+import { realExec, runningBundle, type Exec } from "./exec";
 import { findRepo } from "./repo";
 import { pendingHandovers, savedIn, type SessionHandoverBody } from "./handover";
 import {
@@ -44,6 +44,7 @@ const USAGE = `usage: estack <command>
   (in a workspace folder, --repo names the member repository and is required)
   map <update|status|suggest> [--json]                     (the Graphify code map)
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
+  tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
 
 class Usage extends Error {}
@@ -215,9 +216,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== undefined || opt.exclude !== undefined)) io.out(NOT_APPLIED);
-      const entry = process.argv[1];
-      const enginePath = opt.engine !== undefined ? resolve(io.cwd, opt.engine)
-        : entry && /estack\.mjs$/.test(entry) ? realpathSync(entry) : null;
+      const enginePath = opt.engine !== undefined ? resolve(io.cwd, opt.engine) : runningBundle();
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -449,6 +448,15 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       }
       const output = runHook(name, ev);
       if (output !== null) io.out(JSON.stringify(output));
+      return 0;
+    }
+    case "tool": {
+      // One engine tool call the MCP server hands to a child process: JSON arguments on stdin, {"isError", "text"} on stdout.
+      const name = rest[0] ?? "";
+      const input = io.stdin ?? readStdin();
+      import("./mcp")
+        .then((m) => io.out(JSON.stringify(m.runTool(io.cwd, name, input)) + "\n"))
+        .catch((x: unknown) => io.out(JSON.stringify({ isError: true, text: `internal error: ${x instanceof Error ? x.message : String(x)}` }) + "\n"));
       return 0;
     }
     case "mcp":
