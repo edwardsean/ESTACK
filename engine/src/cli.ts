@@ -452,6 +452,10 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
     }
     case "tool": {
       // One engine tool call the MCP server hands to a child process: JSON arguments on stdin, {"isError", "text"} on stdout.
+      if (!io.env.ESTACK_TOOL_TOKEN) {
+        io.err("estack: estack tool is run by the estack MCP server, not from a shell\n");
+        return 1;
+      }
       const name = rest[0] ?? "";
       const input = io.stdin ?? readStdin();
       import("./mcp")

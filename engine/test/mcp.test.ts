@@ -18,6 +18,7 @@ import { fakeExec, makeRepo, writeFakeGraph, tempDir } from "./helpers";
 const PR = "https://github.com/o/r/pull/1";
 const A = { session_id: "s1", agent_id: "A" };
 const B = { session_id: "s1", agent_id: "B" };
+const O = { session_id: "s1" };
 
 async function connect(cwd: string, gh: Record<string, { code: number; stdout?: string }> = {}) {
   const server = createServer(cwd, { exec: fakeExec(gh) });
@@ -58,19 +59,19 @@ describe("mcp server", () => {
     const stamped = await call("status", { actor: A });
     expect(stamped.isError).toBe(false);
     expect(JSON.parse(stamped.text).warning).toBeUndefined();
-    const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A });
+    const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O });
     expect(started.isError).toBe(false);
   });
 
   test("dismiss_duplicate by the author is refused", async () => {
     const dir = initedRepo();
     const { call } = await connect(dir);
-    const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: A })).text).task.id;
+    const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: O })).text).task.id;
     const db = new DatabaseSync(join(dir, ".estack", "state.db"));
     try {
       db.prepare("INSERT INTO duplicates (task_id, commit_sha, new_symbol, new_file, new_line, existing_symbol, existing_file, existing_line, status, found_at) VALUES (?, 'x', 'f', 'a.ts', 1, 'f', 'b.ts', 1, 'open', 'now')").run(id);
     } finally { db.close(); }
-    const r = await call("dismiss_duplicate", { duplicate_id: 1, reason: "fine", actor: A });
+    const r = await call("dismiss_duplicate", { duplicate_id: 1, reason: "fine", actor: O });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^BAD_EVIDENCE: the task's author can't dismiss/);
     const ok = await call("dismiss_duplicate", { duplicate_id: 1, reason: "fine", actor: B });
@@ -116,7 +117,7 @@ describe("mcp server", () => {
     test("context_for logs a code_queries row for the caller's task", async () => {
       const dir = mapRepo();
       const { call } = await connect(dir);
-      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: A });
+      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: O });
       const id = JSON.parse(started.text).task.id;
       const r = await call("context_for", { area: "src", cwd: dir, actor: A });
       expect(r.isError, r.text).toBe(false);
@@ -129,14 +130,14 @@ describe("mcp server", () => {
     test("start_task with an area returns that area's context and logs it as automatic", async () => {
       const dir = mapRepo();
       const { call } = await connect(dir);
-      const r = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", area: "src", cwd: dir, actor: A });
+      const r = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", area: "src", cwd: dir, actor: O });
       expect(r.isError, r.text).toBe(false);
       const out = JSON.parse(r.text);
       expect(out.task.id).toBeGreaterThan(0);
       expect(out.context.area).toBe("src");
       const q = rows(dir);
       expect(q).toHaveLength(1);
-      expect(q[0]).toMatchObject({ task_id: out.task.id, auto: 1, ok: 1, recorded_by: "s1/A" });
+      expect(q[0]).toMatchObject({ task_id: out.task.id, auto: 1, ok: 1, recorded_by: "s1/main" });
     });
 
     test("a planned worker started without an area gets the context of its first planned area", async () => {
@@ -157,7 +158,7 @@ describe("mcp server", () => {
 
     test("start_task without an area asks for context_for", async () => {
       const { call } = await connect(mapRepo());
-      const out = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A })).text);
+      const out = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O })).text);
       expect(out.map_note).toMatch(/call context_for/);
     });
   });
@@ -173,7 +174,7 @@ describe("mcp server", () => {
   test("drives a feature task end to end", async () => {
     const dir = initedRepo();
     const { call } = await connect(dir, { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"main"}' } });
-    const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A });
+    const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O });
     expect(started.isError).toBe(false);
     const id = JSON.parse(started.text).task.id;
     const step = async (s: string, evidence: unknown, actor = A) => {
@@ -201,7 +202,7 @@ describe("mcp server", () => {
 
   test("an engine error comes back as isError, not a thrown exception", async () => {
     const { call } = await connect(initedRepo());
-    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A })).text);
+    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O })).text);
     const r = await call("complete_step", { task_id: t.task.id, step: "implement", evidence: { kind: "commit", sha: "abcd" }, actor: A });
     expect(r.isError).toBe(true);
     expect(r.text.startsWith("OUT_OF_ORDER")).toBe(true);
@@ -210,7 +211,7 @@ describe("mcp server", () => {
   test("start_task with worktree returns the worktree path", async () => {
     const dir = initedRepo();
     const { call } = await connect(dir);
-    const r = await call("start_task", { title: "Totals", type: "feature", goal: "g", done_check: "d", worktree: true, area: ["src"], cwd: dir, actor: A });
+    const r = await call("start_task", { title: "Totals", type: "feature", goal: "g", done_check: "d", worktree: true, area: ["src"], cwd: dir, actor: O });
     expect(r.isError, r.text).toBe(false);
     const out = JSON.parse(r.text);
     expect(out.worktree_path).toBe(join(dir, ".estack", "worktrees", `${out.task.id}-totals`));
@@ -222,7 +223,7 @@ describe("mcp server", () => {
     const wt = join(tempDir("estack-wt-"), "wt");
     execFileSync("git", ["worktree", "add", "-b", "feat", wt], { cwd: dir, stdio: "ignore" });
     const { call } = await connect(dir);
-    const r = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A, cwd: wt });
+    const r = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O, cwd: wt });
     expect(r.isError, r.text).toBe(false);
     expect(JSON.parse(r.text).task).toMatchObject({ cwd: wt, branch: "feat" });
   });
@@ -271,7 +272,9 @@ describe("mcp server", () => {
 
   test("handover refuses while a worker is mid-task and names it", async () => {
     const { call } = await connect(initedRepo());
-    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: A })).text);
+    const f = JSON.parse((await call("start_task", { title: "f", type: "feature", goal: "g", done_check: "d", actor: O })).text);
+    const t = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", parent_task_id: f.task.id, actor: O })).text);
+    await call("status", { task_id: t.task.id, actor: A });
     const r = await call("handover", { goal: "g", actor: { session_id: "s1" } });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^BAD_EVIDENCE: /);
@@ -376,7 +379,7 @@ describe("mcp server", () => {
         const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
         return { isError: r.isError === true, text: r.content[0].text, at: Date.now() };
       };
-      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: A });
+      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: O });
       expect(started.isError, started.text).toBe(false);
       const id = JSON.parse(started.text).task.id;
       const db = new DatabaseSync(join(dir, ".estack", "state.db"));
@@ -592,7 +595,7 @@ describe("in a workspace", () => {
     // A repository session's feature gets a key too.
     const solo = initedRepo();
     const s = await connect(solo);
-    expect(json(await s.call("start_task", { title: "Solo", type: "feature", goal: "g", done_check: "d", cwd: solo, actor: A })).feature_key).toMatch(/^solo-[0-9a-f]{6}$/);
+    expect(json(await s.call("start_task", { title: "Solo", type: "feature", goal: "g", done_check: "d", cwd: solo, actor: O })).feature_key).toMatch(/^solo-[0-9a-f]{6}$/);
   });
 
   test("a key another session's feature uses is refused with KEY_TAKEN", async () => {
@@ -744,7 +747,7 @@ describe("in a workspace", () => {
     expect(started(a)).toEqual([{ task_id: f.task.id, type: "feature", title: "Totals", branch: `feat/${f.task.id}-totals`, feature_key: f.feature_key, workspace: ws }]);
     // A session started in a member is not HQ, so workspace is null; a task without a worktree logs the same fields.
     const inB = await connect(b);
-    const t = json(await inB.call("start_task", { title: "Here", type: "feature", goal: "g", done_check: "d", feature_key: "here-key", cwd: b, actor: A }));
+    const t = json(await inB.call("start_task", { title: "Here", type: "feature", goal: "g", done_check: "d", feature_key: "here-key", cwd: b, actor: O }));
     expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "main", feature_key: "here-key", workspace: null }]);
   });
 
@@ -780,6 +783,41 @@ describe("in a workspace", () => {
     expect((await call("start_task", feature(ws, "c", "T"))).text).toBe(`NOT_SET_UP: ${notSetUpReason(c)}`);
     expect(existsSync(join(c, ".estack"))).toBe(false);
     expect(json(await call("status", { actor: HQ }))).toEqual({ workspace: ws, repos: [{ repo: "c", path: c, set_up: false }] });
+  });
+
+  describe("orchestrator tools refuse a subagent", () => {
+    const AGENT = { session_id: "s", agent_id: "a1" };
+    test("start_task, plan_tasks, accept_overlap and allow_edit say OWNER_ONLY", async () => {
+      const dir = initedRepo();
+      const { call } = await connect(dir);
+      const calls: [string, Record<string, unknown>][] = [
+        ["start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir }],
+        ["plan_tasks", { parent_task_id: 1, tasks: [] }],
+        ["accept_overlap", { a: 1, b: 2, reason: "r" }],
+        ["allow_edit", { task_id: 1, path: "a.ts", reason: "r" }],
+      ];
+      for (const [name, args] of calls) {
+        const r = await call(name, { ...args, actor: AGENT });
+        expect(r.isError, name).toBe(true);
+        expect(r.text, name).toMatch(/^OWNER_ONLY:/);
+        expect(r.text, name).toContain("report to your orchestrator");
+      }
+    });
+
+    test("status, complete_step on its bound task and run_check are not refused for that reason", async () => {
+      const dir = initedRepo();
+      const { call } = await connect(dir);
+      const id = JSON.parse((await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: { session_id: "s" } })).text).task.id;
+      const bound = { session_id: "s", agent_id: "a1" };
+      for (const [name, args] of [
+        ["status", {}],
+        ["complete_step", { task_id: id, step: "plan", evidence: { kind: "note", text: "p" } }],
+        ["run_check", { task_id: id, step: "plan" }],
+      ] as const) {
+        const r = await call(name, { ...args, actor: bound });
+        expect(r.text, name).not.toMatch(/OWNER_ONLY/);
+      }
+    });
   });
 
   describe("only a task's own session changes it", () => {

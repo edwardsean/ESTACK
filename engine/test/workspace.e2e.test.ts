@@ -365,7 +365,7 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
     const allow = { repo: "a", task_id: worker, path: SHARED, reason: "the box needs the shared helper" };
     expect((await hq2("allow_edit", { ...allow, actor: H2 })).text).toMatch(/^OWNER_ONLY: only the CTO of both task #\d+ and the holder, task #1, can allow this/);
     expect((await hq1("allow_edit", { ...allow, actor: H1 })).text).toMatch(/^OWNER_ONLY: only the CTO of both/);
-    expect((await hq2("allow_edit", { ...allow, actor: W.who })).text).toBe("OWNER_ONLY: a worker cannot allow edits; report to your CTO");
+    expect((await hq2("allow_edit", { ...allow, actor: W.who })).text).toMatch(/^OWNER_ONLY: allow_edit is for the orchestrator.*report to your orchestrator/);
     // An agent can't run the owner's command: the hook blocks it, and the CLI refuses it inside Claude Code.
     const args = ["allow", "--repo", "a", "--task", String(worker), "--path", SHARED, "--reason", "the box needs the shared helper", "--json"];
     expect(reason(bash(HQ2(), `estack ${args.join(" ")}`))).toMatch(/^owner_only: blocked by estack/);

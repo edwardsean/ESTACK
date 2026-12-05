@@ -34,6 +34,27 @@ describe("cli", () => {
     expect(r.err).toBe("estack: not an estack repository: run /estack:setup\n");
   });
 
+  test("estack tool refuses to run without the server's token", () => {
+    const { dir } = setup();
+    for (const env of [{}, { ESTACK_TOOL_TOKEN: "" }]) {
+      let out = "", err = "";
+      const status = main(["tool", "run_check"], { cwd: dir, env, out: (s) => (out += s), err: (s) => (err += s), stdin: "{}" });
+      expect(status).toBe(1);
+      expect(out).toBe("");
+      expect(err).toMatch(/ESTACK_TOOL_TOKEN|MCP server/);
+    }
+  });
+
+  test("estack tool accepts only the tools the server offloads", async () => {
+    const { dir } = setup();
+    let out = "";
+    main(["tool", "allow_edit"], { cwd: dir, env: { ESTACK_TOOL_TOKEN: "x" }, out: (s) => (out += s), err: () => {}, stdin: "{}" });
+    await new Promise((r) => setTimeout(r, 200));
+    const r = JSON.parse(out) as { isError: boolean; text: string };
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^unknown tool allow_edit|not offered/);
+  });
+
   test("map-hook with the map off does nothing and exits 0", () => {
     const { dir } = setup();
     for (const name of ["post-commit", "post-checkout", "post-merge", "post-rewrite"]) {

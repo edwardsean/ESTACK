@@ -132,7 +132,7 @@ describe("the code map off, end to end", () => {
     const dir = fixture(["--code-map", "off"], gh);
     const call = await connect(dir, gh);
     for (const type of ["feature", "bugfix", "refactor"]) {
-      const started = await call("start_task", { title: type, type, goal: "g", done_check: "d", actor: W });
+      const started = await call("start_task", { title: type, type, goal: "g", done_check: "d", actor: { session_id: "s1" } });
       expect(started.isError, started.text).toBe(false);
       const id = JSON.parse(started.text).task.id;
       const step = async (s: string, evidence: unknown, actor = W) => {

@@ -55,7 +55,7 @@ SKILL_KEYS = {
 DESCRIPTION_LIMIT = 1536
 KNOWN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TodoWrite", "WebFetch",
-    "WebSearch", "Write", "AskUserQuestion", "Skill",
+    "WebSearch", "Write", "AskUserQuestion", "Skill", "ToolSearch",
 }
 # The skills that stay model-invocable: the three references converted from
 # Qoder model_decision rules, the two enterprise skills the Qoder port wrote,

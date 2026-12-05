@@ -48807,12 +48807,14 @@ var init_codemap = __esm({
 // engine/src/mcp.ts
 var mcp_exports = {};
 __export(mcp_exports, {
+  TOOL_TOKEN: () => TOOL_TOKEN,
   checkStamped: () => checkStamped,
   createServer: () => createServer,
   runTool: () => runTool,
   serveStdio: () => serveStdio,
   toolHandlers: () => toolHandlers
 });
+import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
 function namedRoot(own2, repo) {
@@ -48841,6 +48843,9 @@ function toolHandlers(cwd, deps = {}) {
       let e;
       try {
         const actor = args.actor ?? { session_id: "unknown" };
+        if (actor.agent_id && ORCHESTRATOR_ONLY.has(name)) {
+          throw new EngineError("OWNER_ONLY", `${name} is for the orchestrator, not a subagent; report to your orchestrator what you need and let it call ${name}`);
+        }
         const place = placeOf(cwd);
         let hq = null;
         if (place.kind === "hq") {
@@ -48981,9 +48986,9 @@ function toolHandlers(cwd, deps = {}) {
   };
 }
 function runTool(cwd, name, input2) {
-  const def = TOOLS[name];
+  const def = IN_CHILD.has(name) ? TOOLS[name] : void 0;
   let r;
-  if (def === void 0) r = text(`unknown tool ${name}`, true);
+  if (def === void 0) r = text(`unknown tool ${name}: estack tool runs only ${[...IN_CHILD].join(" and ")}`, true);
   else {
     let args;
     try {
@@ -48997,9 +49002,9 @@ function runTool(cwd, name, input2) {
   }
   return { isError: r.isError === true, text: r.content[0].text };
 }
-function inChild(bundle, cwd, name, args) {
+function inChild(bundle, cwd, token, name, args) {
   return new Promise((resolve8) => {
-    const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: process.env });
+    const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: { ...process.env, [TOOL_TOKEN]: token } });
     let out = "", err = "";
     child.stdout.setEncoding("utf8").on("data", (d) => {
       out += d;
@@ -49026,15 +49031,16 @@ function createServer(cwd, deps = {}) {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
   const handlers = toolHandlers(cwd, deps);
   const bundle = deps.exec === void 0 ? runningBundle() : null;
+  const token = randomBytes2(16).toString("hex");
   for (const [name, def] of Object.entries(TOOLS)) {
-    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => inChild(bundle, cwd, name, args) : handlers[name]);
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => inChild(bundle, cwd, token, name, args) : handlers[name]);
   }
   return server;
 }
 async function serveStdio(cwd) {
   await createServer(cwd).connect(new StdioServerTransport());
 }
-var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, TOOLS, IN_CHILD;
+var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, TOOL_TOKEN, IN_CHILD;
 var init_mcp2 = __esm({
   "engine/src/mcp.ts"() {
     "use strict";
@@ -49079,6 +49085,7 @@ var init_mcp2 = __esm({
       }
     });
     CODE_ARG = { context_for: "area", find_existing: "description", who_uses: "symbol" };
+    ORCHESTRATOR_ONLY = /* @__PURE__ */ new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit"]);
     TOOLS = {
       start_task: {
         description: "Start a task of a policy-defined type; its steps are created in order.",
@@ -49182,6 +49189,7 @@ var init_mcp2 = __esm({
         }
       }
     };
+    TOOL_TOKEN = "ESTACK_TOOL_TOKEN";
     IN_CHILD = /* @__PURE__ */ new Set(["run_check", "start_task"]);
   }
 });
@@ -50693,6 +50701,10 @@ function dispatch(cmd, rest, io) {
       return 0;
     }
     case "tool": {
+      if (!io.env.ESTACK_TOOL_TOKEN) {
+        io.err("estack: estack tool is run by the estack MCP server, not from a shell\n");
+        return 1;
+      }
       const name = rest[0] ?? "";
       const input2 = io.stdin ?? readStdin();
       Promise.resolve().then(() => (init_mcp2(), mcp_exports)).then((m) => io.out(JSON.stringify(m.runTool(io.cwd, name, input2)) + "\n")).catch((x) => io.out(JSON.stringify({ isError: true, text: `internal error: ${x instanceof Error ? x.message : String(x)}` }) + "\n"));

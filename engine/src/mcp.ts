@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -98,6 +99,9 @@ const codeToolDef = (argName: string, description: string, argHelp: string): Too
 });
 /** The argument each code-map tool takes its query from. */
 const CODE_ARG: Record<CodeTool, string> = { context_for: "area", find_existing: "description", who_uses: "symbol" };
+
+/** The tools only the orchestrator's own session may call; a subagent (a call with an agent id) is refused them. */
+const ORCHESTRATOR_ONLY = new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit"]);
 
 /** Every engine tool's description and arguments, in the order the server lists them. */
 const TOOLS: Record<string, ToolDef> = {
@@ -209,6 +213,9 @@ export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handl
       let e: Engine | undefined;
       try {
         const actor = args.actor ?? { session_id: "unknown" };
+        if (actor.agent_id && ORCHESTRATOR_ONLY.has(name)) {
+          throw new EngineError("OWNER_ONLY", `${name} is for the orchestrator, not a subagent; report to your orchestrator what you need and let it call ${name}`);
+        }
         const place = placeOf(cwd);
         let hq: InMember = null;
         if (place.kind === "hq") {
@@ -367,6 +374,7 @@ export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handl
 }
 
 /** The tools that can run for minutes (a check's command, a worktree's setup): the bundled server runs each call in a child process. */
+export const TOOL_TOKEN = "ESTACK_TOOL_TOKEN";
 const IN_CHILD = new Set(["run_check", "start_task"]);
 
 /**
@@ -374,9 +382,9 @@ const IN_CHILD = new Set(["run_check", "start_task"]);
  * handler the server runs.
  */
 export function runTool(cwd: string, name: string, input: string): { isError: boolean; text: string } {
-  const def = TOOLS[name];
+  const def = IN_CHILD.has(name) ? TOOLS[name] : undefined;
   let r: Result;
-  if (def === undefined) r = text(`unknown tool ${name}`, true);
+  if (def === undefined) r = text(`unknown tool ${name}: estack tool runs only ${[...IN_CHILD].join(" and ")}`, true);
   else {
     let args: unknown;
     try { args = JSON.parse(input); } catch { args = undefined; }
@@ -388,9 +396,9 @@ export function runTool(cwd: string, name: string, input: string): { isError: bo
 }
 
 /** Run one call as `estack tool <name>` from the running bundle, in the server's folder and environment, and wait for it without blocking. */
-function inChild(bundle: string, cwd: string, name: string, args: unknown): Promise<Result> {
+function inChild(bundle: string, cwd: string, token: string, name: string, args: unknown): Promise<Result> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: process.env });
+    const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: { ...process.env, [TOOL_TOKEN]: token } });
     let out = "", err = "";
     child.stdout.setEncoding("utf8").on("data", (d: string) => { out += d; });
     child.stderr.setEncoding("utf8").on("data", (d: string) => { err += d; });
@@ -417,8 +425,10 @@ export function createServer(cwd: string, deps: Deps = {}): McpServer {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
   const handlers = toolHandlers(cwd, deps);
   const bundle = deps.exec === undefined ? runningBundle() : null;
+  // Only this server knows the token, so a shell command cannot call `estack tool` on its own.
+  const token = randomBytes(16).toString("hex");
   for (const [name, def] of Object.entries(TOOLS)) {
-    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args: unknown) => inChild(bundle, cwd, name, args) : handlers[name]);
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args: unknown) => inChild(bundle, cwd, token, name, args) : handlers[name]);
   }
   return server;
 }
