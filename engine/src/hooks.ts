@@ -193,8 +193,9 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   }
   if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
   // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
-  // A substitution that prints the current branch (Claude Code's `git push -u origin "$(git branch --show-current)"`) names it.
-  const named = ref !== undefined && CURRENT_BRANCH.test(ref) ? "HEAD" : ref;
+  // A substitution that prints the current branch (Claude Code's `git push -u origin "$(git branch --show-current)"`) names
+  // it: the branch of the folder the shell runs it in, not the one `git -C` names.
+  const named = ref !== undefined && CURRENT_BRANCH.test(ref) ? current(here) : ref;
   const [from, to] = named === undefined ? [] : named.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
   if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };

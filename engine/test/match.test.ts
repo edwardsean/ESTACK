@@ -236,6 +236,15 @@ describe("fix round 2 (ruling R11)", () => {
     expect(v("ssh host <<'EOF'\ngit push origin main\nEOF")).toMatchObject({ kind: "verified", action: "git_push" });
     const read = readCommand(parseCommand("/w", "ssh host <<'EOF'\ngit push origin main\nEOF\nls"));
     expect(read.segments.filter((s) => s.remote).map((s) => s.words[0])).toEqual(["git"]);
+ 
+    // With a remote command that reads its input too (round 3), and only up to the closing word.
+    for (const c of ["ssh host 'bash -s' <<'EOF'\ngit commit --no-verify -m x\nEOF", "ssh host \"sudo bash\" <<'EOF'\ngit commit --no-verify -m x\nEOF",
+      `echo "git commit --no-verify -m x" | ssh host bash`, "ssh host bash < script.sh; git commit --no-verify -m x"]) {
+      expect.soft(v(c), c).toMatchObject({ kind: "deny", action: "disable_hooks" });
+    }
+    expect(v("ssh host 'bash -s' <<'EOF'\ngit push origin main\nEOF")).toMatchObject({ kind: "verified", action: "git_push" });
+    const withCommand = readCommand(parseCommand("/w", "ssh host 'bash -s' <<'EOF'\ngit push origin main\nEOF\nls"));
+    expect(withCommand.segments.filter((s) => s.remote).map((s) => s.words[0])).toEqual(["bash", "git"]);
   });
 
   test("(c) a package script runner gets no dry-run exemption", () => {

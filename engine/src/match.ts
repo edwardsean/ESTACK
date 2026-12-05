@@ -491,8 +491,8 @@ function runnerOf(words: string[], at: number, program: boolean, piped: boolean)
   const w = words[run] ?? "";
   const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
   if (basename(w) === "ssh") {
-    const { command, input } = sshCall(words, run);
-    return command.length === 0 && (piped || input) ? w : undefined;
+    // Whatever it runs remotely, its input is code it may run: a pipe, `<` or a here-document.
+    return piped || sshCall(words, run).input ? w : undefined;
   }
   return /^[$`]/.test(w) || (spec !== undefined && interpreterRuns(spec, words.slice(run + 1), piped)) ? w : undefined;
 }
@@ -949,7 +949,12 @@ export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { 
     if (s.cd) continue;
     const r = runString(s);
     const run = programOf(s.words);
-    if (basename(s.words[run] ?? "") === "ssh") here ??= sshCall(s.words, run).here;
+    if (basename(s.words[run] ?? "") === "ssh") {
+      // A here-document's body was read as remote commands; a piped or `<` input the gate can't see is matched as text.
+      const ssh = sshCall(s.words, run);
+      here ??= ssh.here;
+      if (s.runner !== undefined && ssh.here === undefined) unfollowed = true;
+    }
     const data = !optionRuns(s.words, run) && (r === "followed" || (r !== null && r !== "unfollowed") || dataPart(s.words, run));
     const text = [...s.words.slice(0, run), ...(data ? [] : s.words.slice(run + 1))].join(" ");
     if (text !== "") into.texts.push(text);

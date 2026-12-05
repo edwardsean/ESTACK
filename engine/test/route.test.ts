@@ -1107,9 +1107,23 @@ describe("the command gate reads commands, not text (spec 17.7)", () => {
     const { a } = workspace();
     const f = task(a, { worktree: true });
     markVerifyDone(a, f.id);
-    const r = bash(a, `ssh host <<'EOF'\ngit push origin ${f.branch}\nEOF`);
-    expect(decision(r)).toBe("ask");
-    expect(reason(r)).toContain("sends more than that branch");
+    for (const command of [`ssh host <<'EOF'\ngit push origin ${f.branch}\nEOF`, `ssh host 'bash -s' <<'EOF'\ngit push origin ${f.branch}\nEOF`,
+      `ssh host "sudo bash" <<'EOF'\ngit push origin ${f.branch}\nEOF`]) {
+      const r = bash(a, command);
+      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(reason(r), command).toContain("sends more than that branch");
+    }
+  });
+
+  test("a ref that prints the current branch is the branch of the folder the shell runs it in, not git -C's", () => {
+    const { a } = workspace();
+    const f = task(a, { worktree: true });
+    markVerifyDone(a, f.id);
+    // From the main checkout (on main) the substitution prints main, so this pushes main.
+    const r = bash(a, `git -C ${f.cwd} push -u origin "$(git branch --show-current)"`);
+    expect(decision(r)).toBe("deny");
+    expect(reason(r)).toContain("pushing into main goes through a PR");
+    expect(decision(bash(a, `cd ${f.cwd} && git push -u origin "$(git branch --show-current)"`))).toBe("allow");
   });
 
   test("an unknown program running a push is judged by the push gate (R8)", () => {

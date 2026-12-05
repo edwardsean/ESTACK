@@ -28263,8 +28263,7 @@ function runnerOf(words, at, program, piped) {
   const w = words[run] ?? "";
   const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
   if (basename(w) === "ssh") {
-    const { command, input: input2 } = sshCall(words, run);
-    return command.length === 0 && (piped || input2) ? w : void 0;
+    return piped || sshCall(words, run).input ? w : void 0;
   }
   return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
 }
@@ -28602,7 +28601,11 @@ function readCommand(parsed, depth = 0, into = { segments: [], texts: [] }, remo
     if (s.cd) continue;
     const r = runString(s);
     const run = programOf(s.words);
-    if (basename(s.words[run] ?? "") === "ssh") here ??= sshCall(s.words, run).here;
+    if (basename(s.words[run] ?? "") === "ssh") {
+      const ssh = sshCall(s.words, run);
+      here ??= ssh.here;
+      if (s.runner !== void 0 && ssh.here === void 0) unfollowed = true;
+    }
     const data = !optionRuns(s.words, run) && (r === "followed" || r !== null && r !== "unfollowed" || dataPart(s.words, run));
     const text2 = [...s.words.slice(0, run), ...data ? [] : s.words.slice(run + 1)].join(" ");
     if (text2 !== "") into.texts.push(text2);
@@ -50164,7 +50167,7 @@ function pushedBranch(e, cwd, command) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
   if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
-  const named2 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? "HEAD" : ref;
+  const named2 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
   const [from, to] = named2 === void 0 ? [] : named2.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
   if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
