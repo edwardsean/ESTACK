@@ -816,6 +816,32 @@ function dataPart(words: string[], run: number): boolean {
   return git.sub === undefined || GIT_DATA.has(git.sub);
 }
 
+/** The gh commands that post text, whose title and body are data (ruling R13). */
+const GH_POSTS = new Set(["pr create", "pr comment", "issue create", "issue comment"]);
+/** Their options whose value is the text posted (or the file it is read from). */
+const GH_TEXT = new Set(["--title", "--body", "--body-file", "-t", "-b", "-F"]);
+
+/**
+ * A part's words after its program, as readCommand matches them as text: all of them, but for gh posting a PR, issue or
+ * comment, without the values of its title and body options (GH_TEXT, as the next word, `--opt=value` or `-bvalue`).
+ */
+function argsAsText(words: string[], run: number): string[] {
+  const args = words.slice(run + 1);
+  if (basename(words[run] ?? "") !== "gh" || !GH_POSTS.has(`${args[0]} ${args[1]}`)) return args;
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    const long = /^(--[a-z-]+)=/.exec(w)?.[1];
+    if (GH_TEXT.has(w)) {
+      out.push(w);
+      i++;
+    } else if (long !== undefined && GH_TEXT.has(long)) out.push(long);
+    else if (/^-[tbF]./.test(w)) out.push(w.slice(0, 2));
+    else out.push(w);
+  }
+  return out;
+}
+
 /**
  * Whether an option of a part gives a command to run or assigns a variable, so its arguments are not data (ruling R11):
  * git rebase -x/--exec (stuck, bundled or abbreviated), --upload-pack, --receive-pack and --exec of the commands that
@@ -956,7 +982,7 @@ export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { 
       if (s.runner !== undefined && ssh.here === undefined) unfollowed = true;
     }
     const data = !optionRuns(s.words, run) && (r === "followed" || (r !== null && r !== "unfollowed") || dataPart(s.words, run));
-    const text = [...s.words.slice(0, run), ...(data ? [] : s.words.slice(run + 1))].join(" ");
+    const text = [...s.words.slice(0, run), ...(data ? [] : argsAsText(s.words, run))].join(" ");
     if (text !== "") into.texts.push(text);
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {

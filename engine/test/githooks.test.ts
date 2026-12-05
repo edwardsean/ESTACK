@@ -268,6 +268,31 @@ describe("git hooks", { timeout: 60_000 }, () => {
     expect(gitTry(dir, true, "push", "origin", "feat/x").status).toBe(0);
   });
 
+  test("pre-push refuses an agent push into a remote branch of another name, unless the owner overrides it", () => {
+    const { dir } = setup();
+    verifiedFeature(dir);
+    for (const ref of ["feat/x:production", "HEAD:production", "feat/x:refs/heads/production"]) {
+      const r = gitTry(dir, true, "push", "origin", ref);
+      expect(r.status, ref).not.toBe(0);
+      expect(r.stderr).toContain("feat/x is pushed under its own name, not into production");
+    }
+    // A push the branch's upstream config sends elsewhere is refused the same way.
+    git(dir, "config", "push.default", "upstream");
+    git(dir, "config", "branch.feat/x.remote", "origin");
+    git(dir, "config", "branch.feat/x.merge", "refs/heads/production");
+    const up = gitTry(dir, true, "push");
+    expect(up.status).not.toBe(0);
+    expect(up.stderr).toContain("not into production");
+    // The owner's own push is not checked, and an owner override lets one agent push through.
+    expect(gitTry(dir, false, "push", "origin", "feat/x:owner-copy").status).toBe(0);
+    const e = openEngine(dir);
+    recordOverride(e, { action: "git_push", reason: "deploy branch" }, {});
+    e.db.close();
+    expect(gitTry(dir, true, "push", "origin", "feat/x:production").status).toBe(0);
+    expect(gitTry(dir, true, "push", "origin", "feat/x:staging").status).not.toBe(0);
+    expect(gitTry(dir, true, "push", "origin", "feat/x").status).toBe(0);
+  });
+
   test("pre-push checks the commit a push of HEAD or a raw sha sends", () => {
     const { dir } = setup();
     verifiedFeature(dir);

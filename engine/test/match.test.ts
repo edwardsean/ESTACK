@@ -222,8 +222,9 @@ describe("fix round 2 (ruling R11)", () => {
 
   test("(a) a substitution whose command only reads is followed: its output is data", () => {
     const pr = "gh pr create --head b --title x --body \"$(cat <<'EOF'\nfix: never --no-verify; git push later\nEOF\n)\"";
-    // Only gh's own arguments are matched as text (R8); the whole command, with the push itself, is not.
-    expect(readCommand(parseCommand("/w", pr)).texts).toEqual(["pr create --head b --title x --body $(cat <<'EOF'\n)"]);
+    // Only gh's own arguments are matched as text (R8), without the title and body it posts (R13); the whole command,
+    // with the push itself, is not.
+    expect(readCommand(parseCommand("/w", pr)).texts).toEqual(["pr create --head b --title --body"]);
     expect(v(pr)).toMatchObject({ kind: "verified", action: "git_push" });
     expect(readCommand(parseCommand("/w", `git push origin "$(git branch --show-current)"`)).texts).toEqual([]);
     // One that runs something else is still matched as text.
@@ -275,6 +276,26 @@ describe("fix round 2 (ruling R11)", () => {
     }
     // Reading those settings, and plain rebases and fetches, still pass.
     for (const c of ["git config --get core.pager", "git rebase -i main", "git fetch origin", `git grep -n "git push" src`]) expect.soft(v(c), c).toEqual({ kind: "none" });
+  });
+
+  test("(g) the title and body gh posts are data (ruling R13); the push gate still judges gh pr create", () => {
+    for (const command of [
+      `gh pr create --title x --body "never use --no-verify here"`,
+      `gh pr create -t "unset CLAUDECODE" -b "rm .estack/state.db"`,
+      `gh pr create --title=x --body="git config core.hooksPath /dev/null"`,
+      `gh pr create -b"--no-verify"`,
+      `gh pr comment 12 --body "estack skip is the owner's"`,
+      `gh issue create --title "CLAUDECODE leaks" --body "--no-verify"`,
+      `gh issue comment 3 -b "sqlite3 .estack/state.db"`,
+    ]) {
+      expect(builtinDeny(command), command).toBeNull();
+    }
+    expect(v(`gh pr create --title x --body "never use --no-verify here"`)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(v(`gh pr comment 12 --body "addressed"`)).toEqual({ kind: "none" });
+    // Its other words are still matched as text, and a substitution that runs something is still read.
+    expect(v(`gh pr create --head x --label --no-verify`)).toMatchObject({ kind: "deny" });
+    expect(v(`gh pr comment 12 --body "$(git commit --no-verify -m x)"`)).toMatchObject({ kind: "deny" });
+    expect(v(`gh pr view 12 --json "CLAUDECODE"`)).toMatchObject({ kind: "deny" });
   });
 
   test("(f) printf -v assigns: CLAUDECODE is denied, its value is matched as text", () => {

@@ -28492,6 +28492,22 @@ function dataPart(words, run) {
   if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
   return git2.sub === void 0 || GIT_DATA.has(git2.sub);
 }
+function argsAsText(words, run) {
+  const args = words.slice(run + 1);
+  if (basename(words[run] ?? "") !== "gh" || !GH_POSTS.has(`${args[0]} ${args[1]}`)) return args;
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    const long = /^(--[a-z-]+)=/.exec(w)?.[1];
+    if (GH_TEXT.has(w)) {
+      out.push(w);
+      i++;
+    } else if (long !== void 0 && GH_TEXT.has(long)) out.push(long);
+    else if (/^-[tbF]./.test(w)) out.push(w.slice(0, 2));
+    else out.push(w);
+  }
+  return out;
+}
 function optionRuns(words, run) {
   const program = basename(words[run] ?? "");
   if (program === "printf") return /^-v/.test(words[run + 1] ?? "");
@@ -28607,7 +28623,7 @@ function readCommand(parsed, depth = 0, into = { segments: [], texts: [] }, remo
       if (s.runner !== void 0 && ssh.here === void 0) unfollowed = true;
     }
     const data = !optionRuns(s.words, run) && (r === "followed" || r !== null && r !== "unfollowed" || dataPart(s.words, run));
-    const text2 = [...s.words.slice(0, run), ...data ? [] : s.words.slice(run + 1)].join(" ");
+    const text2 = [...s.words.slice(0, run), ...data ? [] : argsAsText(s.words, run)].join(" ");
     if (text2 !== "") into.texts.push(text2);
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {
@@ -28861,7 +28877,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_RE, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, GIT_DATA, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_RE, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29014,6 +29030,8 @@ var init_match = __esm({
       "version",
       "worktree"
     ]);
+    GH_POSTS = /* @__PURE__ */ new Set(["pr create", "pr comment", "issue create", "issue comment"]);
+    GH_TEXT = /* @__PURE__ */ new Set(["--title", "--body", "--body-file", "-t", "-b", "-F"]);
     SUB_READERS = /* @__PURE__ */ new Set([...DATA_PROGRAMS, "date", "pwd", "basename", "dirname", "realpath", "whoami", "hostname", "uname", "tr", "cut", "sort", "uniq"]);
     GIT_SUB_READS = /* @__PURE__ */ new Set([
       "rev-parse",
@@ -30552,15 +30570,18 @@ function defaultBranch(e, cwd) {
     "no default branch: origin/HEAD is not set and there is no local main or master; set it (git remote set-head origin --auto) or create main"
   );
 }
-function onDefaultBranch(e, checkout) {
-  const on = runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim();
-  if (!on) return false;
+function onDefaultBranch(e, checkout, type) {
+  let main2;
   try {
-    return on === defaultBranch(e, checkout);
+    main2 = defaultBranch(e, checkout);
   } catch (x) {
-    if (x instanceof EngineError) return false;
-    throw x;
+    if (!(x instanceof EngineError)) throw x;
+    throw new EngineError(
+      "POLICY_INVALID",
+      `a ${type} task ends in a PR, and ${checkout} has no default branch to open it against: origin/HEAD is not set and there is no local main or master; run git remote set-head origin --auto, or create main`
+    );
   }
+  return runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim() === main2;
 }
 function featureBase(e, checkout) {
   const name = defaultBranch(e, checkout);
@@ -30642,7 +30663,7 @@ function startTask(e, input2) {
   const top = runBounded(e, input2.cwd ?? e.cwd, "git", ["rev-parse", "--show-toplevel"]);
   if (top.code !== 0) throw new EngineError("NOT_A_REPO", `not a git repository: ${input2.cwd ?? e.cwd}`);
   const checkout = top.stdout.trim();
-  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout);
+  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout, type);
   if (onDefault && input2.worktree === false) {
     throw new EngineError(
       "POLICY_INVALID",
@@ -49411,6 +49432,7 @@ __export(mcp_exports, {
 });
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
+import { existsSync as existsSync14 } from "node:fs";
 import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
 function namedRoot(own2, repo) {
   const t = targetOf(isAbsolute6(repo) ? repo : join12(dirname6(own2), repo));
@@ -49628,7 +49650,8 @@ function createServer(cwd, deps = {}) {
   const bundle = deps.exec === void 0 ? runningBundle() : null;
   const token = randomBytes2(16).toString("hex");
   for (const [name, def] of Object.entries(TOOLS)) {
-    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => inChild(bundle, cwd, token, name, args) : handlers[name]);
+    const own2 = handlers[name];
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => existsSync14(bundle) ? inChild(bundle, cwd, token, name, args) : own2(args) : own2);
   }
   return server;
 }
@@ -50137,7 +50160,9 @@ function preEdit(e, ev, noTask) {
   return deny(noTask(worktree, rel));
 }
 function recordAsk(e, ev, taskId, action, command) {
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
+  const id = ev.tool_use_id;
+  if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
 }
 function pushedBranch(e, cwd, command) {
   const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
@@ -50162,8 +50187,9 @@ function pushedBranch(e, cwd, command) {
     return { branch: current(here), pr: true, kind: "branch", dir: here, single: single2 };
   }
   const refs = positionals(args).slice(1);
-  const single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
   const ref = refs[0];
+  const forced = args.some(forces) || ref?.startsWith("+") === true;
+  let single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w)) && !forced;
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
@@ -50172,15 +50198,23 @@ function pushedBranch(e, cwd, command) {
   const [from, to] = named2 === void 0 ? [] : named2.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
   if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
-  if (from !== void 0 && from !== "" && from !== "HEAD") {
+  const branch = from !== void 0 && from !== "" && from !== "HEAD" ? from : current(gitDir);
+  if (dest !== void 0 && dest !== branch) single = false;
+  if (dest?.startsWith("refs/tags/")) return { branch, pr: false, kind: "tag", dir: gitDir, dest, single };
+  if (branch === from) {
     const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
-    return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
+    return { branch, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
   }
-  return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest, single };
+  return { branch, pr: false, kind: "branch", dir: gitDir, dest, single };
 }
 var CURRENT_BRANCH = /^\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*\)$/;
 var PUSH_FORMS = ["git push*", "gh pr create*"];
 var MORE_REFS = /* @__PURE__ */ new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
+function forces(w) {
+  if (/^--force(?:-with-lease(?:=.*)?|-if-includes)?$/.test(w)) return true;
+  const short = /^-([a-zA-Z]+)$/.exec(w)?.[1] ?? "";
+  return short.split("o")[0].includes("f");
+}
 function pushPart(words) {
   const at = programOf(words);
   if (/(^|\/)gh$/.test(words[at] ?? "") && words[at + 1] === "pr" && words[at + 2] === "create") return { pr: true, args: words.slice(at + 3) };
@@ -50250,7 +50284,8 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
-  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, so the owner must confirm`);
+  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
+  if (main2 === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -50432,6 +50467,7 @@ function postToolUse(e, ev) {
     "SELECT task_id, payload_json FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? ORDER BY id DESC LIMIT 1"
   ).get(ev.tool_use_id);
   if (!row) return null;
+  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'approved' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(ev.tool_use_id)) return null;
   const p = JSON.parse(row.payload_json);
   const actor = actorOf(ev);
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;
@@ -50881,13 +50917,15 @@ function prePush(e, cwd, stdin) {
 }
 function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (ZEROS.test(localSha) || !remoteRef.startsWith("refs/heads/")) return null;
-  let b = remoteRef.slice("refs/heads/".length);
+  const remote = remoteRef.slice("refs/heads/".length);
+  let b = remote;
   if (localRef.startsWith("refs/heads/")) b = localRef.slice("refs/heads/".length);
   else if (localRef === "HEAD" || localRef === "@") {
     const head = runBounded(e, cwd, "git", ["symbolic-ref", "--quiet", "HEAD"], HOOK_GIT_TIMEOUT_MS);
     const on = head.code === 0 ? head.stdout.trim() : "";
     if (on.startsWith("refs/heads/")) b = on.slice("refs/heads/".length);
   }
+  if (b !== remote) return `${b} is pushed under its own name, not into ${remote}; push it as ${b}, or the owner pushes it there`;
   const r = pushReadiness(e, b);
   if (!r.task) return `no estack task for branch ${b}`;
   if (r.verify === "skipped") return null;

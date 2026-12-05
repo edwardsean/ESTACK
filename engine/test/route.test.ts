@@ -648,11 +648,15 @@ describe("Bash follows its named folder", () => {
     const f = task(a, { worktree: true });
     markVerifyDone(a, f.id);
     for (const command of [`gh pr create --title "feat(api): x" --head ${f.branch}`, `git -C ${f.cwd} push origin HEAD`,
-      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:other`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
+      `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:refs/heads/${f.branch}`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
       const r = bash(a, command);
       expect.soft(decision(r), command).toBe("allow");
       expect.soft(reason(r), command).toContain(`for task #${f.id}`);
     }
+    // Into a remote branch of another name, the verified branch is the owner's to send.
+    const other = bash(a, `git push origin ${f.branch}:other`);
+    expect(decision(other)).toBe("ask");
+    expect(reason(other)).toContain(`for task #${f.id}`);
     expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("pushing into main goes through a PR");
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });

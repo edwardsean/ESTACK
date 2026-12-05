@@ -141,9 +141,11 @@ const ZEROS = /^0+$/;
 
 /**
  * The pre-push check of an agent push (spec 17.6), on the lines git gives: `<local ref> <local sha> <remote ref> <remote sha>`.
- * Nothing goes into the default branch. A branch is sent only when its newest open or done task passed verify on exactly
- * the commit being sent, or the owner skipped verify; this holds whatever the policy's action lists say, and whatever the
- * push names as its source (a branch, HEAD or a sha). Tags and deletes of other branches pass (the Bash gate asked the owner). Each refusal is lifted once by an owner override, used up here.
+ * Nothing goes into the default branch, and a local branch goes only into the remote branch of its own name (a refspec
+ * or the branch's upstream config naming another is refused). A branch is sent only when its newest open or done task
+ * passed verify on exactly the commit being sent, or the owner skipped verify; this holds whatever the policy's action
+ * lists say, and whatever the push names as its source (a branch, HEAD or a sha). Tags and deletes of other branches pass
+ * (the Bash gate asked the owner). Each refusal is lifted once by an owner override, used up here.
  */
 export function prePush(e: Engine, cwd: string, stdin: string): string | null {
   let main: string | null = null;
@@ -162,17 +164,20 @@ export function prePush(e: Engine, cwd: string, stdin: string): string | null {
 /**
  * Why a commit sent to a remote branch may not be sent, or null. Every update of a refs/heads/ ref is checked, whatever
  * the local side names: the task is that of the local branch (refs/heads/<b>, or the branch HEAD is on for `HEAD` or
- * `@`), else that of the remote branch (a raw sha as the source). A delete and a ref outside refs/heads/ (a tag) pass.
+ * `@`), which must be the remote branch's name too, else that of the remote branch (a raw sha as the source). A delete
+ * and a ref outside refs/heads/ (a tag) pass.
  */
 function branchRefusal(e: Engine, cwd: string, localRef: string, localSha: string, remoteRef: string): string | null {
   if (ZEROS.test(localSha) || !remoteRef.startsWith("refs/heads/")) return null;
-  let b = remoteRef.slice("refs/heads/".length);
+  const remote = remoteRef.slice("refs/heads/".length);
+  let b = remote;
   if (localRef.startsWith("refs/heads/")) b = localRef.slice("refs/heads/".length);
   else if (localRef === "HEAD" || localRef === "@") {
     const head = runBounded(e, cwd, "git", ["symbolic-ref", "--quiet", "HEAD"], HOOK_GIT_TIMEOUT_MS);
     const on = head.code === 0 ? head.stdout.trim() : "";
     if (on.startsWith("refs/heads/")) b = on.slice("refs/heads/".length);
   }
+  if (b !== remote) return `${b} is pushed under its own name, not into ${remote}; push it as ${b}, or the owner pushes it there`;
   const r = pushReadiness(e, b);
   if (!r.task) return `no estack task for branch ${b}`;
   if (r.verify === "skipped") return null;

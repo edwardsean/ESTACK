@@ -144,8 +144,11 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
   return deny(noTask(worktree, rel));
 }
 
+/** Record a call's ask once: a busy database re-runs the whole hook, and the call's first run may already have written it. */
 function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string): void {
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
+  const id = ev.tool_use_id;
+  if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
 }
 
 /**
@@ -155,10 +158,11 @@ function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: stri
  * of the checkout it runs in. A leading `cd <dir>` moves that checkout for the later segments, as `git -C <dir>` does for
  * its own; `dir` is that checkout, where the branch's head is read. `dest` is the remote branch a refspec or a delete
  * names. `kind` is `tag` for a ref that resolves under refs/tags/ (or `--tags` with no ref), `delete` for `--delete`, `-d`
- * or `:<ref>`, else `branch`. `pr` says which command it was. `single` is true only when the command has that one push
- * part, with at most one refspec and none of the options that send more refs, sent from this machine (no part `ssh`
- * sends, ruling R9b), and no push the gate only sees as text (Reading.texts, ruling R8): only then can it send no more
- * than the one branch judged.
+ * or `:<ref>`, or a destination under refs/tags/, else `branch`. `pr` says which command it was. `single` is true only
+ * when the command has that one push part, with at most one refspec and none of the options that send more refs, sent
+ * from this machine (no part `ssh` sends, ruling R9b), and no push the gate only sees as text (Reading.texts, ruling R8),
+ * that does not force (forces, or a `+` refspec) and sends the branch under its own name (no other `dest`): only then
+ * can it send no more than the one branch judged, where it already goes.
  */
 function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const current = (dir: string) =>
@@ -186,8 +190,9 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
     return { branch: current(here), pr: true, kind: "branch", dir: here, single };
   }
   const refs = positionals(args).slice(1);
-  const single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w));
   const ref = refs[0];
+  const forced = args.some(forces) || ref?.startsWith("+") === true;
+  let single = alone && refs.length <= 1 && !args.some((w) => MORE_REFS.has(w)) && !forced;
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
@@ -199,11 +204,15 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   const [from, to] = named === undefined ? [] : named.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== undefined && to !== "" && to !== "HEAD" ? to : undefined;
   if (from === "" && dest !== undefined) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
-  if (from !== undefined && from !== "" && from !== "HEAD") {
+  const branch = from !== undefined && from !== "" && from !== "HEAD" ? from : current(gitDir);
+  // Into a remote branch of another name, only the owner says where a verified branch goes.
+  if (dest !== undefined && dest !== branch) single = false;
+  if (dest?.startsWith("refs/tags/")) return { branch, pr: false, kind: "tag", dir: gitDir, dest, single };
+  if (branch === from) {
     const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
-    return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
+    return { branch, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest, single };
   }
-  return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest, single };
+  return { branch, pr: false, kind: "branch", dir: gitDir, dest, single };
 }
 type Pushed = { branch: string; pr: boolean; dest?: string; kind: "branch" | "tag" | "delete"; dir: string; single: boolean };
 
@@ -213,6 +222,15 @@ const CURRENT_BRANCH = /^\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--a
 const PUSH_FORMS = ["git push*", "gh pr create*"];
 /** `git push` options that send refs beyond the ones named. */
 const MORE_REFS = new Set(["--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune"]);
+/**
+ * Whether a `git push` word forces the push: --force, --force-with-lease (with or without its value), --force-if-includes,
+ * or -f in a short-option cluster (before -o, whose value is the rest of the word).
+ */
+function forces(w: string): boolean {
+  if (/^--force(?:-with-lease(?:=.*)?|-if-includes)?$/.test(w)) return true;
+  const short = /^-([a-zA-Z]+)$/.exec(w)?.[1] ?? "";
+  return short.split("o")[0].includes("f");
+}
 
 /**
  * A part's push, by its program and subcommand (past wrappers): `gh pr create` (args after it) or `git push` (args after
@@ -263,8 +281,9 @@ function preBash(e: Engine, ev: HookEvent, parsed: ParsedCommand): HookOutput {
  * A push, or another action that runs only on a verified commit (spec 17.6). Nothing goes into the default branch; a tag
  * push or a remote branch deletion asks; otherwise the newest open or done task on the pushed branch must have passed
  * verify on exactly the branch's head, whatever the policy lists. Then an auto_when_verified action runs without asking
- * when the command sends only that branch (one push part, at most one refspec, no --tags and the like), and asks
- * otherwise; one under `ask` asks. A skipped verify asks. An owner override turns any of the denials into a prompt.
+ * when the command sends only that branch, under its own name and without forcing (Pushed.single), and the repository's
+ * default branch is known; it asks otherwise. One under `ask` asks. A skipped verify asks. An owner override turns any of
+ * the denials into a prompt.
  */
 function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandVerdict, { kind: "ask" | "verified" }>): HookOutput {
   const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
@@ -304,7 +323,9 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
-  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, so the owner must confirm`);
+  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
+  // With no default branch to check against, a push could be going into it: the owner confirms.
+  if (main === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -568,6 +589,8 @@ export function postToolUse(e: Engine, ev: HookEvent): HookOutput {
     "SELECT task_id, payload_json FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? ORDER BY id DESC LIMIT 1",
   ).get(ev.tool_use_id) as { task_id: number | null; payload_json: string } | undefined;
   if (!row) return null;
+  // Once per call: a busy database re-runs the whole hook, after this repository's approval may already be written.
+  if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'approved' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(ev.tool_use_id)) return null;
   const p = JSON.parse(row.payload_json) as { action: string; command: string };
   const actor = actorOf(ev);
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;

@@ -12,6 +12,7 @@ import { preCommit, prePush } from "../src/githooks";
 import { logEvent, startTask } from "../src/tasks";
 import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
+import { EngineError } from "../src/types";
 import { fakeExec, makeRepo, tempDir } from "./helpers";
 
 const S = "sess-1";
@@ -212,6 +213,21 @@ describe("hooks", () => {
     // no ask for this tool_use_id: nothing recorded
     runHook("post-tool-use", ev(dir, { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "zzz" }), deps);
     expect(rows(dir, "SELECT * FROM approvals WHERE decision='approved'")).toHaveLength(1);
+  });
+
+  test("a hook run again for the same call (a busy retry) writes its ask and its approval once", () => {
+    const dir = repo();
+    bash(dir, "gh pr merge 7", { tool_use_id: "r1" });
+    bash(dir, "gh pr merge 7", { tool_use_id: "r1" });
+    expect(rows(dir, "SELECT * FROM events WHERE kind='ask'")).toHaveLength(1);
+    const post = () => runHook("post-tool-use", ev(dir, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr merge 7" }, tool_use_id: "r1" }), deps);
+    post();
+    post();
+    expect(rows(dir, "SELECT * FROM approvals WHERE decision='approved'")).toHaveLength(1);
+    expect(rows(dir, "SELECT * FROM events WHERE kind='approved'")).toHaveLength(1);
+    // Another call is its own ask.
+    bash(dir, "gh pr merge 7", { tool_use_id: "r2" });
+    expect(rows(dir, "SELECT * FROM events WHERE kind='ask'")).toHaveLength(2);
   });
 
   test("estack MCP calls get the real actor stamped over a typed one", () => {
@@ -921,7 +937,8 @@ describe("workers and the push check", () => {
     expect(decision(bash(dir, "git push origin feat/x"))).toBe("allow");
     // HEAD is the source, so it is the current branch (main here) that pre-push will see.
     expect(decision(bash(dir, "git push -u origin HEAD:refs/heads/feat/x"))).toBe("deny");
-    expect(decision(bash(dir, "git push origin +refs/heads/feat/x"))).toBe("allow");
+    // A `+` refspec forces the push, which the owner confirms.
+    expect(decision(bash(dir, "git push origin +refs/heads/feat/x"))).toBe("ask");
     const r = bash(dir, "git push origin main");
     expect(decision(r)).toBe("deny");
     expect(reason(r)).toContain("pushing into main goes through a PR");
@@ -957,8 +974,10 @@ describe("workers and the push check", () => {
     const dir = repo();
     verifiedOnFeatX(dir);
     execFileSync("git", ["branch", "side"], { cwd: dir });
-    expect(decision(bash(dir, "git push origin feat/x:somewhere-else"))).toBe("allow");
-    expect(decision(bash(dir, "git push origin +refs/heads/feat/x:refs/heads/other"))).toBe("allow");
+    // Into a remote branch of another name, the owner confirms.
+    expect(decision(bash(dir, "git push origin feat/x:somewhere-else"))).toBe("ask");
+    expect(decision(bash(dir, "git push origin +refs/heads/feat/x:refs/heads/other"))).toBe("ask");
+    expect(decision(bash(dir, "git push origin feat/x:refs/heads/feat/x"))).toBe("allow");
     // The destination being the task's branch does not make a push of another source one.
     const r = bash(dir, "git push origin side:feat/x");
     expect(decision(r)).toBe("deny");
@@ -1107,6 +1126,59 @@ describe("workers and the push check", () => {
       const late = bash(dir, "git push origin feat/x --tags", { tool_use_id: "late" });
       expect(decision(late)).toBe("deny");
       expect(reason(late)).toContain("was added after verify");
+    });
+
+    test("a push into another remote branch, a force push and a tag by refspec ask, and keep the denials", () => {
+      const { dir } = feature();
+      const asks = [
+        "git push origin feat/x:production", "git push origin HEAD:production", "git push heroku feat/x:master",
+        "git push origin feat/x:refs/heads/production",
+        "git push --force origin feat/x", "git push -f origin feat/x", "git push -uf origin feat/x", "git push origin +feat/x",
+        "git push --force-with-lease", "git push --force-with-lease=feat/x origin feat/x", "git push --force-if-includes --force-with-lease origin feat/x",
+        "git push origin HEAD:refs/tags/v9", "git push origin feat/x:refs/tags/v9",
+      ];
+      for (const command of asks) expect(decision(bash(dir, command, { tool_use_id: command })), command).toBe("ask");
+      for (const command of ["git push origin HEAD:refs/tags/v9", "git push origin feat/x:refs/tags/v9"]) {
+        expect(reason(bash(dir, command, { tool_use_id: `${command} again` })), command).toContain("pushes a tag");
+      }
+      expect(rows(dir, "SELECT * FROM events WHERE kind = 'auto_allowed'")).toHaveLength(0);
+      for (const command of ["git push origin feat/x", "git push origin feat/x:feat/x", "git push origin HEAD:refs/heads/feat/x"]) {
+        expect(decision(bash(dir, command, { tool_use_id: command })), command).toBe("allow");
+      }
+      sh(dir, "commit", "--allow-empty", "-m", "late");
+      for (const command of ["git push origin feat/x:production", "git push --force origin feat/x", "git push origin +feat/x"]) {
+        const r = bash(dir, command, { tool_use_id: `late ${command}` });
+        expect(decision(r), command).toBe("deny");
+        expect(reason(r)).toContain("was added after verify");
+      }
+    });
+
+    test("with no default branch to name, a verified push asks and a code task does not start", () => {
+      const { dir, id } = feature();
+      sh(dir, "branch", "-m", "main", "trunk");
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "n1" });
+      expect(decision(r)).toBe("ask");
+      expect(reason(r)).toContain(`task #${id}`);
+      expect(reason(r)).toContain("no default branch");
+      for (const command of ["git push origin trunk", "git push origin HEAD:trunk"]) {
+        expect(decision(bash(dir, command, { tool_use_id: command })), command).not.toBe("allow");
+      }
+      expect(rows(dir, "SELECT * FROM events WHERE kind = 'auto_allowed'")).toHaveLength(0);
+      sh(dir, "checkout", "-q", "trunk");
+      const e = openEngine(dir, deps);
+      try {
+        let err: EngineError | undefined;
+        try { startTask(e, { title: "u", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir }); } catch (x) { err = x as EngineError; }
+        expect(err?.code).toBe("POLICY_INVALID");
+        expect(err?.message).toContain("git remote set-head origin --auto");
+        expect(err?.message).toContain("create main");
+        expect(e.db.prepare("SELECT COUNT(*) c FROM tasks WHERE branch = 'trunk'").get()).toEqual({ c: 0 });
+        // A spike ends in no PR, so it may still start there.
+        expect(startTask(e, { title: "s", type: "spike", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir }).task.branch).toBe("trunk");
+      } finally { e.db.close(); }
+      for (const command of ["git push origin trunk", "git push", "git push origin HEAD:trunk"]) {
+        expect(decision(bash(dir, command, { tool_use_id: `on trunk ${command}` })), command).not.toBe("allow");
+      }
     });
 
     test("a subagent's push is denied", () => {

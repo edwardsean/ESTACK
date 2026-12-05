@@ -182,11 +182,18 @@ export function defaultBranch(e: Engine, cwd: string): string {
     "no default branch: origin/HEAD is not set and there is no local main or master; set it (git remote set-head origin --auto) or create main");
 }
 
-/** Whether the checkout is on the repository's default branch; a repository with no default branch has none to be on. */
-function onDefaultBranch(e: Engine, checkout: string): boolean {
-  const on = runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim();
-  if (!on) return false;
-  try { return on === defaultBranch(e, checkout); } catch (x) { if (x instanceof EngineError) return false; throw x; }
+/**
+ * Whether the checkout is on the repository's default branch, for a task that ends in a PR. A repository whose default
+ * branch can't be found is refused rather than guessed: the task could be working on it, and its push could go into it.
+ */
+function onDefaultBranch(e: Engine, checkout: string, type: string): boolean {
+  let main: string;
+  try { main = defaultBranch(e, checkout); } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
+    throw new EngineError("POLICY_INVALID",
+      `a ${type} task ends in a PR, and ${checkout} has no default branch to open it against: origin/HEAD is not set and there is no local main or master; run git remote set-head origin --auto, or create main`);
+  }
+  return runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim() === main;
 }
 
 /** The commit a new feature branches from: origin/<default> (after a bounded fetch) when origin has it, else the local default branch. */
@@ -295,7 +302,7 @@ export function startTask(e: Engine, input: {
   if (top.code !== 0) throw new EngineError("NOT_A_REPO", `not a git repository: ${input.cwd ?? e.cwd}`);
   const checkout = top.stdout.trim();
   // A task that ends in a PR never works on the default branch: started there without `worktree`, it gets its own.
-  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout);
+  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout, type);
   if (onDefault && input.worktree === false) {
     throw new EngineError("POLICY_INVALID",
       `${checkout} is on its default branch, and a ${type} task never works there; leave worktree out to get its own branch and worktree, or switch the checkout to a feature branch`);

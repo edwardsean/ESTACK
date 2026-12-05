@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -418,7 +419,8 @@ function inChild(bundle: string, cwd: string, token: string, name: string, args:
 
 /**
  * The session's MCP server. Run from the bundle, it runs run_check and start_task in a child process so other calls
- * are answered meanwhile; with an injected exec (tests) or from source every call runs in this process.
+ * are answered meanwhile; with an injected exec (tests) or from source every call runs in this process, as it does when
+ * the bundle is gone (the plugin folder was removed or replaced mid-session).
  */
 export function createServer(cwd: string, deps: Deps = {}): McpServer {
   const server = new McpServer({ name: "estack", version: "0.1.0" });
@@ -427,7 +429,10 @@ export function createServer(cwd: string, deps: Deps = {}): McpServer {
   // Only this server knows the token, so a shell command cannot call `estack tool` on its own.
   const token = randomBytes(16).toString("hex");
   for (const [name, def] of Object.entries(TOOLS)) {
-    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args: unknown) => inChild(bundle, cwd, token, name, args) : handlers[name]);
+    const own = handlers[name];
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name)
+      ? (args: unknown) => (existsSync(bundle) ? inChild(bundle, cwd, token, name, args) : own(args))
+      : own);
   }
   return server;
 }

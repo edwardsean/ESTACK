@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -400,6 +400,33 @@ describe("mcp server", () => {
       const unstamped = await call("run_check", { task_id: id, step: "verify" });
       expect(unstamped.isError).toBe(true);
       expect(unstamped.text).toMatch(/^HOOKS_OFF:/);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("with its bundle removed mid-session (the plugin folder went away), the server runs the long tools itself", async () => {
+    const dir = initedRepo();
+    const copy = join(tempDir("estack-plugin-"), "estack.mjs");
+    copyFileSync(join(__dirname, "../../adapters/claude-code/engine/estack.mjs"), copy);
+    const client = new Client({ name: "test", version: "0" });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: ["--no-warnings", copy, "mcp"], cwd: dir, env: process.env as Record<string, string>, stderr: "pipe",
+    }));
+    try {
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+        return { isError: r.isError === true, text: r.content[0].text };
+      };
+      rmSync(copy);
+      const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", cwd: dir, actor: O });
+      expect(started.isError, started.text).toBe(false);
+      const id = JSON.parse(started.text).task.id;
+      const db = new DatabaseSync(join(dir, ".estack", "state.db"));
+      try { db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name IN ('plan', 'reuse_check', 'implement')").run(id); } finally { db.close(); }
+      const checked = await call("run_check", { task_id: id, step: "test", actor: A });
+      expect(checked.isError, checked.text).toBe(false);
+      expect(JSON.parse(checked.text).check.ok).toBe(true);
     } finally {
       await client.close();
     }
