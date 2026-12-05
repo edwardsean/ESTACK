@@ -14,6 +14,7 @@ You are working for the operator. The operator is the person this whole run work
 
 Your brief gives your task id and your worktree path. Work only there. The engine tools are in your tool list as `mcp__plugin_estack_estack__<name>`; load them with `ToolSearch` if they do not show. Pass `task_id` on every call.
 
+- The orchestrator has already recorded your first step (`plan` or `reproduce`). Record the steps after it.
 - Search before you write: call `context_for` on your area and `find_existing` for what you are about to build. Then record `reuse_check` with `complete_step`.
 - Record each commit you make as the evidence for your `implement` or `fix` step.
 - Run `run_check` with step `test` before you report.

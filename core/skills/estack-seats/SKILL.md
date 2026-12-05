@@ -25,7 +25,7 @@ This skill loads on demand by its description, so the catalog costs nothing on t
 - A panel is three seats dispatched in one message. One seat is not a panel and gives no diversity.
 - The verifier is never the author. A seat that wrote the change does not prove it.
 - `{{estack:ns}}:estack-judge` and `{{estack:ns}}:estack-explorer` and `{{estack:ns}}:comment-sicko` are read-only. Do not ask them to fix anything.
-- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records its own steps, a verifier or reviewer records `verify` and `review`, and the brief gives each its task id.
+- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records `reuse_check`, its commits and its `test` run. A verifier or reviewer runs `run_check` with `verify` and records `review`. The orchestrator records `plan` or `reproduce`, `merge` and `pr`. The brief gives each its task id.
 - Every seat reports the model it ran on in its first line. Cite that in your summary rather than the configured default.
 
 ## Dispatching a seat

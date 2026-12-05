@@ -45,3 +45,6 @@ export function runningBundle(): string | null {
   const entry = process.argv[1];
   return entry && /estack\.mjs$/.test(entry) ? realpathSync(entry) : null;
 }
+
+/** The environment variable that carries the MCP server's token to `estack tool`; kept here so the CLI need not load the server. */
+export const TOOL_TOKEN = "ESTACK_TOOL_TOKEN";

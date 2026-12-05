@@ -787,7 +787,7 @@ describe("in a workspace", () => {
 
   describe("orchestrator tools refuse a subagent", () => {
     const AGENT = { session_id: "s", agent_id: "a1" };
-    test("start_task, plan_tasks, accept_overlap and allow_edit say OWNER_ONLY", async () => {
+    test("start_task, plan_tasks, accept_overlap, allow_edit and withdraw_task say OWNER_ONLY", async () => {
       const dir = initedRepo();
       const { call } = await connect(dir);
       const calls: [string, Record<string, unknown>][] = [
@@ -795,6 +795,7 @@ describe("in a workspace", () => {
         ["plan_tasks", { parent_task_id: 1, tasks: [] }],
         ["accept_overlap", { a: 1, b: 2, reason: "r" }],
         ["allow_edit", { task_id: 1, path: "a.ts", reason: "r" }],
+        ["withdraw_task", { task_id: 1 }],
       ];
       for (const [name, args] of calls) {
         const r = await call(name, { ...args, actor: AGENT });

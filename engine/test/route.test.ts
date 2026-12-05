@@ -322,6 +322,8 @@ describe("Bash follows its named folder", () => {
     member(bare, "c", false);
     initWorkspace(bare);
     expect(reason(bash(bare, "estack allow --repo c --task 1 --path x --reason y"))).toBe("owner_only: blocked by estack (pattern estack allow*)");
+    expect(reason(bash(bare, "estack tool start_task"))).toBe("owner_only: blocked by estack (pattern estack tool*)");
+    expect(reason(bash(bare, "ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool start_task"))).toMatch(/^owner_only: blocked by estack/);
     // In the session's own repository without estack, inside a workspace.
     expect(reason(bash(c, wipe))).toBe(engineState);
     expect(reason(bash(c, "git commit -n -m x"))).toBe("disable_hooks: blocked by estack (pattern git commit -n)");

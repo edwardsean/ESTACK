@@ -8,7 +8,7 @@ import { refreshStatus } from "./outcomes";
 import { activeClaims, allowEdit, claimStatus, claimSymbol, keptWorktrees, strayWorktrees } from "./claims";
 import { runCheck } from "./checks";
 import { openEngine, type Engine } from "./engine";
-import { runningBundle, type Exec } from "./exec";
+import { runningBundle, TOOL_TOKEN, type Exec } from "./exec";
 import {
   consumeHandover, consumeWorkspaceHandover, newestRow, saveSessionHandover, saveTaskHandover, saveWorkspaceHandover, type Handover, type MemberHandover,
 } from "./handover";
@@ -101,7 +101,7 @@ const codeToolDef = (argName: string, description: string, argHelp: string): Too
 const CODE_ARG: Record<CodeTool, string> = { context_for: "area", find_existing: "description", who_uses: "symbol" };
 
 /** The tools only the orchestrator's own session may call; a subagent (a call with an agent id) is refused them. */
-const ORCHESTRATOR_ONLY = new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit"]);
+const ORCHESTRATOR_ONLY = new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit", "withdraw_task"]);
 
 /** Every engine tool's description and arguments, in the order the server lists them. */
 const TOOLS: Record<string, ToolDef> = {
@@ -374,7 +374,6 @@ export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handl
 }
 
 /** The tools that can run for minutes (a check's command, a worktree's setup): the bundled server runs each call in a child process. */
-export const TOOL_TOKEN = "ESTACK_TOOL_TOKEN";
 const IN_CHILD = new Set(["run_check", "start_task"]);
 
 /**

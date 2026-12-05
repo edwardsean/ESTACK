@@ -37,7 +37,7 @@ describe("command matching", () => {
     expect(classifyCommand("estack override push --reason x", policy)).toMatchObject({
       kind: "deny", action: "owner_only", hardcoded: true,
     });
-    for (const c of ["estack allow --task 1 --path a --reason x", "estack release --path a --reason x", "estack release --task 3 --reason x", "node /x/estack.mjs release --task 3 --reason x", "env -i PATH=$PATH node /x/estack.mjs allow --task 1 --with 2 --reason x", "node /x/estack.mjs release --path a --reason x"]) {
+    for (const c of ["estack allow --task 1 --path a --reason x", "estack release --path a --reason x", "estack release --task 3 --reason x", "node /x/estack.mjs release --task 3 --reason x", "env -i PATH=$PATH node /x/estack.mjs allow --task 1 --with 2 --reason x", "node /x/estack.mjs release --path a --reason x", "estack tool start_task", "ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool start_task", "env ESTACK_TOOL_TOKEN=x node /x/estack.mjs tool run_check"]) {
       expect(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "owner_only", hardcoded: true });
     }
     expect(classifyCommand("git push --no-verify origin feat", policy)).toMatchObject({

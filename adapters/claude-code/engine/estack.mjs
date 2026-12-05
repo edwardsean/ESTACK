@@ -175,7 +175,7 @@ function runningBundle() {
   const entry2 = process.argv[1];
   return entry2 && /estack\.mjs$/.test(entry2) ? realpathSync(entry2) : null;
 }
-var MAX_BUFFER, realExec;
+var MAX_BUFFER, realExec, TOOL_TOKEN;
 var init_exec = __esm({
   "engine/src/exec.ts"() {
     "use strict";
@@ -201,6 +201,7 @@ var init_exec = __esm({
         return toResult(r, t);
       }
     };
+    TOOL_TOKEN = "ESTACK_TOOL_TOKEN";
   }
 });
 
@@ -28476,11 +28477,13 @@ var init_match = __esm({
       { action: "owner_only", pattern: "estack override*" },
       { action: "owner_only", pattern: "estack allow*" },
       { action: "owner_only", pattern: "estack release*" },
+      { action: "owner_only", pattern: "estack tool*" },
       { action: "owner_only", pattern: "*estack.mjs skip*" },
       { action: "owner_only", pattern: "*estack.mjs cancel*" },
       { action: "owner_only", pattern: "*estack.mjs override*" },
       { action: "owner_only", pattern: "*estack.mjs allow*" },
       { action: "owner_only", pattern: "*estack.mjs release*" },
+      { action: "owner_only", pattern: "*estack.mjs tool*" },
       { action: "disable_hooks", pattern: "*--no-verify*" },
       { action: "disable_hooks", pattern: "*core.hooksPath*" },
       { action: "disable_hooks", pattern: "git config*hooks*" },
@@ -48807,7 +48810,6 @@ var init_codemap = __esm({
 // engine/src/mcp.ts
 var mcp_exports = {};
 __export(mcp_exports, {
-  TOOL_TOKEN: () => TOOL_TOKEN,
   checkStamped: () => checkStamped,
   createServer: () => createServer,
   runTool: () => runTool,
@@ -49040,7 +49042,7 @@ function createServer(cwd, deps = {}) {
 async function serveStdio(cwd) {
   await createServer(cwd).connect(new StdioServerTransport());
 }
-var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, TOOL_TOKEN, IN_CHILD;
+var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, IN_CHILD;
 var init_mcp2 = __esm({
   "engine/src/mcp.ts"() {
     "use strict";
@@ -49085,7 +49087,7 @@ var init_mcp2 = __esm({
       }
     });
     CODE_ARG = { context_for: "area", find_existing: "description", who_uses: "symbol" };
-    ORCHESTRATOR_ONLY = /* @__PURE__ */ new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit"]);
+    ORCHESTRATOR_ONLY = /* @__PURE__ */ new Set(["start_task", "plan_tasks", "accept_overlap", "allow_edit", "withdraw_task"]);
     TOOLS = {
       start_task: {
         description: "Start a task of a policy-defined type; its steps are created in order.",
@@ -49189,7 +49191,6 @@ var init_mcp2 = __esm({
         }
       }
     };
-    TOOL_TOKEN = "ESTACK_TOOL_TOKEN";
     IN_CHILD = /* @__PURE__ */ new Set(["run_check", "start_task"]);
   }
 });
@@ -50701,7 +50702,7 @@ function dispatch(cmd, rest, io) {
       return 0;
     }
     case "tool": {
-      if (!io.env.ESTACK_TOOL_TOKEN) {
+      if (!io.env[TOOL_TOKEN]) {
         io.err("estack: estack tool is run by the estack MCP server, not from a shell\n");
         return 1;
       }

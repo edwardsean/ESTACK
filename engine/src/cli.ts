@@ -9,7 +9,7 @@ import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelea
 import { preCommit, prePush, installGitHooks } from "./githooks";
 import { afterCommit } from "./duplicates";
 import { defaultPolicyYaml, initRepo, loadPolicy } from "./policy";
-import { realExec, runningBundle, type Exec } from "./exec";
+import { realExec, runningBundle, TOOL_TOKEN, type Exec } from "./exec";
 import { findRepo } from "./repo";
 import { pendingHandovers, savedIn, type SessionHandoverBody } from "./handover";
 import {
@@ -452,7 +452,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
     }
     case "tool": {
       // One engine tool call the MCP server hands to a child process: JSON arguments on stdin, {"isError", "text"} on stdout.
-      if (!io.env.ESTACK_TOOL_TOKEN) {
+      if (!io.env[TOOL_TOKEN]) {
         io.err("estack: estack tool is run by the estack MCP server, not from a shell\n");
         return 1;
       }
