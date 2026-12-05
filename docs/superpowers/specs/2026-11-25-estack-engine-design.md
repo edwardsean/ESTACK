@@ -4,7 +4,7 @@ Date: 2026-11-25
 Status: approved 2026-11-25; amendment 1 (2026-11-26, code map uses Graphify; revised
 2026-11-27 after the phase 5 spike) approved 2026-11-27; amendment 2 (2026-11-28, parallel
 work) approved 2026-11-28; amendment 3 (2026-11-29, workspaces) approved 2026-11-29;
-amendment 4 (2026-12-05, make it work) draft
+amendment 4 (2026-12-05, make it work) draft, builder-checked 2026-12-05
 
 **Amendment 4 (2026-12-05).** An audit on 2026-12-04 ran estack in real Claude Code
 sessions (2.1.336) for the first time and found that several guarantees were silently off:
@@ -1255,8 +1255,12 @@ and still covers commands an agent wraps in `bash -c`.
   then fails with a new error code `HOOKS_OFF`, naming the likely causes (the plugin's
   hooks are not loaded, the session runs outside the plugin, a Claude Code change). Read
   tools (`status`, the code-map tools) still answer, with a `warning` field saying the
-  same. The SessionStart context starts with one fixed line, `estack: hooks active in
-  <repository>`, and the orchestrator skill tells the agent: in a repository that has
+  same. The SessionStart context starts with one fixed line: `estack: hooks active in
+  <main checkout path>` in a repository session (a subfolder, linked worktree or studio
+  floor names its main checkout), `estack: hooks active in workspace <workspace path>` in
+  an HQ session and in a session started inside a workspace in no repository (which today
+  prints nothing at session start; it now prints this line and nothing else). The
+  orchestrator skill tells the agent: in a repository that has
   `.estack/policy.yaml`, a session without that line has no working gates; report it and
   do no gated work.
 
@@ -1306,11 +1310,13 @@ open) stay as they are.
 
 ### 17.5 Seats reach the engine; only the orchestrator runs it
 
-- Seats lose their `tools:` allow-lists and keep `disallowedTools`, so they get the
-  session's tools, the estack MCP tools included. Reviewing seats keep `Write` and `Edit`
-  disallowed, and every seat keeps `Agent` disallowed except `poteto-agent`. Whether an
-  allow-list with `mcp__plugin_estack_estack__*` would do the same is for the builder to
-  check live; the live check below decides.
+- Seats keep their `tools:` allow-lists, so no seat gains Bash, web access or other MCP
+  servers it does not have today. Each list adds `ToolSearch` and the sixteen estack tools
+  by full name (`mcp__plugin_estack_estack__status` and so on). The engine refuses what a
+  seat may not do (below), so every seat gets all sixteen. (My call: narrow lists over
+  dropping them.) If the live check shows a plugin seat cannot call an MCP tool named in
+  its list, the fallback is to drop the list and add today's missing tools to
+  `disallowedTools`, so each seat's other capabilities stay as they are.
 - The engine enforces the roles the prose described. A call with an `agent_id` is refused
   (`OWNER_ONLY`, "report to your orchestrator") for `start_task`, `plan_tasks`,
   `accept_overlap`, `allow_edit` and `withdraw_task` (the last already is).
@@ -1340,6 +1346,21 @@ open) stay as they are.
   called in a checkout that is on the default branch without `worktree`, makes the
   feature's branch and worktree as if `worktree: true` had been passed, and says so in its
   result. A spike (no `pr` step) may still run on the default branch.
+- **The same-commit check holds whatever the policy says.** Under `ask` too, a push whose
+  commit is not the verified one is denied rather than asked (the bug the audit found),
+  and the pre-push hook always checks it, without reading the action lists. (My call.)
+- **Verifying again.** While a task is open, `run_check` with `verify` may run again after
+  its `verify` step is done, as often as needed. A passing run adds evidence with the new
+  `head_sha`; a failing run is recorded with `ok` 0 and undoes nothing, and since the push
+  check uses the newest passing run, the changed commit still cannot be pushed. `review`
+  is not reopened by a new commit (left for later). (My call: this keeps the fix loop
+  after a review or a CI failure free of owner stops.)
+- **After the PR.** Once its `pr` step is recorded a task is `done`, so edits need a task
+  again. Follow-up work on the PR (review comments, CI fixes) is a new task started in the
+  same checkout on the same branch, with its own `verify`; the push check takes the newest
+  open or done task on the branch, as today. The orchestrator text says so. (My call.)
+- **A skipped verify.** When the owner skipped `verify` (`estack skip`), there is no
+  verified commit, so a push asks the owner instead of running on its own. (My call.)
 - **Unchanged:** workers never push (they merge into their feature); `merge`, `deploy` and
   `db_migration` ask; a tag push and a remote branch deletion ask instead of being denied.
 
@@ -1355,13 +1376,16 @@ open) stay as they are.
   itself; where the parser cannot follow it, it falls back to today's text match, so
   wrapping a push in `bash -c` is still caught.
 - **Built-in denies become word rules:**
-  - `--no-verify`, and `-n` in a short-option cluster, as options of `git commit` or
-    `git push`;
+  - `--no-verify` as an option of `git commit` or `git push`, and `-n` in a short-option
+    cluster of `git commit` only (for `git push`, `-n` is a dry run and passes);
   - setting `core.hooksPath` (`git config`, `git -c core.hooksPath=...`);
   - `estack skip|cancel|override|allow|release`, by program and subcommand;
   - setting or unsetting `CLAUDECODE` (an assignment, `unset`, `env -u`);
-  - a program that writes the engine's state (`sqlite3` on `.estack/state.db`, `rm` or
-    `mv` of anything under `.estack/`, a redirect into it).
+  - a program that writes the engine's own files: `.estack/state.db*`,
+    `.estack/policy.yaml` and `.estack-workspace.yaml` (`sqlite3` on the database, `rm`,
+    `mv` or `cp` onto them, a redirect into them), and `rm` of the `.estack` folder
+    itself. Everything under `.estack/worktrees/` is a worker's working copy and is not
+    covered.
   Reading (`ls .estack`, `cat .estack/policy.yaml`, `grep CLAUDECODE`) passes.
 - **New rule:** `git clean` with `-x` or `-X` would delete `.estack/state.db`; it is
   denied unless the command excludes `.estack` (`-e .estack`), and the reason says so.
@@ -1388,7 +1412,8 @@ open) stay as they are.
 All of these go into `docs/studio-contract.md` in the same PR, and the studio sees this
 section before it is built:
 
-- the SessionStart line `estack: hooks active in <repository>` and the new error code
+- the SessionStart lines `estack: hooks active in <main checkout path>` and `estack: hooks
+  active in workspace <workspace path>`, and the new error code
   `HOOKS_OFF`;
 - handover offers (17.2): automatic rows only to their own session; HQ never told to
   resume on its own;
@@ -1396,6 +1421,8 @@ section before it is built:
   a verified push; a push of unverified or changed code is denied, and an agent push to
   the default branch is always denied;
 - the new policy key `actions.auto_when_verified`;
+- `verify` may have several evidence rows after its step is done (17.6), and PR
+  follow-up work is a new task on the same branch;
 - `--json` on `cancel` and `skip`;
 - new deny wording (not fixed): the verified-commit denial, the `git clean` denial, the
   busy-database denial, the worker refusals;
@@ -1403,6 +1430,11 @@ section before it is built:
   --with` does not free them).
 - With 17.3 a floor whose checkout lacks the uncommitted policy is gated through the main
   checkout, so the studio's pre-flight refusal for that case is no longer needed.
+
+### How it is built
+
+One PR from branch `make-it-work`. Nothing is built until the owner approves this section
+and the estack studio session has reviewed it; the studio's answers are folded in first.
 
 ### Done when
 
