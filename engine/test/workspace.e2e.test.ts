@@ -405,8 +405,9 @@ describe("phase 7 done-when", { timeout: 120_000 }, () => {
 
     // HQ 2 is still running and saved nothing. A fresh session in the workspace folder is offered HQ 1's handover alone.
     const offered = context(hook("session-start", HQ3(), { hook_event_name: "SessionStart", source: "startup" }));
-    expect(offered).toContain(`estack: a workspace handover is waiting (from h1, `);
-    expect(offered).toContain(`goal: ship checkout in a and b; a #${ids.a}, b #${ids.b}). Call the resume tool now`);
+    expect(offered).toContain(`a #${ids.a}, b #${ids.b} from h1`);
+    expect(offered).toContain(`goal: ship checkout in a and b`);
+    expect(offered).not.toContain("Call the resume tool now");
     expect(offered).not.toContain("h2");
 
     const hq3 = await connect(ws);

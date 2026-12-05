@@ -37389,8 +37389,8 @@ function activityAfter(e, h) {
   return row?.at ?? null;
 }
 var STALE_PLAN_MS = 24 * 3600 * 1e3;
-function pendingHandovers(e, checkout) {
-  const rows = e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all().map(toHandover);
+function pendingHandovers(e, checkout, opts = {}) {
+  const rows = e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all().map(toHandover).filter((h) => opts.includeAuto === true || !h.auto);
   const newestSession = /* @__PURE__ */ new Map();
   for (const h of rows) if (h.kind === "session") newestSession.set(h.from_session, h);
   const sessions = [...newestSession.values()];
@@ -37409,10 +37409,10 @@ function savedIn(e, h) {
   if (h.checkout) return h.checkout;
   return h.kind === "task" ? h.body.task.cwd : e.repo.root;
 }
-function workspaceHandovers(ws, deps, unreadable) {
+function workspaceHandovers(ws, deps, unreadable, opts = {}) {
   return ws.members.filter((m) => m.set_up).flatMap((m) => {
     try {
-      return withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover })));
+      return withMember(m, deps, (e) => pendingHandovers(e, ws.root, opts).map((handover) => ({ repo: m.name, handover })));
     } catch (x) {
       if (unreadable === void 0) throw x;
       unreadable.push(m.name);
@@ -37447,7 +37447,8 @@ function pickGroup(ws, groups, sel) {
   return group;
 }
 function consumeWorkspaceHandover(ws, deps, actor, sel = {}) {
-  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps)), sel);
+  const named = sel.repo !== void 0 || sel.handover_id !== void 0;
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, void 0, { includeAuto: named })), sel);
   const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
   const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) => ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name) }) }));
   return {
@@ -37477,7 +37478,8 @@ function consumeHandover(e, actor, sel = {}, cwd) {
       openTask(task_id);
       const row = e.db.prepare("SELECT * FROM handovers WHERE kind = 'task' AND task_id = ? AND consumed_at IS NULL ORDER BY id DESC LIMIT 1").get(task_id);
       handover = row ? toHandover(row) : null;
-      ids = [task_id];
+      const workers = e.db.prepare("SELECT id FROM tasks WHERE parent_id = ? AND status = 'open' ORDER BY id").all(task_id);
+      ids = [task_id, ...workers.map((w) => w.id)];
     } else {
       const waiting = pendingHandovers(e, here).filter((h2) => h2.kind === "session");
       if (waiting.length === 0) throw new EngineError("NO_TASK", `no session handover waiting in ${here}`);
@@ -37606,10 +37608,6 @@ function offerLines(ws, deps, groups) {
   const now = (deps.now ?? (() => /* @__PURE__ */ new Date()))().getTime();
   const ago = (at) => dur(now - Date.parse(at));
   const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo), deps, (e) => stillRunning(e, r.handover))).reduce((latest, at) => at && (!latest || at > latest) ? at : latest, null));
-  if (groups.length === 1 && active[0] === null) {
-    const h = newestRow(groups[0]);
-    return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
-  }
   const extra = groups.length - MAX_LISTED_HANDOVERS;
   return [
     ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
@@ -37617,7 +37615,7 @@ function offerLines(ws, deps, groups) {
       return `${groupRows(g)} from ${h.from_session.slice(0, 8)} ${ago(h.created_at)} ago goal: ${handoverGoal(h)}${active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
     }),
     ...extra > 0 ? [`+${extra} more`] : [],
-    groups.length === 1 ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id." : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id."
+    "estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id)."
   ];
 }
 function compactLines(ws, ev, deps) {
@@ -48770,7 +48768,7 @@ function status(e, json2, out) {
 `);
 }
 function handovers(e, json2, out) {
-  const all = pendingHandovers(e);
+  const all = pendingHandovers(e, void 0, { includeAuto: true });
   if (json2) return out(JSON.stringify(all, null, 2) + "\n");
   if (all.length === 0) return out("no pending handovers\n");
   for (const h of all) {

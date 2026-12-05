@@ -910,7 +910,8 @@ describe("the session hooks in an HQ session", () => {
       `a: 2 open (feature #${mine.id} Cart [shop-cart] (yours))`,
       `b: 1 open (feature #${theirs.id} Search [search-box] (another session))`,
       "not set up (agents can't change these here): c",
-      expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: find things; b #${h.handover.id}\\)\\. Call the resume tool now, then re-read the files it lists and continue\\.$`)),
+      expect.stringMatching(new RegExp(`^b #${h.handover.id} from hq2-sess \\d+s ago goal: find things$`)),
+      "estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).",
       `brief: ${join(a, ".estack", "brief.md")}`,
     ]);
     // Another session's view of the same workspace: nothing is its own.
@@ -933,7 +934,7 @@ describe("the session hooks in an HQ session", () => {
     const [h] = saveWorkspaceHandover(findWorkspace(ws)!, deps, { goal: "ship the cart" }, { session_id: "hq2-session" }, false);
     editPolicy(b, (y) => y.replace(/^ {2}spike: .*$/m, "  spike: [explore, dance]"));
     const lines = ctx(hook("session-start", ws, { hook_event_name: "SessionStart", source: "startup" })).split("\n");
-    expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^estack: a workspace handover is waiting \\(from hq2-sess, \\d+s ago, goal: ship the cart; a #${h.handover.id}\\)`)));
+    expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^a #${h.handover.id} from hq2-sess \\d+s ago goal: ship the cart`)));
     expect(lines).toContain("a handover may be waiting; b can't be read");
     // Resuming by hand still refuses while b can't be read (R23).
     expect(() => consumeWorkspaceHandover(findWorkspace(ws)!, deps, { session_id: S })).toThrow(/^b: .*dance/);

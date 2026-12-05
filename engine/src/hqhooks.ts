@@ -105,7 +105,7 @@ function waitingLines(ws: Workspace, deps: EngineDeps): string[] {
   return [...offer, ...unreadable.map((m) => `a handover may be waiting; ${m} can't be read`)];
 }
 
-/** How the waiting groups are offered: one group from a session that isn't still running is resumed now; otherwise the owner picks. */
+/** How the waiting groups are offered: always listed, never resumed on the session's own; only the owner or the studio picks one. */
 function offerLines(ws: Workspace, deps: EngineDeps, groups: MemberHandover[][]): string[] {
   if (groups.length === 0) return [];
   const now = (deps.now ?? (() => new Date()))().getTime();
@@ -113,11 +113,6 @@ function offerLines(ws: Workspace, deps: EngineDeps, groups: MemberHandover[][])
   // A group may still be running when its session was active after saving it, in any member it has a row in.
   const active = groups.map((g) => g.map((r) => withMember(ws.members.find((m) => m.name === r.repo)!, deps, (e) => stillRunning(e, r.handover)))
     .reduce<string | null>((latest, at) => (at && (!latest || at > latest) ? at : latest), null));
-  if (groups.length === 1 && active[0] === null) {
-    const h = newestRow(groups[0])!;
-    return [`estack: a workspace handover is waiting (from ${h.from_session.slice(0, 8)}, ${ago(h.created_at)} ago, goal: ${handoverGoal(h)}; ${
-      groupRows(groups[0])}). Call the resume tool now, then re-read the files it lists and continue.`];
-  }
   const extra = groups.length - MAX_LISTED_HANDOVERS;
   return [
     ...groups.slice(0, MAX_LISTED_HANDOVERS).map((g, i) => {
@@ -126,9 +121,7 @@ function offerLines(ws: Workspace, deps: EngineDeps, groups: MemberHandover[][])
         active[i] ? ` (that session was active ${ago(active[i])} ago; it may still be running)` : ""}`;
     }),
     ...(extra > 0 ? [`+${extra} more`] : []),
-    groups.length === 1
-      ? "estack: a workspace handover is waiting but its session may still be running; ask the owner whether to resume it, then call the resume tool with repo and handover_id."
-      : "estack: several workspace handovers are waiting; ask the owner which one, then call the resume tool with repo and handover_id.",
+    "estack: workspace handovers are waiting; resume one only when the owner or the studio names it (resume with repo and handover_id).",
   ];
 }
 

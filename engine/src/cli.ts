@@ -142,7 +142,7 @@ function status(e: Engine, json: boolean, out: (s: string) => void): void {
 }
 
 function handovers(e: Engine, json: boolean, out: (s: string) => void): void {
-  const all = pendingHandovers(e);
+  const all = pendingHandovers(e, undefined, { includeAuto: true });
   if (json) return out(JSON.stringify(all, null, 2) + "\n");
   if (all.length === 0) return out("no pending handovers\n");
   for (const h of all) {

@@ -397,7 +397,7 @@ describe("hooks", () => {
         execFileSync("git", ["worktree", "add", "-q", wt, "-b", "feat-a"], { cwd: dir });
         const real = realpathSync(wt);
         withEngine(dir, (e) => startTask(e, { title: "a", type: "feature", goal: "feature A", done_check: "d", actor: { session_id: "sA" }, cwd: real }));
-        hook("pre-compact", real, { hook_event_name: "PreCompact", trigger: "auto", session_id: "sA" });
+        withEngine(dir, (e) => saveSessionHandover(e, { goal: "feature A" }, { session_id: "sA" }, false, real));
         const other = ctx(hook("session-start", dir, { hook_event_name: "SessionStart", source: "startup", session_id: "sB" }));
         expect(other).not.toContain("Call the resume tool now");
         expect(other).toContain("1 handover is waiting in another worktree of this repository");
@@ -459,11 +459,11 @@ describe("hooks", () => {
       test("I1 after compaction and a new task, the resuming session can edit both tasks' worktrees", () => {
         const dir = repo();
         task(dir, "A");
-        hook("pre-compact", dir, { hook_event_name: "PreCompact", session_id: "A" });
+        const saved = withEngine(dir, (e) => saveSessionHandover(e, { goal: "g" }, { session_id: "A" }, true, dir));
         const wt = join(tempDir("estack-wt-"), "wt");
         execFileSync("git", ["worktree", "add", "-b", "b2", wt], { cwd: dir, stdio: "ignore" });
         withEngine(dir, (e) => startTask(e, { title: "b", type: "feature", goal: "g2", done_check: "d", actor: { session_id: "A" }, cwd: wt }));
-        withEngine(dir, (e) => consumeHandover(e, { session_id: "B" }));
+        withEngine(dir, (e) => consumeHandover(e, { session_id: "B" }, { handover_id: saved.id }));
         expect(edit(wt, join(wt, "x.ts"), { session_id: "B" })).toBeNull();
         expect(edit(dir, join(dir, "y.ts"), { session_id: "B" })).toBeNull();
       });

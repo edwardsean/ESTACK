@@ -308,9 +308,12 @@ export const STALE_PLAN_MS = 24 * 3600 * 1000;
  * per open task not covered by a newer one. A session handover whose session owns no open task is dropped when
  * it has no plan left, or when its session logged events after saving it (the session carried on and finished),
  * or when it is older than STALE_PLAN_MS. With `checkout`, only handovers saved from that checkout (see savedIn).
+ * Automatic rows (saved at a compaction) restore their own session and are never offered to another, so they are
+ * left out unless `includeAuto` is set (for a listing, or a resume that names the row).
  */
-export function pendingHandovers(e: Engine, checkout?: string): Handover[] {
-  const rows = (e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all() as unknown as Row[]).map(toHandover);
+export function pendingHandovers(e: Engine, checkout?: string, opts: { includeAuto?: boolean } = {}): Handover[] {
+  const rows = (e.db.prepare("SELECT * FROM handovers WHERE consumed_at IS NULL ORDER BY id").all() as unknown as Row[]).map(toHandover)
+    .filter((h) => opts.includeAuto === true || !h.auto);
   const newestSession = new Map<string, Handover>();
   for (const h of rows) if (h.kind === "session") newestSession.set(h.from_session, h);
   const sessions = [...newestSession.values()];
@@ -339,10 +342,10 @@ export function savedIn(e: Engine, h: Handover): string {
  * A member that can't be opened fails the call, naming it, unless `unreadable` is given: then its name is added there
  * and the other members' rows are returned (the hooks fail open; a resume must not).
  */
-export function workspaceHandovers(ws: Workspace, deps: EngineDeps, unreadable?: string[]): MemberHandover[] {
+export function workspaceHandovers(ws: Workspace, deps: EngineDeps, unreadable?: string[], opts: { includeAuto?: boolean } = {}): MemberHandover[] {
   return ws.members.filter((m) => m.set_up).flatMap((m) => {
     try {
-      return withMember(m, deps, (e) => pendingHandovers(e, ws.root).map((handover) => ({ repo: m.name, handover })));
+      return withMember(m, deps, (e) => pendingHandovers(e, ws.root, opts).map((handover) => ({ repo: m.name, handover })));
     } catch (x) {
       if (unreadable === undefined) throw x;
       unreadable.push(m.name);
@@ -391,7 +394,8 @@ function pickGroup(ws: Workspace, groups: MemberHandover[][], sel: { repo?: stri
  */
 export function consumeWorkspaceHandover(ws: Workspace, deps: EngineDeps, actor: Actor, sel: { repo?: string; handover_id?: number } = {}):
   { handovers: MemberHandover[]; views: { repo: string; view: TaskView }[] } {
-  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps)), sel);
+  const named = sel.repo !== undefined || sel.handover_id !== undefined;
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, undefined, { includeAuto: named })), sel);
   const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
   const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) =>
     ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name)! }) }));
@@ -433,7 +437,9 @@ export function consumeHandover(e: Engine, actor: Actor, sel: ResumeSelector = {
       const row = e.db.prepare("SELECT * FROM handovers WHERE kind = 'task' AND task_id = ? AND consumed_at IS NULL ORDER BY id DESC LIMIT 1")
         .get(task_id) as unknown as Row | undefined;
       handover = row ? toHandover(row) : null;
-      ids = [task_id];
+      // A feature's open workers are bound with it.
+      const workers = e.db.prepare("SELECT id FROM tasks WHERE parent_id = ? AND status = 'open' ORDER BY id").all(task_id) as { id: number }[];
+      ids = [task_id, ...workers.map((w) => w.id)];
     } else {
       const waiting = pendingHandovers(e, here as string).filter((h) => h.kind === "session");
       if (waiting.length === 0) throw new EngineError("NO_TASK", `no session handover waiting in ${here}`);
