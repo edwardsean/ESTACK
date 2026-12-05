@@ -7,7 +7,8 @@ import { findRepo, type Repo } from "./repo";
 import { EngineError, STEP_EVIDENCE } from "./types";
 
 export interface Policy {
-  actions: { auto: string[]; ask: string[]; deny: string[] };
+  /** auto_when_verified: actions that run without asking on the commit a passing verify tested, denied on any other (spec 17.6). */
+  actions: { auto: string[]; ask: string[]; deny: string[]; auto_when_verified: string[] };
   patterns: Record<string, string[]>;
   task_types: Record<string, string[]>;
   protected_paths: string[];
@@ -23,7 +24,7 @@ const DEFAULT_CLAIMS_EXEMPT = ["package.json", "package-lock.json", "pnpm-lock.y
 
 const strings = z.array(z.string());
 const PolicySchema = z.object({
-  actions: z.object({ auto: strings, ask: strings, deny: strings }),
+  actions: z.object({ auto: strings, ask: strings, deny: strings, auto_when_verified: strings.default([]) }),
   patterns: z.record(z.string(), strings).default({}),
   task_types: z.record(z.string(), strings.superRefine((steps, ctx) => {
     for (const s of steps) {
@@ -66,8 +67,9 @@ export function defaultPolicyYaml(opts: { codeMap: boolean; exclude: string[] })
 # .estack/policy.yaml
 actions:
   auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
-  ask:   [git_push, merge, deploy, db_migration, delete_outside_repo, send_message]
+  ask:   [merge, deploy, db_migration, delete_outside_repo, send_message]
   deny:  [force_push_protected, edit_secrets, disable_hooks]
+  auto_when_verified: [git_push]   # runs without asking on the commit verify passed on; denied on any other
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
   merge:         ["gh pr merge*"]

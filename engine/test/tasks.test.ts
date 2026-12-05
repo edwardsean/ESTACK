@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
@@ -19,7 +19,7 @@ const PR_KEY = `pr view ${PR} --json headRefName`;
 const prOn = (branch: string) => ({ code: 0, stdout: JSON.stringify({ headRefName: branch }) });
 
 function setup(gh: Record<string, Partial<ExecResult>> = {}) {
-  const dir = makeRepo();
+  const dir = makeRepo("work");
   initRepo(dir);
   const e = openEngine(dir, { exec: fakeExec(gh) });
   return { dir, e };
@@ -53,7 +53,7 @@ describe("tasks", () => {
     const t = start(e, dir);
     expect(t.steps.map((s) => s.name)).toEqual(e.policy.task_types.feature);
     expect(t.next?.name).toBe("plan");
-    expect(t.task.branch).toBe("main");
+    expect(t.task.branch).toBe("work");
     const rows = e.db.prepare("SELECT session_id, agent_id, role FROM task_bindings").all();
     expect(rows).toEqual([{ session_id: "s1", agent_id: null, role: "cto" }]);
     startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: worker, cwd: dir });
@@ -116,7 +116,7 @@ describe("tasks", () => {
     const id = toImplement(e, dir);
     git(dir, "checkout", "-b", "other");
     const sha = commit(dir);
-    git(dir, "checkout", "main");
+    git(dir, "checkout", "work");
     expect(code(() => done(e, id, "implement", { kind: "commit", sha }, worker)).code).toBe("BAD_EVIDENCE");
   });
 
@@ -126,7 +126,7 @@ describe("tasks", () => {
     let id = start(bad.e, bad.dir).task.id;
     force(bad.e, id, ["plan", "reuse_check", "implement", "test", "verify", "review"]);
     expect(code(() => done(bad.e, id, "pr", { kind: "pr", url: PR })).code).toBe("BAD_EVIDENCE");
-    const good = setup({ [key]: prOn("main") });
+    const good = setup({ [key]: prOn("work") });
     id = start(good.e, good.dir).task.id;
     force(good.e, id, ["plan", "reuse_check", "implement", "test", "verify", "review"]);
     const v = done(good.e, id, "pr", { kind: "pr", url: PR });
@@ -134,7 +134,7 @@ describe("tasks", () => {
   });
 
   test("a pr url that could be a gh option or is not a pull request url is BAD_EVIDENCE and gh is not called", () => {
-    const dir = makeRepo();
+    const dir = makeRepo("work");
     initRepo(dir);
     const calls: string[][] = [];
     const inner = fakeExec({});
@@ -198,7 +198,7 @@ describe("tasks", () => {
     expect(events(e)).toBe(e0 + 2);
   });
   test("evidence checks run outside the write lock: another connection can write while gh runs", () => {
-    const dir = makeRepo();
+    const dir = makeRepo("work");
     initRepo(dir);
     const inner = fakeExec({});
     const seen: string[] = [];
@@ -216,7 +216,7 @@ describe("tasks", () => {
         } finally {
           other.close();
         }
-        return { code: 0, stdout: JSON.stringify({ url: PR, headRefName: "main" }), stderr: "", timedOut: false, durationMs: 0 };
+        return { code: 0, stdout: JSON.stringify({ url: PR, headRefName: "work" }), stderr: "", timedOut: false, durationMs: 0 };
       },
     };
     const e = openEngine(dir, { exec });
@@ -228,7 +228,7 @@ describe("tasks", () => {
   });
 
   test("evidence git/gh calls have a 30s timeout and a timeout is BAD_EVIDENCE", () => {
-    const dir = makeRepo();
+    const dir = makeRepo("work");
     initRepo(dir);
     const timeouts: (number | undefined)[] = [];
     const inner = fakeExec({});
@@ -277,6 +277,29 @@ describe("tasks", () => {
     expect(t.task.cwd).toBe(dir);
   });
 
+  test("a code task on the default branch gets its own worktree", () => {
+    const { dir, e } = setup();
+    git(dir, "checkout", "-q", "main");
+    git(dir, "add", "-A"); git(dir, "commit", "-m", "estack");
+    const t = startTask(e, { title: "Fix the bug", type: "bugfix", goal: "g", done_check: "d", actor: cto, cwd: dir });
+    expect(t.auto_worktree).toBe(true);
+    expect(t.worktree_path).toBe(t.task.cwd);
+    expect(t.worktree_path!.startsWith(join(realpathSync(dir), ".estack", "worktrees") + "/")).toBe(true);
+    expect(t.task.branch).toBe(`feat/${t.task.id}-fix-the-bug`);
+    expect(git(dir, "branch", "--show-current")).toBe("main");
+    const off = code(() => startTask(e, { title: "t", type: "bugfix", goal: "g", done_check: "d", actor: cto, cwd: dir, worktree: false }));
+    expect(off.code).toBe("POLICY_INVALID");
+    // A spike has no pr step, so it may run on the default branch; a code task on another branch starts in place.
+    const s = startTask(e, { title: "look", type: "spike", goal: "g", done_check: "d", actor: cto, cwd: dir });
+    expect(s.auto_worktree).toBeUndefined();
+    expect(s.task.branch).toBe("main");
+    expect(s.task.cwd).toBe(dir);
+    git(dir, "checkout", "-q", "-b", "feat-own");
+    const own = start(e, dir);
+    expect(own.auto_worktree).toBeUndefined();
+    expect(own.task.branch).toBe("feat-own");
+  });
+
   test("an empty or unknown branch is refused at startTask", () => {
     const { dir, e } = setup();
     for (const branch of ["", "no-such-branch"]) {
@@ -290,7 +313,7 @@ describe("tasks", () => {
     force(e, id, ["plan", "reuse_check", "implement", "test", "verify", "review"]);
     const err = code(() => done(e, id, "pr", { kind: "pr", url: PR }));
     expect(err.code).toBe("BAD_EVIDENCE");
-    expect(err.message).toBe("PR is for branch other, task is on main");
+    expect(err.message).toBe("PR is for branch other, task is on work");
   });
 
   test("a review from the default unknown actor is BAD_EVIDENCE", () => {
@@ -314,7 +337,7 @@ describe("tasks", () => {
 
 describe("reuse_check with the code map", () => {
   function mapSetup(on = true) {
-    const dir = makeRepo();
+    const dir = makeRepo("work");
     initRepo(dir);
     if (on) {
       const p = join(dir, ".estack", "policy.yaml");

@@ -32,8 +32,9 @@ async function connect(cwd: string, gh: Record<string, { code: number; stdout?: 
   return { client, call };
 }
 
+/** A set-up repository on branch work, so a task started in place works there and not on main. */
 function initedRepo(): string {
-  const dir = makeRepo();
+  const dir = makeRepo("work");
   initRepo(dir);
   const p = join(dir, ".estack", "policy.yaml");
   writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}test:.*$/m, '  test:   "true"').replace(/^ {2}verify:.*$/m, '  verify: "true"'));
@@ -142,6 +143,7 @@ describe("mcp server", () => {
 
     test("a planned worker started without an area gets the context of its first planned area", async () => {
       const dir = mapRepo();
+      execFileSync("git", ["checkout", "-q", "main"], { cwd: dir });   // the feature's worktree branches from main
       execFileSync("git", ["add", "-A", "-f"], { cwd: dir });
       execFileSync("git", ["commit", "-q", "-m", "map"], { cwd: dir });
       const { call } = await connect(dir);
@@ -173,7 +175,7 @@ describe("mcp server", () => {
 
   test("drives a feature task end to end", async () => {
     const dir = initedRepo();
-    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"main"}' } });
+    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } });
     const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O });
     expect(started.isError).toBe(false);
     const id = JSON.parse(started.text).task.id;
@@ -689,6 +691,7 @@ describe("in a workspace", () => {
     for (const repo of ["b", "c", b, join(c, "src"), "../b", ws]) expect((await call("status", { repo, actor: S })).text, repo).toBe(wrong(repo));
     expect((await call("start_task", { repo: "b", title: "t", type: "feature", goal: "g", done_check: "d", cwd: a, actor: S })).text).toBe(wrong("b"));
     expect(rows(b, "SELECT id FROM tasks")).toEqual([]);
+    git(a, "checkout", "-q", "-b", "work");   // a code task on main would get its own worktree
     // Its own repository, by name or by a path inside it, is the same as leaving repo out.
     const t = json(await call("start_task", { repo: "a", title: "t", type: "feature", goal: "g", done_check: "d", cwd: a, actor: S }));
     expect(t.task.cwd).toBe(a);
@@ -746,9 +749,10 @@ describe("in a workspace", () => {
     const f = json(await hq.call("start_task", feature(ws, "a", "Totals")));
     expect(started(a)).toEqual([{ task_id: f.task.id, type: "feature", title: "Totals", branch: `feat/${f.task.id}-totals`, feature_key: f.feature_key, workspace: ws }]);
     // A session started in a member is not HQ, so workspace is null; a task without a worktree logs the same fields.
+    git(b, "checkout", "-q", "-b", "work");
     const inB = await connect(b);
     const t = json(await inB.call("start_task", { title: "Here", type: "feature", goal: "g", done_check: "d", feature_key: "here-key", cwd: b, actor: O }));
-    expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "main", feature_key: "here-key", workspace: null }]);
+    expect(started(b)).toEqual([{ task_id: t.task.id, type: "feature", title: "Here", branch: "work", feature_key: "here-key", workspace: null }]);
   });
 
   test("from HQ, an owner command a refusal names carries --repo <member>", async () => {

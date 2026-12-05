@@ -58,7 +58,9 @@ const COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
 export type CommandVerdict =
   | { kind: "none" }
   | { kind: "deny"; action: string; pattern: string; hardcoded: boolean }
-  | { kind: "ask"; action: string; pattern: string };
+  | { kind: "ask"; action: string; pattern: string }
+  /** An action in the policy's auto_when_verified: it runs without asking on the commit verify passed on (spec 17.6). */
+  | { kind: "verified"; action: string; pattern: string };
 
 export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
@@ -99,7 +101,8 @@ export function builtinDeny(command: string): Extract<CommandVerdict, { kind: "d
 }
 
 /**
- * The built-in denials, then policy deny, then policy ask (case-sensitive).
+ * The built-in denials, then policy deny, then policy ask, then auto_when_verified (case-sensitive). An ask wins over a
+ * verified action, so a command that also does something the owner must approve is asked.
  * Each is checked against the raw command and its normalised form; either matching counts.
  */
 export function classifyCommand(command: string, policy: Policy): CommandVerdict {
@@ -117,12 +120,17 @@ export function classifyCommand(command: string, policy: Policy): CommandVerdict
       if (any(pattern)) return { kind: "ask", action, pattern };
     }
   }
+  for (const action of policy.actions.auto_when_verified) {
+    for (const pattern of policy.patterns[action] ?? []) {
+      if (any(pattern)) return { kind: "verified", action, pattern };
+    }
+  }
   return { kind: "none" };
 }
 
-/** The strictest of several verdicts: a deny, then an ask, then none. The first of a kind wins. */
+/** The strictest of several verdicts: a deny, then an ask, then a verified action, then none. The first of a kind wins. */
 export function strictest(verdicts: CommandVerdict[]): CommandVerdict {
-  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
+  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? verdicts.find((v) => v.kind === "verified") ?? { kind: "none" };
 }
 
 /**

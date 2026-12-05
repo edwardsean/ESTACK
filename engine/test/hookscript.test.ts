@@ -32,6 +32,7 @@ function repo(): string {
   initRepo(dir);
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "estack");
+  git(dir, "checkout", "-q", "-b", "work");   // a code task started on main would get its own worktree
   return dir;
 }
 const ev = (dir: string, o: object) => ({ session_id: S, cwd: dir, ...o });

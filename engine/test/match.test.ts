@@ -14,12 +14,15 @@ describe("command matching", () => {
     }
   });
 
-  test("git push is ask git_push", () => {
-    expect(classifyCommand("git push origin feat", policy)).toMatchObject({ kind: "ask", action: "git_push" });
+  test("git push is git_push, run when verified; an ask in the same command wins; a policy that asks for it asks", () => {
+    expect(classifyCommand("git push origin feat", policy)).toMatchObject({ kind: "verified", action: "git_push" });
+    expect(classifyCommand("git push origin feat && gh pr merge 1", policy)).toMatchObject({ kind: "ask", action: "merge" });
+    const asks = { ...policy, actions: { ...policy.actions, ask: ["git_push", ...policy.actions.ask], auto_when_verified: [] } };
+    expect(classifyCommand("git push origin feat", asks)).toMatchObject({ kind: "ask", action: "git_push" });
   });
 
   test("a push behind a shell prefix is still caught", () => {
-    expect(classifyCommand("cd api && git push origin feat", policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand("cd api && git push origin feat", policy)).toMatchObject({ kind: "verified", action: "git_push" });
   });
 
   test("force push to main is deny, not ask", () => {
@@ -49,7 +52,7 @@ describe("command matching", () => {
   });
 
   test("a policy with an empty deny list still applies hard-coded denials", () => {
-    const open = { ...policy, actions: { auto: [], ask: [], deny: [] } };
+    const open = { ...policy, actions: { auto: [], ask: [], deny: [], auto_when_verified: [] } };
     expect(classifyCommand("git push --no-verify origin feat", open)).toMatchObject({ kind: "deny", hardcoded: true });
     expect(classifyCommand("git push origin feat", open)).toEqual({ kind: "none" });
   });
@@ -81,7 +84,7 @@ describe("phase 3 review fixes", () => {
 
   test("F5 git global options and extra spaces do not hide a push", () => {
     for (const c of ["git -C . push origin feat", "git -c a=b push", "git  push", "git --no-pager push", "git --git-dir=.git push", "git --work-tree . push"]) {
-      expect(v(c), c).toMatchObject({ kind: "ask", action: "git_push" });
+      expect(v(c), c).toMatchObject({ kind: "verified", action: "git_push" });
     }
     expect(v("git -C . status")).toEqual({ kind: "none" });
   });
@@ -129,7 +132,7 @@ describe("matching a long command", () => {
     expect(Math.min(time(), time(), time())).toBeLessThan(200);
     // The same patterns still match at the far end.
     expect(builtinDeny(`${command}\nsqlite3 .estack/state.db`)).toMatchObject({ action: "engine_state" });
-    expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "verified", action: "git_push" });
     // Runs of stars: one in command mode, and `**` in path mode.
     expect(commandMatches("a b c", "a**c")).toBe(true);
     expect(pathMatches("src/x/y.ts", "src/***/*.ts")).toBe(true);
@@ -164,7 +167,7 @@ describe("git options with quoted values", () => {
     `git --git-dir="a b/.git" push origin feat`,
     `git --work-tree 'a b' push origin feat`,
   ])("%s is classified as a push", (cmd) => {
-    expect(classifyCommand(cmd, policy)).toMatchObject({ kind: "ask", action: "git_push" });
+    expect(classifyCommand(cmd, policy)).toMatchObject({ kind: "verified", action: "git_push" });
   });
   test("a quoted -C path doesn't hide commit -n", () => {
     expect(classifyCommand(`git -C "d e" commit -n -m x`, policy)).toMatchObject({ kind: "deny", action: "disable_hooks" });

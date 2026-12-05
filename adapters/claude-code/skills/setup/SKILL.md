@@ -144,7 +144,7 @@ Ask the user to try an edit to a source file, such as `src/probe.ts`, before sta
 git push --dry-run
 ```
 
-That matches the `git_push` action. In the main session it should prompt the owner or be denied for lack of verify evidence, and nothing is pushed. If neither happens, work through these in order.
+That matches the `git_push` action. With no verified task on the branch it should be denied (no estack task, no verify evidence, or a push into the default branch), and nothing is pushed. If it runs instead, work through these in order.
 
 1. Is the plugin installed, and does its manifest declare `hooks`?
 2. Does `.estack/policy.yaml` exist at the project root Claude Code started in, rather than a subdirectory?

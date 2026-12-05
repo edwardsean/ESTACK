@@ -24,6 +24,8 @@ function setup(type = "feature", opts: { graph?: boolean } = {}) {
   writeFileSync(join(dir, "README.md"), "hi\n");
   execFileSync("git", ["add", "-A"], { cwd: dir });
   execFileSync("git", ["commit", "-m", "files"], { cwd: dir, stdio: "ignore" });
+  // A code task started on main would get its own worktree: the task works in place on a branch.
+  execFileSync("git", ["checkout", "-q", "-b", "work"], { cwd: dir });
   const e = openEngine(dir, deps);
   const t = startTask(e, { title: "t", type, goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir });
   e.db.close();

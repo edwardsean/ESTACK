@@ -9,7 +9,9 @@ risky commands.
 The short version: you give it a goal and a way to check it's done. One
 orchestrator picks the right playbook, hands pieces of work to specialist
 subagents, makes independent reviewers check the result, and stops for a human
-before anything that touches shared systems (push, deploy, migration).
+before anything that touches shared systems (merge, deploy, migration). A branch
+is pushed and its PR opened without a stop only once the engine has verified
+that exact commit.
 
 What makes it a harness rather than a set of instructions: a small **engine**
 outside the model records every task, its required steps and the evidence for
@@ -54,7 +56,7 @@ test passes and the file opens in Excel.
 
 ## How it works
 
-![How estack works: your goal goes to one orchestrator, which records the task in the engine, picks a playbook and a delegation mode, and dispatches seats behind an edit guard; each step is proven and recorded by the engine, and a push gate needs verify evidence and your approval. The engine sits outside the model and the hooks check it at every edit, command, commit, push and end of turn](docs/images/how-it-works.png)
+![How estack works: your goal goes to one orchestrator, which records the task in the engine, picks a playbook and a delegation mode, and dispatches seats behind an edit guard; each step is proven and recorded by the engine, and a push gate lets a branch out only on the commit its verify passed on, never into the default branch. The engine sits outside the model and the hooks check it at every edit, command, commit, push and end of turn](docs/images/how-it-works.png)
 
 ### The pieces, in plain words
 
@@ -108,8 +110,10 @@ test, verify, review, PR). Each step needs real proof: a commit made after the
 task started, a test run the engine did itself, a review from a different agent.
 Claude Code hooks and git hooks, outside the model, check the engine at every
 edit, risky command, agent commit, push and end of turn: no task means no code
-edit, no verify evidence means no push, and pushes, merges, deploys and
-migrations wait for your approval. Workers never push. In a repo that didn't opt
+edit, and a branch is pushed only on the commit its verify passed on. A verified
+push and its PR go ahead without asking; merges, deploys and migrations wait for
+your approval, and nothing reaches the default branch without a PR. Workers never
+push. In a repo that didn't opt
 in, the hooks do nothing. See [Engine](#engine) and [Hooks](#hooks).
 
 **The code map.** If Graphify is installed, `/estack:setup` builds a map of
@@ -162,7 +166,10 @@ an agent session (when `CLAUDECODE=1`), as a guard against accidental use; it
 is not a security boundary. Run them from a normal terminal.
 
 **Features and workers.** A feature is a task with `worktree: true` and no parent:
-the engine makes `feat/<id>-<slug>` under `.estack/worktrees/`. A CTO already in
+the engine makes `feat/<id>-<slug>` under `.estack/worktrees/`. A task that ends in
+a PR, started in a checkout on the default branch without `worktree`, gets the same
+(its result says `auto_worktree: true`); with `worktree: false` it is refused. A
+spike may still run on the default branch. A CTO already in
 a feature checkout starts its feature there without a worktree. The CTO splits it
 with `plan_tasks`, which reports overlaps to resolve with `depends_on` or
 `accept_overlap`, then starts each worker (`start_task` with its `task_id`;
@@ -215,7 +222,7 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 
 | Hook | What it does |
 |---|---|
-| `PreToolUse` (edit tools, `Bash`, estack MCP tools) | Denies an edit with no open task, an edit to a protected path, a push without verify evidence, any `ask` action from a worker, and the hard-coded set (touching `.estack/state.db`, `estack skip`/`cancel`/`override`, `--no-verify` or `git commit -n`, `core.hooksPath` in any case, mentioning `CLAUDECODE`). Asks the owner for push, merge, deploy and migration. Fails closed if the engine errors |
+| `PreToolUse` (edit tools, `Bash`, estack MCP tools) | Denies an edit with no open task, an edit to a protected path, any `ask` or push action from a worker, and the hard-coded set (touching `.estack/state.db`, `estack skip`/`cancel`/`override`, `--no-verify` or `git commit -n`, `core.hooksPath` in any case, mentioning `CLAUDECODE`). Lets a push or `gh pr create` run without asking when the task on its branch passed `verify` on exactly the commit being pushed, and logs `auto_allowed`. Denies a push with no verify evidence, a push of a commit added after verify, and any push into the default branch, and logs `gate_denied`. Asks the owner when verify was skipped, for a tag push or a remote branch deletion, and for merge, deploy and migration. Fails closed if the engine errors |
 | `PreToolUse` (`Read`, `Grep`) | With the code map on, "look at the map first": an agent on a task whose `reuse_check` is not done is denied once on its first read of mapped code, until it has run a code-map tool (`context_for`, `find_existing` or `who_uses`) itself. The `reuse_check` step itself still needs a `context_for` or `find_existing` search. Fails open: any error lets the read through |
 | `PostToolUse` (`Bash`) | Records an approved command in the events log. Never blocks |
 | `SessionStart` | Tells the session the repository is opted in and lists open tasks. On every start that is not a compaction (startup, `/clear`, resume) it hints at waiting handovers; it tells the session to load one on its own only when exactly one is waiting for its own worktree and that handover's session has not been active in the last 10 minutes, and otherwise lists them by id and asks the owner. After a compaction it restores the state saved for that compaction, or shows the session's open tasks as they are now |
@@ -224,14 +231,16 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 | `Stop` | Blocks once when a session task has commits made after the task started but no evidence on its implement or fix step |
 | `SubagentStop` | The same check for the worker's own tasks, and also blocks when implement or fix is settled but the test step is not |
 
-`estack init` also installs git `pre-commit` and `pre-push` hooks that run the same engine against agents that run git (the owner's own terminal is never checked), unless `core.hooksPath` is set. Its four map hooks (`post-commit`, `post-checkout`, `post-merge`, `post-rewrite`) run a background Graphify build on every commit and checkout, the owner's own included, so the code map stays current; they never make git wait or fail, and do nothing with the map off. If the recorded engine path disappears after a plugin update, the hooks fall back to the newest copy in the plugin cache.
+`estack init` also installs git `pre-commit` and `pre-push` hooks that run the same engine against agents that run git (the owner's own terminal is never checked), unless `core.hooksPath` is set. The `pre-push` hook refuses any agent push into the default branch, and a branch whose commit is not the one its verify passed on, whatever the policy's action lists say. Its four map hooks (`post-commit`, `post-checkout`, `post-merge`, `post-rewrite`) run a background Graphify build on every commit and checkout, the owner's own included, so the code map stays current; they never make git wait or fail, and do nothing with the map off. If the recorded engine path disappears after a plugin update, the hooks fall back to the newest copy in the plugin cache.
 
-An owner override (`estack override git_push --reason ...`, run in the owner's terminal) lasts 30 minutes and is used up by the git `pre-push` hook when the push actually runs. The `Bash` gate only checks that one exists and then asks, so declining the prompt does not spend it.
+`git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one undoes nothing. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
+
+An owner override (`estack override git_push --reason ...`, run in the owner's terminal) lasts 30 minutes and is used up by the git `pre-push` hook when the push actually runs. It turns any of the push denials into a prompt: the `Bash` gate only checks that one exists and then asks, so declining the prompt does not spend it.
 
 What the gates do not catch:
 
 - Shell writes (`echo > file`, `sed -i`, `tee`, a script) are not seen by the edit gate, which only watches the edit tools. The git `pre-commit` hook still checks what an agent commits.
-- `gh pr create` counts as a push: it needs verify evidence and the owner's approval like `git push`.
+- `gh pr create` counts as a push: it is judged like `git push`, on the head of the branch the PR is opened from.
 - The hard-coded denials match text, so they also catch harmless mentions, such as grepping for `--no-verify` or printing `$CLAUDECODE`. Run those yourself in a terminal.
 - Deploy and migration patterns match command forms (`npm run deploy`, `terraform apply`, `prisma migrate deploy`, and so on), so a deploy behind a custom script name is not asked about until you add its pattern to `policy.yaml`.
 

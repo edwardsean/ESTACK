@@ -8,7 +8,7 @@ import { consumeWorkspaceHandover, saveWorkspaceHandover } from "../src/handover
 import { runHook, type HookEvent } from "../src/hooks";
 import { placeOf } from "../src/place";
 import { initRepo } from "../src/policy";
-import { startTask } from "../src/tasks";
+import { getTask, insertEvidence, startTask } from "../src/tasks";
 import type { Task } from "../src/types";
 import { WORKSPACE_MARKER, findWorkspace, initWorkspace, needsTaskReason, notSetUpReason } from "../src/workspace";
 import { fakeExec, makeMember as member, makeRepo, makeWorkspace as workspace, tempDir, writeFakeGraph } from "./helpers";
@@ -44,9 +44,15 @@ const asks = (dir: string) =>
   rows(dir, "SELECT task_id, payload_json FROM events WHERE kind = 'ask' ORDER BY id").map((r) => ({ task_id: r.task_id, ...JSON.parse(r.payload_json) }));
 const approvals = (dir: string) => rows(dir, "SELECT task_id, action, command FROM approvals WHERE decision = 'approved' ORDER BY id");
 
+/** Record a passing verify run on the head of the task's branch. */
 function markVerifyDone(dir: string, id: number) {
   const e = openEngine(dir, deps);
-  try { e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(id); } finally { e.db.close(); }
+  try {
+    const { task: t } = getTask(e, id);
+    const head = execFileSync("git", ["rev-parse", `refs/heads/${t.branch}`], { cwd: t.cwd, encoding: "utf8" }).trim();
+    insertEvidence(e, id, "verify", "command", true, { head_sha: head }, { session_id: S });
+    e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name = 'verify'").run(id);
+  } finally { e.db.close(); }
 }
 function editPolicy(dir: string, edit: (yaml: string) => string) {
   const p = join(dir, ".estack", "policy.yaml");
@@ -119,6 +125,7 @@ describe("file tools follow the repository they touch", () => {
     expect(reason(edit(ws, join(a, "infra/main.tf")))).toBe("infra/main.tf is protected by .estack/policy.yaml");
     expect(reason(edit(ws, join(b, "infra/main.tf")))).toBe(`${noTask(b, "infra/main.tf")} Pass repo "b" to start_task.`);
     expect(edit(ws, join(a, "README.md"))).toBeNull();
+    git(a, "checkout", "-q", "-b", "work");   // a code task on main would get its own worktree
     task(a);
     expect(edit(ws, join(a, "src/x.ts"))).toBeNull();
     expect(decision(edit(ws, join(b, "src/x.ts")))).toBe("deny");
@@ -139,6 +146,7 @@ describe("file tools follow the repository they touch", () => {
   test("a session started in A editing B gets the needs-a-task prefix, with or without the marker", () => {
     for (const marker of [true, false]) {
       const { a, b } = workspace(marker);
+      git(a, "checkout", "-q", "-b", "work");
       task(a);
       const r = edit(a, join(b, "src/x.ts"));
       expect(decision(r), `marker: ${marker}`).toBe("deny");
@@ -232,6 +240,7 @@ describe("reads follow the repository they touch", () => {
     writeFileSync(join(a, "src/a.ts"), "export function alpha() {}\n");
     git(a, "add", "-A");
     git(a, "commit", "-m", "code");
+    git(a, "checkout", "-q", "-b", "work");
     const id = task(a).id;
     writeFakeGraph(a, [{ id: "a", label: "a.ts", source_file: "src/a.ts", source_location: "L1" }], []);
     const file = join(a, "src/a.ts");
@@ -258,9 +267,10 @@ describe("Bash follows its named folder", () => {
       expect(reason(bash(ws, command)), command).toBe(noVerify(fa.id));
     }
     markVerifyDone(a, fa.id);
-    expect(decision(bash(ws, `cd ${fa.cwd} && git push -u origin HEAD`))).toBe("ask");
-    expect(asks(a)).toMatchObject([{ task_id: fa.id, tool_use_id: "tu1", action: "git_push" }]);
-    expect(asks(b)).toEqual([]);
+    expect(decision(bash(ws, `cd ${fa.cwd} && git push -u origin HEAD`))).toBe("allow");
+    const auto = (dir: string) => rows(dir, "SELECT task_id FROM events WHERE kind = 'auto_allowed'");
+    expect(auto(a)).toEqual([{ task_id: fa.id }]);
+    expect(auto(b)).toEqual([]);
   });
 
   test("git commit, git push and gh pr create into a member without estack are denied; git log there passes", () => {
@@ -402,13 +412,16 @@ describe("Bash follows its named folder", () => {
 
   test("after a cd into a member, a bare git push is that member's push", () => {
     const { ws, a, b } = workspace();
-    const id = task(a).id;   // on a's main
+    // a asks for every push, so the approval is recorded in a.
+    editPolicy(a, (y) => y.replace(/^ {2}auto_when_verified:.*\n/m, "").replace(/^( {2}ask: +\[)/m, "$1git_push, "));
+    git(a, "checkout", "-q", "-b", "work");
+    const id = task(a).id;   // on a's work branch
     const push = (cwd: string, command = "git push") => bash(ws, command, { cwd });
     expect(reason(push(a))).toBe(noVerify(id));
     markVerifyDone(a, id);
     expect(decision(push(a))).toBe("ask");
     expect(asks(a)).toMatchObject([{ task_id: id, tool_use_id: "tu1", action: "git_push", command: "git push" }]);
-    expect(reason(push(b))).toContain("no estack task for branch main");
+    expect(reason(push(b))).toContain("pushing into main goes through a PR");
     expect(asks(b)).toEqual([]);
     expect(postBash(ws, "git push", { cwd: a })).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: id, action: "git_push", command: "git push" }]);
@@ -419,7 +432,8 @@ describe("Bash follows its named folder", () => {
 
   test("a repository session's command in a folder outside every repository meets its own repository's rules (R10)", () => {
     const { ws, a, c } = workspace();
-    const id = task(a).id;   // on a's main
+    git(a, "checkout", "-q", "-b", "work");
+    const id = task(a).id;   // on a's work branch
     const deploy = `cd ${ws} && npm run deploy`;
     const r = bash(a, deploy);
     expect(decision(r)).toBe("ask");
@@ -427,8 +441,8 @@ describe("Bash follows its named folder", () => {
     expect(asks(a)).toEqual([{ task_id: null, tool_use_id: "tu1", action: "deploy", command: deploy }]);
     expect(postBash(a, deploy)).toBeNull();
     expect(approvals(a)).toEqual([{ task_id: null, action: "deploy", command: deploy }]);
-    // a's push check: the branch named is a's main, whose task has no verify evidence; a bare push there is on no branch.
-    expect(reason(bash(a, `cd ${ws} && git push origin main`))).toBe(noVerify(id));
+    // a's push check: the branch named is a's work, whose task has no verify evidence; a bare push there is on no branch.
+    expect(reason(bash(a, `cd ${ws} && git push origin work`))).toBe(noVerify(id));
     expect(reason(bash(a, `cd ${ws} && git push`))).toContain("no estack task for branch ;");
     // A session started in c, which has no estack, has no rules of its own to apply there.
     for (const command of [deploy, `cd ${ws} && git push origin main`]) expect(bash(c, command), command).toBeNull();
@@ -511,7 +525,7 @@ describe("Bash follows its named folder", () => {
     const f = task(a, { worktree: true });
     markVerifyDone(a, f.id);
     const r = bash(a, `gh pr create --title "feat(api): x" --head ${f.branch}`);
-    expect(decision(r)).toBe("ask");
+    expect(decision(r)).toBe("allow");
     expect(reason(r)).toContain(`for task #${f.id}`);
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
@@ -627,10 +641,10 @@ describe("Bash follows its named folder", () => {
     for (const command of [`gh pr create --title "feat(api): x" --head ${f.branch}`, `git -C ${f.cwd} push origin HEAD`,
       `cd ${f.cwd} && git push origin HEAD`, `git push origin ${f.branch}:other`, `{ cd ${f.cwd}; git push origin HEAD; }`]) {
       const r = bash(a, command);
-      expect.soft(decision(r), command).toBe("ask");
+      expect.soft(decision(r), command).toBe("allow");
       expect.soft(reason(r), command).toContain(`for task #${f.id}`);
     }
-    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("no estack task for branch main");
+    expect(reason(bash(a, `cd ${f.cwd} && cd - && git push origin HEAD`))).toContain("pushing into main goes through a PR");
     expect(existsSync(join(c, ".estack"))).toBe(false);
   });
 

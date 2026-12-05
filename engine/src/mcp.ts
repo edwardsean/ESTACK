@@ -111,7 +111,7 @@ const TOOLS: Record<string, ToolDef> = {
       title: z.string().optional(), type: z.string().optional(), goal: z.string().optional(), done_check: z.string().optional(),
       branch: z.string().optional(),
       area: z.union([z.string(), z.array(z.string())]).optional().describe("the folders or files you will change, relative to the checkout root or absolute; with the code map on, the first one's context is returned"),
-      worktree: z.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag"),
+      worktree: z.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag, and so does a task that ends in a PR started on the default branch (auto_worktree in the result)"),
       parent_task_id: z.number().int().optional().describe("the feature this task is a worker of"),
       group: z.string().optional(), task_id: z.number().int().optional().describe("start this planned task instead of making a new one"),
       feature_key: z.string().optional().describe("links a feature's tasks across repositories; left out, one is made from the title. Pass an existing feature's key to add this repository to it. A worker takes its feature's"),
@@ -169,7 +169,7 @@ const TOOLS: Record<string, ToolDef> = {
     inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
   },
   run_check: {
-    description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
+    description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs a passing verify on the pushed commit.",
     inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
   },
   handover: {

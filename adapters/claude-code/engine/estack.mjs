@@ -28002,10 +28002,15 @@ function classifyCommand(command, policy) {
       if (any2(pattern)) return { kind: "ask", action, pattern };
     }
   }
+  for (const action of policy.actions.auto_when_verified) {
+    for (const pattern of policy.patterns[action] ?? []) {
+      if (any2(pattern)) return { kind: "verified", action, pattern };
+    }
+  }
   return { kind: "none" };
 }
 function strictest(verdicts) {
-  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? { kind: "none" };
+  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? verdicts.find((v) => v.kind === "verified") ?? { kind: "none" };
 }
 function shellText(command) {
   const stack = [{ kind: "top", depth: 0 }];
@@ -29926,9 +29931,14 @@ function runBounded(e, cwd, file2, args, timeoutMs = EVIDENCE_TIMEOUT_MS) {
 }
 function pushReadiness(e, branch) {
   const task = e.db.prepare("SELECT * FROM tasks WHERE branch = ? AND status IN ('open','done') ORDER BY id DESC LIMIT 1").get(branch) ?? null;
-  if (!task) return { task: null, verifySettled: false };
-  const verify = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id);
-  return { task, verifySettled: verify?.status === "done" || verify?.status === "skipped" };
+  if (!task) return { task: null, verify: "none", verified_head: null };
+  const passed = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1").get(task.id);
+  if (passed) {
+    const head = JSON.parse(passed.payload_json).head_sha;
+    return { task, verify: "verified", verified_head: typeof head === "string" ? head : null };
+  }
+  const step = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id);
+  return { task, verify: step?.status === "skipped" ? "skipped" : "none", verified_head: null };
 }
 function insertSteps(e, id, steps) {
   steps.forEach((name, i) => e.db.prepare("INSERT INTO steps (task_id, name, ordinal, status) VALUES (?, ?, ?, 'pending')").run(id, name, i));
@@ -29986,6 +29996,16 @@ function defaultBranch(e, cwd) {
     "no default branch: origin/HEAD is not set and there is no local main or master; set it (git remote set-head origin --auto) or create main"
   );
 }
+function onDefaultBranch(e, checkout) {
+  const on = runBounded(e, checkout, "git", ["branch", "--show-current"]).stdout.trim();
+  if (!on) return false;
+  try {
+    return on === defaultBranch(e, checkout);
+  } catch (x) {
+    if (x instanceof EngineError) return false;
+    throw x;
+  }
+}
 function featureBase(e, checkout) {
   const name = defaultBranch(e, checkout);
   const remote = runBounded(e, checkout, "git", ["remote", "get-url", "origin"]);
@@ -30035,7 +30055,7 @@ function startTask(e, input2) {
   const parentId = planned ? planned.parent_id : input2.parent_task_id ?? null;
   const group = planned ? planned.task_group : input2.group ?? null;
   if (parentId !== null && input2.worktree === false) throw new EngineError("POLICY_INVALID", "a worker task always gets its own worktree");
-  const worktree = parentId !== null || input2.worktree === true;
+  const asked = parentId !== null || input2.worktree === true;
   const typeSteps = e.policy.task_types[type];
   if (!typeSteps) throw new EngineError("POLICY_INVALID", `unknown task type "${type}"`);
   if (input2.branch?.startsWith("-")) throw new EngineError("POLICY_INVALID", `invalid branch name: ${input2.branch}`);
@@ -30059,13 +30079,21 @@ function startTask(e, input2) {
     feature_key = input2.feature_key ?? makeFeatureKey(title);
   }
   const started = (branch2) => ({ type, title, branch: branch2, feature_key, workspace: input2.workspace ?? null });
-  if (parentRow && worktree) {
+  if (parentRow && asked) {
     parent = parentRow;
     if (parent.status !== "open") throw new EngineError("TASK_CLOSED", `parent task ${parent.id} is ${parent.status}`);
   }
   const top = runBounded(e, input2.cwd ?? e.cwd, "git", ["rev-parse", "--show-toplevel"]);
   if (top.code !== 0) throw new EngineError("NOT_A_REPO", `not a git repository: ${input2.cwd ?? e.cwd}`);
   const checkout = top.stdout.trim();
+  const onDefault = !asked && typeSteps.includes("pr") && onDefaultBranch(e, checkout);
+  if (onDefault && input2.worktree === false) {
+    throw new EngineError(
+      "POLICY_INVALID",
+      `${checkout} is on its default branch, and a ${type} task never works there; leave worktree out to get its own branch and worktree, or switch the checkout to a feature branch`
+    );
+  }
+  const worktree = asked || onDefault;
   const areas = (input2.area ?? []).map((p) => areaPath(parentRow ? parentRow.cwd : checkout, p));
   const gate = () => {
     if (planned) gateStart(e, input2.actor, { planned });
@@ -30141,7 +30169,7 @@ function startTask(e, input2) {
       insertSteps(e, id, parent ? workerSteps(typeSteps) : typeSteps);
       insertBinding(e, id, input2.actor);
       logEvent(e, input2.actor, "task_started", id, started(branch));
-      return { ...view(e, id), worktree_path: path, ...setup ? { setup } : {}, held_in_area };
+      return { ...view(e, id), worktree_path: path, ...setup ? { setup } : {}, held_in_area, ...onDefault ? { auto_worktree: true } : {} };
     });
   } catch (x) {
     e.db.prepare(`UPDATE tasks SET status = ?, cwd = ${planned ? "COALESCE((SELECT cwd FROM tasks p WHERE p.id = tasks.parent_id), '')" : "''"}, branch = '' WHERE id = ? AND status = 'starting'`).run(planned ? "planned" : "cancelled", id);
@@ -30522,8 +30550,9 @@ function defaultPolicyYaml(opts) {
 # .estack/policy.yaml
 actions:
   auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
-  ask:   [git_push, merge, deploy, db_migration, delete_outside_repo, send_message]
+  ask:   [merge, deploy, db_migration, delete_outside_repo, send_message]
   deny:  [force_push_protected, edit_secrets, disable_hooks]
+  auto_when_verified: [git_push]   # runs without asking on the commit verify passed on; denied on any other
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
   merge:         ["gh pr merge*"]
@@ -30593,7 +30622,7 @@ var init_policy = __esm({
     ];
     strings = external_exports.array(external_exports.string());
     PolicySchema = external_exports.object({
-      actions: external_exports.object({ auto: strings, ask: strings, deny: strings }),
+      actions: external_exports.object({ auto: strings, ask: strings, deny: strings, auto_when_verified: strings.default([]) }),
       patterns: external_exports.record(external_exports.string(), strings).default({}),
       task_types: external_exports.record(external_exports.string(), strings.superRefine((steps, ctx) => {
         for (const s of steps) {
@@ -31094,12 +31123,14 @@ var init_handover = __esm({
 });
 
 // engine/src/checks.ts
+function assertRunnable(v, step) {
+  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
+  if (v.next?.name === step || step === "verify" && verifyDone(v)) return;
+  throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
+}
 function runCheck(e, input2) {
   const v = getTask(e, input2.task_id);
-  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
-  if (!v.next || v.next.name !== input2.step) {
-    throw new EngineError("OUT_OF_ORDER", `step "${input2.step}" is not next; the next step is "${v.next?.name}"`);
-  }
+  assertRunnable(v, input2.step);
   if (STEP_EVIDENCE[input2.step] !== "command") {
     throw new EngineError("BAD_EVIDENCE", `step "${input2.step}" does not take a command check`);
   }
@@ -31132,13 +31163,10 @@ function runCheck(e, input2) {
   };
   const closed = tx(e, () => {
     const cur = getTask(e, input2.task_id);
-    if (cur.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${cur.task.id} is ${cur.task.status}`);
-    if (cur.next?.name !== input2.step) {
-      throw new EngineError("OUT_OF_ORDER", `step "${input2.step}" is not next; the next step is "${cur.next?.name}"`);
-    }
+    assertRunnable(cur, input2.step);
     insertEvidence(e, input2.task_id, input2.step, "command", result.ok, { command, ...result, head_sha }, input2.actor);
     logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: result.ok });
-    if (result.ok) {
+    if (result.ok && cur.next?.name === input2.step) {
       const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
       logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
       return closed2;
@@ -31149,7 +31177,7 @@ function runCheck(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
-var DEFAULT_CHECK_TIMEOUT_MS;
+var DEFAULT_CHECK_TIMEOUT_MS, verifyDone;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
@@ -31159,6 +31187,7 @@ var init_checks3 = __esm({
     init_tasks();
     init_types();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
+    verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
   }
 });
 
@@ -49098,7 +49127,7 @@ var init_mcp2 = __esm({
           done_check: external_exports.string().optional(),
           branch: external_exports.string().optional(),
           area: external_exports.union([external_exports.string(), external_exports.array(external_exports.string())]).optional().describe("the folders or files you will change, relative to the checkout root or absolute; with the code map on, the first one's context is returned"),
-          worktree: external_exports.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag"),
+          worktree: external_exports.boolean().optional().describe("make a feature its own branch and git worktree; a worker (a planned task, or one with parent_task_id) always gets one, so it needs no flag, and so does a task that ends in a PR started on the default branch (auto_worktree in the result)"),
           parent_task_id: external_exports.number().int().optional().describe("the feature this task is a worker of"),
           group: external_exports.string().optional(),
           task_id: external_exports.number().int().optional().describe("start this planned task instead of making a new one"),
@@ -49162,7 +49191,7 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
-        description: "Run the policy's fixed test or verify command for the task's next step and record the result.",
+        description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs a passing verify on the pushed commit.",
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
       },
       handover: {
@@ -49546,65 +49575,106 @@ function recordAsk(e, ev, taskId, action, command) {
   logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: ev.tool_use_id ?? null, action, command });
 }
 function pushedBranch(e, cwd, command) {
-  const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
+  const current = (dir2) => runBounded(e, dir2, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
   const parts = shellSegments(cwd, command);
   for (const { words, dir: here, git: gitDir, cd } of parts) {
     if (cd) continue;
     const gh = words.findIndex((w) => /(^|\/)gh$/.test(w));
     const pr = words.indexOf("pr", gh);
     if (gh >= 0 && pr > gh && words[pr + 1] === "create") {
-      const args = words.slice(pr + 2);
-      for (const [i, w] of args.entries()) {
-        const head = w === "--head" || w === "-H" ? args[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
-        if (head) return { branch: head.split(":").at(-1), pr: true };
+      const args2 = words.slice(pr + 2);
+      for (const [i, w] of args2.entries()) {
+        const head = w === "--head" || w === "-H" ? args2[i + 1] : /^--head=(.+)$/.exec(w)?.[1] ?? /^-H(.+)$/.exec(w)?.[1];
+        if (head) return { branch: head.split(":").at(-1), pr: true, kind: "branch", dir: here };
       }
-      return { branch: current(here), pr: true };
+      return { branch: current(here), pr: true, kind: "branch", dir: here };
     }
     const git2 = words.findIndex((w) => /(^|\/)git$/.test(w));
     const at = words.indexOf("push");
     if (git2 < 0 || at < git2) continue;
-    const ref = positionals(words.slice(at + 1))[1];
+    const args = words.slice(at + 1);
+    const ref = positionals(args)[1];
+    if (args.some((w) => w === "--delete" || w === "-d")) {
+      return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, "") };
+    }
+    if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir };
     const [from, to] = ref === void 0 ? [] : ref.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
     const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
-    if (from !== void 0 && from !== "" && from !== "HEAD") return { branch: from, pr: false, dest };
-    return { branch: current(gitDir), pr: false, dest };
+    if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest };
+    if (from !== void 0 && from !== "" && from !== "HEAD") {
+      const tag = runBounded(e, gitDir, "git", ["rev-parse", "--verify", "--quiet", `refs/tags/${from.replace(/^refs\/tags\//, "")}`], HOOK_GIT_TIMEOUT_MS);
+      return { branch: from, pr: false, kind: tag.code === 0 ? "tag" : "branch", dir: gitDir, dest };
+    }
+    return { branch: current(gitDir), pr: false, kind: "branch", dir: gitDir, dest };
   }
-  return { branch: current(parts.at(-1)?.dir ?? cwd), pr: false };
+  const dir = parts.at(-1)?.dir ?? cwd;
+  return { branch: current(dir), pr: false, kind: "branch", dir };
 }
 var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
 var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})`;
 var mainSessionOnly = (action) => `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
+var changedCommit = (sha) => `commit ${sha} was added after verify; run run_check with step verify again`;
+var intoDefault = (main2) => `pushing into ${main2} goes through a PR; push the feature branch and open its PR`;
+function logOnce(e, ev, kind, taskId, payload) {
+  const id = ev.tool_use_id;
+  if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = ? AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(kind, id)) return;
+  logEvent(e, actorOf(ev), kind, taskId, { tool_use_id: id ?? null, ...payload });
+}
 function preBash(e, ev) {
   const command = bashCommand(ev);
   const v = classifyCommand(command, e.policy);
   if (v.kind === "none") return null;
   if (v.kind === "deny") return deny(blocked(v));
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
-  if (v.action !== "git_push") {
+  if (v.kind === "ask" && v.action !== "git_push") {
     recordAsk(e, ev, null, v.action, command);
     return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
   }
-  const { branch, pr, dest } = pushedBranch(e, ev.cwd, command);
-  if (dest !== void 0 && dest !== branch) {
-    let main2 = null;
-    try {
-      main2 = defaultBranch(e, e.cwd);
-    } catch (x) {
-      if (!(x instanceof EngineError)) throw x;
-    }
-    if (main2 !== null && dest === main2) return deny(`pushing into ${main2} goes through a PR; push the feature branch and open its PR`);
-  }
-  const { task: t, verifySettled } = pushReadiness(e, branch);
+  return pushGate(e, ev, command, v);
+}
+function pushGate(e, ev, command, v) {
+  const { branch, pr, dest, kind, dir } = pushedBranch(e, ev.cwd, command);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const refusal = !t ? `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason \u2026")}\` in a terminal` : !verifySettled ? `task #${t.id} has no verify evidence; run run_check with step verify first` : null;
-  if (refusal !== null) {
-    const found = findOverride(e, "git_push");
-    if (found === null) return deny(refusal);
-    recordAsk(e, ev, t?.id ?? null, v.action, command);
-    return pre("ask", `${v.action} (pattern ${v.pattern}) allowed once by an owner override (approval #${found}); the owner must confirm`);
+  const ask = (taskId, why) => {
+    recordAsk(e, ev, taskId, v.action, command);
+    return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
+  };
+  const denied = (reason, taskId, message) => {
+    const found = findOverride(e, v.action);
+    if (found !== null) return ask(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
+    logOnce(e, ev, "gate_denied", taskId, { action: v.action, command, reason });
+    return deny(message);
+  };
+  let main2 = null;
+  try {
+    main2 = defaultBranch(e, e.cwd);
+  } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
   }
-  recordAsk(e, ev, t.id, v.action, command);
-  return pre("ask", `${v.action} (pattern ${v.pattern}) for task #${t.id} "${t.title}": verify is settled, the owner must confirm`);
+  if (main2 !== null && dest === main2) return denied("default_branch", null, intoDefault(main2));
+  if (main2 !== null && kind === "branch" && branch === main2) {
+    return denied("default_branch", null, pr ? `a PR from ${main2} is not opened; ${where}` : `${intoDefault(main2)}; ${where}`);
+  }
+  if (kind === "tag") return ask(null, "pushes a tag; the owner must confirm");
+  if (kind === "delete") return ask(null, `deletes the remote branch ${dest ?? "named"}; the owner must confirm`);
+  const r = pushReadiness(e, branch);
+  const t = r.task;
+  if (!t) {
+    return denied(
+      "unverified",
+      null,
+      `no estack task for branch ${branch}; ${where}; or the owner can run \`${ownerCommand(e, "estack override git_push --reason \u2026")}\` in a terminal`
+    );
+  }
+  if (r.verify === "skipped") return ask(t.id, `for task #${t.id} "${t.title}": the owner skipped verify, so the owner must confirm`);
+  if (r.verify === "none") return denied("unverified", t.id, `task #${t.id} has no verify evidence; run run_check with step verify first`);
+  const head = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], HOOK_GIT_TIMEOUT_MS);
+  const sha = head.code === 0 ? head.stdout.trim() : null;
+  if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
+  if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
+  if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
+  logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
+  return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
 var STAMP_CWD = /* @__PURE__ */ new Set(["start_task", "context_for", "find_existing", "who_uses", "handover", "resume"]);
 function inCwdRepo(ev, deps, fn) {
@@ -49733,7 +49803,7 @@ function preBashMembers(ws, ev, deps) {
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
   for (const { member, v: own2 } of verdicts) {
-    if (own2.kind === "ask" && own2.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
+    if ((own2.kind === "ask" || own2.kind === "verified") && own2.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
 }
@@ -50206,17 +50276,30 @@ function preCommit(e, cwd) {
 }
 var ZEROS = /^0+$/;
 function prePush(e, cwd, stdin) {
-  void cwd;
+  let main2 = null;
+  try {
+    main2 = defaultBranch(e, cwd);
+  } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
+  }
   for (const line of stdin.split("\n")) {
-    const [localRef, localSha] = line.trim().split(/\s+/);
-    if (!localRef || !localSha || ZEROS.test(localSha) || !localRef.startsWith("refs/heads/")) continue;
-    const b = localRef.slice("refs/heads/".length);
-    const { task: t, verifySettled } = pushReadiness(e, b);
-    if (verifySettled) continue;
-    if (consumeOverride(e, "git_push", `pre-push:${b}`) !== null) continue;
-    return t ? `branch ${b} has no verify evidence (task #${t.id})` : `no estack task for branch ${b}`;
+    const [localRef, localSha, remoteRef] = line.trim().split(/\s+/);
+    if (!localRef || !localSha) continue;
+    const refusal = main2 !== null && remoteRef === `refs/heads/${main2}` ? intoDefault(main2) : branchRefusal(e, localRef, localSha);
+    if (refusal === null) continue;
+    if (consumeOverride(e, "git_push", `pre-push:${localRef.replace(/^refs\/heads\//, "")}`) !== null) continue;
+    return refusal;
   }
   return null;
+}
+function branchRefusal(e, localRef, localSha) {
+  if (ZEROS.test(localSha) || !localRef.startsWith("refs/heads/")) return null;
+  const b = localRef.slice("refs/heads/".length);
+  const r = pushReadiness(e, b);
+  if (!r.task) return `no estack task for branch ${b}`;
+  if (r.verify === "skipped") return null;
+  if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
+  return localSha === r.verified_head ? null : changedCommit(localSha);
 }
 
 // engine/src/cli.ts

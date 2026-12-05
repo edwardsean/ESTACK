@@ -9,14 +9,18 @@ import { tempDir } from "./temp";
 
 export { tempDir };
 
-/** A fresh git repo on branch main with one empty commit. */
-export function makeRepo(): string {
+/**
+ * A fresh git repo on branch main with one empty commit. With `work`, the checkout then moves to a new branch of that name,
+ * as a code task started in place needs (on main it gets its own worktree).
+ */
+export function makeRepo(work?: string): string {
   const dir = tempDir("estack-repo-");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
   git("init", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.com");
   git("commit", "--allow-empty", "-m", "init");
+  if (work !== undefined) git("checkout", "-q", "-b", work);
   return dir;
 }
 

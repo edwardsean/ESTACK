@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openEngine, type Engine } from "../src/engine";
@@ -121,7 +121,7 @@ describe("runCheck", () => {
   });
 
   test("run_check refuses when the task's worktree is on another branch", () => {
-    const dir = makeRepo();
+    const dir = makeRepo("work");
     writeCommands(dir, { test: "true" });
     execFileSync("git", ["branch", "feat-x"], { cwd: dir });
     const e = openEngine(dir);
@@ -129,9 +129,63 @@ describe("runCheck", () => {
     toTest(e, id);
     const err = code(() => runCheck(e, { task_id: id, step: "test", actor: cto }));
     expect(err.code).toBe("BAD_EVIDENCE");
-    expect(err.message).toBe(`worktree ${dir} is on main, task is on feat-x`);
+    expect(err.message).toBe(`worktree ${dir} is on work, task is on feat-x`);
     expect(getTask(e, id).evidence).toEqual([]);
   });
+
+  test("verify runs again after its step is done", () => {
+    const dir = makeRepo();
+    writeCommands(dir, { test: "true", verify: "test ! -f fail-verify" });
+    execFileSync("git", ["checkout", "-q", "-b", "feat-v"], { cwd: dir });
+    const e = openEngine(dir);
+    const id = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: cto, cwd: dir }).task.id;
+    force(e, id, ["plan", "reuse_check", "implement", "test"]);
+    const verifyRows = () => getTask(e, id).evidence.filter((x) => x.step === "verify");
+    const status = () => getTask(e, id).steps.find((s) => s.name === "verify")!.status;
+    expect(runCheck(e, { task_id: id, step: "verify", actor: cto }).ok).toBe(true);
+    const first = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    execFileSync("git", ["commit", "--allow-empty", "-m", "after verify"], { cwd: dir });
+    const second = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    expect(runCheck(e, { task_id: id, step: "verify", actor: cto }).ok).toBe(true);
+    expect(verifyRows().map((x) => [x.ok, x.payload.head_sha])).toEqual([[true, first], [true, second]]);
+    expect(status()).toBe("done");
+    expect(getTask(e, id).next?.name).toBe("review");
+    writeFileSync(join(dir, "fail-verify"), "");
+    expect(runCheck(e, { task_id: id, step: "verify", actor: cto }).ok).toBe(false);
+    expect(verifyRows().map((x) => x.ok)).toEqual([true, true, false]);
+    expect(status()).toBe("done");
+    // test is done too, but only verify runs again.
+    expect(code(() => runCheck(e, { task_id: id, step: "test", actor: cto })).code).toBe("OUT_OF_ORDER");
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(id);
+    expect(code(() => runCheck(e, { task_id: id, step: "verify", actor: cto })).code).toBe("TASK_CLOSED");
+  });
+
+  test("two run_check verify calls at once both add their evidence", async () => {
+    const dir = makeRepo();
+    const gate = tempDir("estack-gate-");
+    // Each run waits inside its command until the other one is running too, so both passed the step check first.
+    writeCommands(dir, { test: "true", verify: `mktemp ${gate}/run.XXXXXX; i=0; while [ $(ls ${gate} | wc -l) -lt 2 ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ $i -lt 200 ]` });
+    execFileSync("git", ["checkout", "-q", "-b", "feat-c"], { cwd: dir });
+    const e = openEngine(dir);
+    const id = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: cto, cwd: dir }).task.id;
+    force(e, id, ["plan", "reuse_check", "implement", "test"]);
+    const script = `import { openEngine } from ${JSON.stringify(join(__dirname, "../src/engine.ts"))};
+import { runCheck } from ${JSON.stringify(join(__dirname, "../src/checks.ts"))};
+const e = openEngine(${JSON.stringify(dir)});
+try { const r = runCheck(e, { task_id: ${id}, step: "verify", actor: { session_id: "s2" } }); console.log(JSON.stringify({ ok: r.ok })); }
+catch (x) { console.log(JSON.stringify({ error: String(x) })); }`;
+    const tsx = join(__dirname, "../../node_modules/.bin/tsx");
+    const child = spawn(tsx, ["-e", script], { env: { ...process.env, NODE_OPTIONS: "--no-warnings" }, stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    const exited = new Promise((res) => child.on("exit", res));
+    const mine = runCheck(e, { task_id: id, step: "verify", actor: cto });
+    await exited;
+    expect(mine.ok, mine.output_tail).toBe(true);
+    expect(JSON.parse(out.trim())).toEqual({ ok: true });
+    expect(getTask(e, id).evidence.filter((x) => x.step === "verify" && x.ok)).toHaveLength(2);
+    expect(getTask(e, id).steps.find((s) => s.name === "verify")!.status).toBe("done");
+  }, 30_000);
 
   test("a task started from a linked worktree records it and runs its check there", () => {
     const dir = makeRepo();

@@ -30,6 +30,7 @@ function setup() {
   initRepo(dir);
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "estack init");
+  git(dir, "checkout", "-q", "-b", "work");   // tasks work in place on a branch, not on main
   const e = openEngine(dir, { exec: fakeExec({}) });
   return { dir, e };
 }
@@ -83,7 +84,7 @@ describe("handover assembly", () => {
     expect(h.kind).toBe("task");
     expect(h.task_id).toBe(t.task.id);
     expect(h.consumed_by).toBeNull();
-    expect(b.task).toMatchObject({ id: t.task.id, title: "t", type: "feature", goal: "g", done_check: "d", branch: "main", base_sha: t.task.base_sha });
+    expect(b.task).toMatchObject({ id: t.task.id, title: "t", type: "feature", goal: "g", done_check: "d", branch: "work", base_sha: t.task.base_sha });
     expect(b.steps[0]).toEqual({ name: "plan", status: "done", evidence: [{ kind: "note", ok: true, summary: "the plan" }] });
     expect(b.next_step).toBe("reuse_check");
     expect(b.commits).toEqual([`${sha.slice(0, 7)} add a`]);

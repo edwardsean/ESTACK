@@ -19,7 +19,7 @@ function run(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, exec: Exe
   return { status, out, err };
 }
 function setup() {
-  const dir = makeRepo();
+  const dir = makeRepo("work");
   expect(run(dir, ["init"]).status).toBe(0);
   const e = openEngine(dir);
   const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: "s" }, cwd: dir });

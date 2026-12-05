@@ -139,7 +139,8 @@ A repository opts in by creating `.estack/policy.yaml`, which
 `/estack:setup` does through `estack init`. Until that file exists every
 hook exits through `estack-hook.sh` on a single file test and never prompts.
 Once it exists, the bundled engine decides: an edit needs an open task, a push
-needs verify evidence and the owner's approval, and workers never push. Claude
+runs without asking only on the commit its task's verify passed on, nothing is
+pushed into the default branch, and workers never push. Claude
 Code fires tool hooks inside subagents with `agent_id` set, so seats are gated
 too. `estack init` also installs git `pre-commit` and `pre-push` hooks.
 

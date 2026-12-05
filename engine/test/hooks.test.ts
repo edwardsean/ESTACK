@@ -10,11 +10,13 @@ import { initRepo } from "../src/policy";
 import { realExec, type Exec } from "../src/exec";
 import { preCommit, prePush } from "../src/githooks";
 import { logEvent, startTask } from "../src/tasks";
+import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
 import { fakeExec, makeRepo, tempDir } from "./helpers";
 
 const S = "sess-1";
 
+/** A set-up repository whose checkout is on branch work, so a task started in place works there. */
 function repo(): string {
   const dir = makeRepo();
   initRepo(dir);
@@ -22,6 +24,7 @@ function repo(): string {
   writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}test:.*$/m, '  test:   "true"').replace(/^ {2}verify:.*$/m, '  verify: "true"'));
   execFileSync("git", ["add", "-A"], { cwd: dir });
   execFileSync("git", ["commit", "-m", "estack"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["checkout", "-q", "-b", "work"], { cwd: dir });
   return dir;
 }
 const deps = { exec: fakeExec({}) };
@@ -40,9 +43,11 @@ function task(dir: string, session = S) {
   e.db.close();
   return t.task.id;
 }
+/** Run verify for the task on its branch's head (the steps before it are marked done). */
 function markVerifyDone(dir: string, id: number) {
   const e = openEngine(dir, deps);
-  e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name='verify'").run(id);
+  e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name IN ('plan','reuse_check','implement','test','reproduce','fix')").run(id);
+  expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
   e.db.close();
 }
 function rows(dir: string, sql: string): any[] {
@@ -154,30 +159,28 @@ describe("hooks", () => {
   });
 
   test("push with no task for the branch is denied", () => {
-    const r = bash(repo(), "git push origin main");
+    const r = bash(repo(), "git push origin work");
     expect(decision(r)).toBe("deny");
-    expect(reason(r)).toContain("no estack task for branch main");
+    expect(reason(r)).toContain("no estack task for branch work");
   });
 
   test("push before verify is denied and names run_check", () => {
     const dir = repo();
     const id = task(dir);
-    const r = bash(dir, "git push origin main");
+    const r = bash(dir, "git push origin work");
     expect(decision(r)).toBe("deny");
     expect(reason(r)).toContain(`task #${id} has no verify evidence`);
     expect(reason(r)).toContain("run_check");
   });
 
-  test("push after verify asks and records an ask event", () => {
+  test("push after verify runs without asking and records no ask", () => {
     const dir = repo();
     const id = task(dir);
     markVerifyDone(dir, id);
-    const r = bash(dir, "git push origin main");
-    expect(decision(r)).toBe("ask");
+    const r = bash(dir, "git push origin work");
+    expect(decision(r)).toBe("allow");
     expect(reason(r)).toContain("git_push");
-    const ev = rows(dir, "SELECT * FROM events WHERE kind='ask'");
-    expect(ev).toHaveLength(1);
-    expect(JSON.parse(ev[0].payload_json)).toMatchObject({ tool_use_id: "tu1", action: "git_push" });
+    expect(rows(dir, "SELECT * FROM events WHERE kind='ask'")).toHaveLength(0);
   });
 
   test("an owner override turns the push refusal into an ask without spending it (pre-push spends it)", () => {
@@ -194,13 +197,11 @@ describe("hooks", () => {
 
   test("post-tool-use after an ask records an approval", () => {
     const dir = repo();
-    const id = task(dir);
-    markVerifyDone(dir, id);
-    bash(dir, "git push origin main");
-    expect(runHook("post-tool-use", ev(dir, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "git push origin main" }, tool_use_id: "tu1" }), deps)).toBeNull();
+    bash(dir, "gh pr merge 7");
+    expect(runHook("post-tool-use", ev(dir, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "gh pr merge 7" }, tool_use_id: "tu1" }), deps)).toBeNull();
     const a = rows(dir, "SELECT * FROM approvals WHERE decision='approved'");
     expect(a).toHaveLength(1);
-    expect(a[0]).toMatchObject({ action: "git_push", command: "git push origin main", task_id: id });
+    expect(a[0]).toMatchObject({ action: "merge", command: "gh pr merge 7", task_id: null });
     expect(rows(dir, "SELECT * FROM events WHERE kind='approved'")).toHaveLength(1);
     // no ask for this tool_use_id: nothing recorded
     runHook("post-tool-use", ev(dir, { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "zzz" }), deps);
@@ -852,15 +853,19 @@ describe("workers and the push check", () => {
 
   test("the feature PR can be opened from the main checkout with --head or a leading cd", () => {
     const dir = repo();
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: dir });
     const e = openEngine(dir, deps);
     const f = startTask(e, { title: "Feat", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, worktree: true });
     e.db.close();
     const { branch, cwd } = f.task;
+    // From main itself no PR is opened: its own branch would be main.
     const none = bash(dir, "gh pr create --title x --body y");
     expect(decision(none)).toBe("deny");
-    expect(reason(none)).toContain(`no estack task for branch main; open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>`);
-    expect(reason(none)).not.toMatch(/start one/);
-    expect(reason(none).indexOf("estack override git_push")).toBeGreaterThan(reason(none).indexOf("--head <feature branch>"));
+    expect(reason(none)).toContain("a PR from main is not opened; open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>");
+    const stray = bash(dir, "gh pr create --head nobranch --title x");
+    expect(reason(stray)).toContain("no estack task for branch nobranch; open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>");
+    expect(reason(stray)).not.toMatch(/start one/);
+    expect(reason(stray).indexOf("estack override git_push")).toBeGreaterThan(reason(stray).indexOf("--head <feature branch>"));
     // Before verify the feature's own refusal shows, so the branch was found.
     expect(reason(bash(dir, `gh pr create --head ${branch} --title x`))).toContain(`task #${f.task.id} has no verify evidence`);
     markVerifyDone(dir, f.task.id);
@@ -875,35 +880,40 @@ describe("workers and the push check", () => {
       `cd ${cwd}; gh pr create --fill`,
       `cd ${cwd} && git push -u origin HEAD`,
     ]) {
-      expect(decision(bash(dir, command)), command).toBe("ask");
+      expect(decision(bash(dir, command)), command).toBe("allow");
     }
     const push = bash(dir, "git push origin HEAD");
     expect(decision(push)).toBe("deny");
-    expect(reason(push)).toContain("no estack task for branch main; push the feature branch from its worktree");
-    expect(reason(push)).not.toMatch(/start one/);
+    expect(reason(push)).toContain("pushing into main goes through a PR; push the feature branch and open its PR; push the feature branch from its worktree");
   });
+
+  /** A feature task in place on feat/x, verified on its head; the checkout then goes back to main. */
+  function verifiedOnFeatX(dir: string) {
+    execFileSync("git", ["checkout", "-q", "-b", "feat/x"], { cwd: dir });
+    const e = openEngine(dir, deps);
+    const t = startTask(e, { title: "x", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir });
+    e.db.close();
+    markVerifyDone(dir, t.task.id);
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: dir });
+  }
 
   test("the push check uses the pushed branch", () => {
     const dir = repo();
-    execFileSync("git", ["branch", "feat/x"], { cwd: dir });
-    const e = openEngine(dir, deps);
-    const t = startTask(e, { title: "x", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, branch: "feat/x" });
-    e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name='verify'").run(t.task.id);
-    e.db.close();
-    expect(decision(bash(dir, "git push origin feat/x"))).toBe("ask");
+    verifiedOnFeatX(dir);
+    expect(decision(bash(dir, "git push origin feat/x"))).toBe("allow");
     // HEAD is the source, so it is the current branch (main here) that pre-push will see.
     expect(decision(bash(dir, "git push -u origin HEAD:refs/heads/feat/x"))).toBe("deny");
-    expect(decision(bash(dir, "git push origin +refs/heads/feat/x"))).toBe("ask");
+    expect(decision(bash(dir, "git push origin +refs/heads/feat/x"))).toBe("allow");
     const r = bash(dir, "git push origin main");
     expect(decision(r)).toBe("deny");
-    expect(reason(r)).toContain("no estack task for branch main");
+    expect(reason(r)).toContain("pushing into main goes through a PR");
     execFileSync("git", ["checkout", "-q", "feat/x"], { cwd: dir });
-    expect(decision(bash(dir, "git push"))).toBe("ask");
-    expect(decision(bash(dir, "git push -u origin HEAD:refs/heads/feat/x"))).toBe("ask");
+    expect(decision(bash(dir, "git push"))).toBe("allow");
+    expect(decision(bash(dir, "git push -u origin HEAD:refs/heads/feat/x"))).toBe("allow");
     // Redirections are not refs.
-    expect(decision(bash(dir, "git push origin 2>&1"))).toBe("ask");
-    expect(decision(bash(dir, "git push origin > log"))).toBe("ask");
-    expect(decision(bash(dir, "git push origin >log 2> err"))).toBe("ask");
+    expect(decision(bash(dir, "git push origin 2>&1"))).toBe("allow");
+    expect(decision(bash(dir, "git push origin > log"))).toBe("allow");
+    expect(decision(bash(dir, "git push origin >log 2> err"))).toBe("allow");
     const other = repo();
     execFileSync("git", ["worktree", "add", "-q", "-b", "elsewhere", join(other, "wt")], { cwd: other });
     expect(reason(bash(other, `git -C ${join(other, "wt")} push origin`))).toContain("no estack task for branch elsewhere");
@@ -916,36 +926,171 @@ describe("workers and the push check", () => {
     e.db.close();
     markVerifyDone(dir, f.task.id);
     const { cwd } = f.task;
-    expect(decision(bash(dir, `cd ${cwd} && git push origin HEAD`))).toBe("ask");
-    // Back in the main checkout, so the push is of main.
+    expect(decision(bash(dir, `cd ${cwd} && git push origin HEAD`))).toBe("allow");
+    // Back in the main checkout, so the push is of its branch, work.
     const back = bash(dir, `cd ${cwd} && cd - && git push origin HEAD`);
     expect(decision(back)).toBe("deny");
-    expect(reason(back)).toContain("no estack task for branch main");
-    expect(decision(bash(dir, `cd - && cd ${cwd} && git push origin HEAD`))).toBe("ask");   // no previous directory: the event's cwd
-    expect(decision(bash(cwd, `cd ${dir} && cd - && git push origin HEAD`))).toBe("ask");
+    expect(reason(back)).toContain("no estack task for branch work");
+    expect(decision(bash(dir, `cd - && cd ${cwd} && git push origin HEAD`))).toBe("allow");   // no previous directory: the event's cwd
+    expect(decision(bash(cwd, `cd ${dir} && cd - && git push origin HEAD`))).toBe("allow");
   });
 
   test("a refspec is checked on its source side", () => {
     const dir = repo();
-    execFileSync("git", ["branch", "feat/x"], { cwd: dir });
-    const e = openEngine(dir, deps);
-    const t = startTask(e, { title: "x", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, branch: "feat/x" });
-    e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name='verify'").run(t.task.id);
-    e.db.close();
-    expect(decision(bash(dir, "git push origin feat/x:somewhere-else"))).toBe("ask");
-    expect(decision(bash(dir, "git push origin +refs/heads/feat/x:refs/heads/other"))).toBe("ask");
+    verifiedOnFeatX(dir);
+    execFileSync("git", ["branch", "side"], { cwd: dir });
+    expect(decision(bash(dir, "git push origin feat/x:somewhere-else"))).toBe("allow");
+    expect(decision(bash(dir, "git push origin +refs/heads/feat/x:refs/heads/other"))).toBe("allow");
     // The destination being the task's branch does not make a push of another source one.
-    const r = bash(dir, "git push origin main:feat/x");
+    const r = bash(dir, "git push origin side:feat/x");
     expect(decision(r)).toBe("deny");
-    expect(reason(r)).toContain("no estack task for branch main");
+    expect(reason(r)).toContain("no estack task for branch side");
     // Pushing another branch into the default branch goes through a PR, even from a task's own branch.
     for (const command of ["git push origin feat/x:main", "git push origin +feat/x:refs/heads/main"]) {
       const into = bash(dir, command);
       expect(decision(into), command).toBe("deny");
       expect(reason(into)).toBe("pushing into main goes through a PR; push the feature branch and open its PR");
     }
-    // A delete has no source: the current branch is checked.
-    expect(reason(bash(dir, "git push origin :feat/x"))).toContain("no estack task for branch main");
+    // A delete has no source: it deletes a remote branch, which the owner confirms.
+    expect(decision(bash(dir, "git push origin :feat/x"))).toBe("ask");
+  });
+
+  describe("verified pushes (spec 17.6)", () => {
+    const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
+    /** A repository with an origin and a feature task on its own branch, through test; `verified` runs verify on its head. */
+    function feature(o: { verified?: boolean; worktree?: boolean; policy?: (text: string) => string } = {}) {
+      const dir = repo();
+      if (o.policy) {
+        const p = join(dir, ".estack", "policy.yaml");
+        writeFileSync(p, o.policy(readFileSync(p, "utf8")));
+      }
+      const bare = tempDir("estack-bare-");
+      sh(bare, "init", "--bare", "-b", "main");
+      sh(dir, "remote", "add", "origin", bare);
+      if (!o.worktree) sh(dir, "checkout", "-q", "-b", "feat/x");
+      const e = openEngine(dir, deps);
+      const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, ...(o.worktree ? { worktree: true } : {}) });
+      e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name IN ('plan','reuse_check','implement','test')").run(t.task.id);
+      if (o.verified !== false) expect(runCheck(e, { task_id: t.task.id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
+      e.db.close();
+      return { dir, id: t.task.id, cwd: t.task.cwd, branch: t.task.branch, head: sh(t.task.cwd, "rev-parse", "HEAD") };
+    }
+    const payloads = (dir: string, kind: string) => rows(dir, `SELECT task_id, payload_json FROM events WHERE kind='${kind}' ORDER BY id`)
+      .map((r) => ({ task_id: r.task_id, ...JSON.parse(r.payload_json) }));
+
+    test("a verified branch at its verified head is pushed and its PR opened without asking", () => {
+      const { dir, id, head } = feature();
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "p1" });
+      expect(decision(r)).toBe("allow");
+      expect(payloads(dir, "auto_allowed")).toEqual([
+        { task_id: id, tool_use_id: "p1", action: "git_push", command: "git push origin feat/x", head_sha: head }]);
+      expect(decision(bash(dir, "gh pr create --head feat/x --title x --body y", { tool_use_id: "p2" }))).toBe("allow");
+      expect(decision(bash(dir, "git push -u origin HEAD", { tool_use_id: "p3" }))).toBe("allow");
+      expect(rows(dir, "SELECT * FROM events WHERE kind='ask'")).toHaveLength(0);
+      // The hook may run twice for one call (a busy database is retried): one row per call.
+      bash(dir, "git push origin feat/x", { tool_use_id: "p1" });
+      expect(payloads(dir, "auto_allowed").map((p) => p.tool_use_id)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    test("a commit after verify is denied until verify runs again", () => {
+      const { dir, id } = feature();
+      sh(dir, "commit", "--allow-empty", "-m", "late");
+      const late = sh(dir, "rev-parse", "HEAD");
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "c1" });
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain(`commit ${late} was added after verify`);
+      expect(reason(r)).toContain("run_check with step verify again");
+      expect(payloads(dir, "gate_denied")).toEqual([
+        { task_id: id, tool_use_id: "c1", action: "git_push", command: "git push origin feat/x", reason: "changed_commit" }]);
+      bash(dir, "git push origin feat/x", { tool_use_id: "c1" });
+      expect(payloads(dir, "gate_denied")).toHaveLength(1);
+      const e = openEngine(dir, deps);
+      expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
+      e.db.close();
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "c2" }))).toBe("allow");
+    });
+
+    test("no verify is denied as unverified; an owner override makes it a prompt", () => {
+      const { dir, id } = feature({ verified: false });
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "u1" });
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain(`task #${id} has no verify evidence`);
+      expect(payloads(dir, "gate_denied")).toEqual([
+        { task_id: id, tool_use_id: "u1", action: "git_push", command: "git push origin feat/x", reason: "unverified" }]);
+      const e = openEngine(dir, deps);
+      recordOverride(e, { action: "git_push", reason: "r" }, {});
+      e.db.close();
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "u2" }))).toBe("ask");
+    });
+
+    test("an owner-skipped verify asks", () => {
+      const { dir, id } = feature({ verified: false });
+      const e = openEngine(dir, deps);
+      skipStep(e, { task_id: id, step: "verify", reason: "owner" }, {});
+      e.db.close();
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "s1" });
+      expect(decision(r)).toBe("ask");
+      expect(payloads(dir, "ask").map((p) => p.tool_use_id)).toEqual(["s1"]);
+      expect(rows(dir, "SELECT * FROM events WHERE kind IN ('auto_allowed','gate_denied')")).toHaveLength(0);
+    });
+
+    test("nothing is pushed into the default branch", () => {
+      const { dir } = feature();
+      const into = bash(dir, "git push origin HEAD:main", { tool_use_id: "d1" });
+      expect(decision(into)).toBe("deny");
+      expect(reason(into)).toContain("goes through a PR");
+      expect(payloads(dir, "gate_denied").map((p) => p.reason)).toEqual(["default_branch"]);
+      // A task sitting on main (a spike may) pushes main itself.
+      sh(dir, "checkout", "-q", "main");
+      const e = openEngine(dir, deps);
+      const s = startTask(e, { title: "s", type: "spike", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir });
+      e.db.close();
+      expect(s.task.branch).toBe("main");
+      const own = bash(dir, "git push", { tool_use_id: "d2" });
+      expect(decision(own)).toBe("deny");
+      expect(payloads(dir, "gate_denied").map((p) => p.reason)).toEqual(["default_branch", "default_branch"]);
+    });
+
+    test("a tag push and a remote branch deletion ask", () => {
+      const { dir } = feature();
+      sh(dir, "tag", "v1.2.3");
+      for (const command of ["git push origin v1.2.3", "git push origin --delete old", "git push origin :old", "git push --tags"]) {
+        expect(decision(bash(dir, command)), command).toBe("ask");
+      }
+    });
+
+    test("the pushed ref's head is judged in the checkout the command names", () => {
+      const { dir, cwd, branch } = feature({ worktree: true });
+      expect(decision(bash(dir, `git -C ${cwd} push origin ${branch}`, { tool_use_id: "w1" }))).toBe("allow");
+      expect(decision(bash(dir, `cd ${cwd} && git push`, { tool_use_id: "w2" }))).toBe("allow");
+      sh(cwd, "commit", "--allow-empty", "-m", "late");
+      for (const command of [`git -C ${cwd} push origin ${branch}`, `cd ${cwd} && git push`]) {
+        const r = bash(dir, command, { tool_use_id: command });
+        expect(decision(r), command).toBe("deny");
+        expect(reason(r)).toContain("was added after verify");
+      }
+    });
+
+    test("a subagent's push is denied", () => {
+      const { dir, cwd } = feature();
+      const r = bash(cwd, "git push origin feat/x", { agent_id: "A" });
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain("runs only from the main session");
+    });
+
+    test("a policy that keeps git_push under ask asks when verified, and denies a changed commit", () => {
+      const { dir, id } = feature({
+        policy: (t) => t.replace(/^ {2}auto_when_verified:.*\n/m, "").replace(/^( {2}ask: +\[)/m, "$1git_push, "),
+      });
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "a1" });
+      expect(decision(r)).toBe("ask");
+      expect(reason(r)).toContain(`task #${id}`);
+      expect(rows(dir, "SELECT * FROM events WHERE kind='auto_allowed'")).toHaveLength(0);
+      sh(dir, "commit", "--allow-empty", "-m", "late");
+      const late = bash(dir, "git push origin feat/x", { tool_use_id: "a2" });
+      expect(decision(late)).toBe("deny");
+      expect(payloads(dir, "gate_denied").map((p) => p.reason)).toEqual(["changed_commit"]);
+    });
   });
 
   describe("a busy database", () => {

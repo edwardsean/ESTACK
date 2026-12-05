@@ -53,6 +53,17 @@ test("default policy parses and has the spec's task types", () => {
   expect(p.task_types.feature).toEqual(["plan", "reuse_check", "implement", "test", "verify", "review", "pr"]);
 });
 
+test("the default policy runs a verified git_push without asking; an older policy gets an empty list", () => {
+  const p = parsePolicy(DEFAULT_POLICY_YAML);
+  expect(p.actions.auto_when_verified).toEqual(["git_push"]);
+  expect(p.actions.ask).not.toContain("git_push");
+  expect(p.patterns.git_push).toEqual(["git push*", "gh pr create*"]);
+  const old = DEFAULT_POLICY_YAML.replace(/^ {2}auto_when_verified:.*\n/m, "").replace(/^( {2}ask: +\[)/m, "$1git_push, ");
+  const q = parsePolicy(old);
+  expect(q.actions.auto_when_verified).toEqual([]);
+  expect(q.actions.ask).toContain("git_push");
+});
+
 test("a task type naming an unknown step is POLICY_INVALID", () => {
   const yaml = DEFAULT_POLICY_YAML.replace(/^task_types:\n(?:  .*\n)+/m, 'task_types:\n  x: [plan, dance]\n');
   const e = codeOf(() => parsePolicy(yaml));

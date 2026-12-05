@@ -2,19 +2,30 @@ import { ensureDuplicateCheck, openDuplicates } from "./duplicates";
 import type { Engine } from "./engine";
 import { removeOnClose } from "./claims";
 import { recordOutcomes } from "./outcomes";
-import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx } from "./tasks";
+import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
 export interface CheckResult { ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string }
 
-/** Run the policy command for a test/verify step ourselves, record the result, and mark the step done only on success. */
+/**
+ * Whether the check may run: the step is next, or it is a `verify` already done, which runs again as often as needed
+ * while the task is open (spec 17.6), so a commit made after verify can be verified too.
+ */
+function assertRunnable(v: TaskView, step: string): void {
+  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
+  if (v.next?.name === step || (step === "verify" && verifyDone(v))) return;
+  throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
+}
+const verifyDone = (v: TaskView): boolean => v.steps.some((s) => s.name === "verify" && s.status === "done");
+
+/**
+ * Run the policy command for a test/verify step ourselves, record the result, and mark the step done only on success.
+ * A verify run on a step already done only records its evidence: a failure undoes nothing.
+ */
 export function runCheck(e: Engine, input: { task_id: number; step: string; actor: Actor; timeout_ms?: number }): CheckResult {
   const v = getTask(e, input.task_id);
-  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
-  if (!v.next || v.next.name !== input.step) {
-    throw new EngineError("OUT_OF_ORDER", `step "${input.step}" is not next; the next step is "${v.next?.name}"`);
-  }
+  assertRunnable(v, input.step);
   if (STEP_EVIDENCE[input.step] !== "command") {
     throw new EngineError("BAD_EVIDENCE", `step "${input.step}" does not take a command check`);
   }
@@ -49,14 +60,12 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
   };
   const closed = tx(e, () => {
     // Re-check under the write lock: the task may have moved while the command ran.
+    // Another run may have finished the step in the meantime: then this one only adds its evidence.
     const cur = getTask(e, input.task_id);
-    if (cur.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${cur.task.id} is ${cur.task.status}`);
-    if (cur.next?.name !== input.step) {
-      throw new EngineError("OUT_OF_ORDER", `step "${input.step}" is not next; the next step is "${cur.next?.name}"`);
-    }
+    assertRunnable(cur, input.step);
     insertEvidence(e, input.task_id, input.step, "command", result.ok, { command, ...result, head_sha }, input.actor);
     logEvent(e, input.actor, "evidence", input.task_id, { step: input.step, kind: "command", ok: result.ok });
-    if (result.ok) {
+    if (result.ok && cur.next?.name === input.step) {
       const closed = finishStep(e, input.task_id, input.step, input.actor);
       logEvent(e, input.actor, "step_done", input.task_id, { step: input.step, closed });
       return closed;
