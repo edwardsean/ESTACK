@@ -46,7 +46,7 @@ Start the task with `start_task` and the type the work needs, and pass `area`, t
 
 On the full path, keep your own context small by delegating reading and implementation to worker subagents, and take back short reports.
 
-Each role is a **seat**, and each seat is one plugin subagent with its own brief, tool list, default model, and default effort. You pick a seat by the job, and the seat's line in `{{estack:models_file}}` picks its model and effort for this call. The seat catalog lives in the `estack-seats` skill, and the same table is at `skills/estack-seats/SKILL.md` under the plugin root.
+Each role is a **seat**, and each seat is one plugin subagent with its own brief, the tools it denies (`disallowedTools`; it inherits the rest), default model, and default effort. You pick a seat by the job, and the seat's line in `{{estack:models_file}}` picks its model and effort for this call. The seat catalog lives in the `estack-seats` skill, and the same table is at `skills/estack-seats/SKILL.md` under the plugin root.
 
 **Use the seat that matches the job.** Dispatch through the `Agent` tool with `subagent_type: "{{estack:ns}}:<seat>"`:
 

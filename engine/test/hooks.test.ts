@@ -754,6 +754,18 @@ describe("hooks", () => {
         expect(r.reason).not.toContain("uncommitted changes");
       });
 
+      test("a worker's own stop names uncommitted work without verify, and not beside the test reason", () => {
+        const dir = repo();
+        const id = agentTask(dir, "A");
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toBe(`task #${id} has uncommitted changes in ${cwdOf(dir, id)}; commit them, or say why not.`);
+        setDone(dir, id, "implement");
+        const t = hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" });
+        expect(t.reason).toBe(`task #${id}: run run_check with step test before finishing.`);
+      });
+
       test("a quick task with uncommitted work blocks until it is committed and verified", () => {
         const dir = repo();
         const e = openEngine(dir, deps);

@@ -12,7 +12,7 @@ Claude Code can do the same. The `Agent` tool takes `model` and `effort` on each
 call, and a per-call value wins over the subagent's frontmatter. So this edition
 routes in two layers:
 
-1. **The seat** picks the brief, the tool list, and a default
+1. **The seat** picks the brief, the tools it denies (`disallowedTools`; it inherits the rest), and a default
    `model` and `effort`, from its file under `agents/`. Claude Code registers each
    one as `{{estack:ns}}:<seat>`.
 2. **The call** picks the model and effort that actually run, from the seat's line
@@ -33,7 +33,7 @@ estack-judge: sonnet high
 ```
 
 The seats survive from the Qoder edition, which needed one agent per model,
-because each one also carries a contract: read-only tools for a reviewer,
+because each one also carries a contract: `Write` and `Edit` denied for a reviewer,
 `disallowedTools: [Agent]` for every
 enterprise seat. Panel width is still three seats, and because the model is a
 call parameter a dispatcher can also run one seat twice on two models.

@@ -57,6 +57,15 @@ test("the default policy has a quick type: verify once, then the PR", () => {
   expect(parsePolicy(DEFAULT_POLICY_YAML).task_types.quick).toEqual(["verify", "pr"]);
 });
 
+test("an older policy without quick gets quick = [verify, pr]; a policy with its own quick keeps it", () => {
+  const older = DEFAULT_POLICY_YAML.replace(/^ {2}quick:.*\n/m, "");
+  expect(older).not.toMatch(/^ {2}quick:/m);
+  expect(parsePolicy(older).task_types.quick).toEqual(["verify", "pr"]);
+  expect(parsePolicy(older).task_types.feature).toEqual(["plan", "reuse_check", "implement", "test", "verify", "review", "pr"]);
+  const own = DEFAULT_POLICY_YAML.replace(/^ {2}quick:.*$/m, "  quick:    [implement, test, verify, pr]");
+  expect(parsePolicy(own).task_types.quick).toEqual(["implement", "test", "verify", "pr"]);
+});
+
 test("the default policy runs a verified git_push without asking; an older policy gets an empty list", () => {
   const p = parsePolicy(DEFAULT_POLICY_YAML);
   expect(p.actions.auto_when_verified).toEqual(["git_push"]);

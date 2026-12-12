@@ -31116,7 +31116,9 @@ function parsePolicy(yamlText) {
     const msg = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new EngineError("POLICY_INVALID", `invalid policy.yaml: ${msg}`);
   }
-  return r.data;
+  const policy = r.data;
+  if (!Object.hasOwn(policy.task_types, "quick")) policy.task_types.quick = ["verify", "pr"];
+  return policy;
 }
 function loadPolicy(repo) {
   if (!repo.optedIn) throw new EngineError("NOT_OPTED_IN", "not an estack repository: run /estack:setup");
@@ -50631,6 +50633,7 @@ function stopReasons(e, ev, repo) {
       }
     } else if (work && sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
       reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
+      reported2 = true;
     }
     if (!reported2 && v.steps.some((s) => s.name === "verify") && !settled("verify")) {
       let dirty = false;
@@ -50641,7 +50644,7 @@ function stopReasons(e, ev, repo) {
         continue;
       }
       if (dirty) {
-        reasons.push(`${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
+        reasons.push(sub ? `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd}; commit them, or say why not.` : `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
       }
     }
   }

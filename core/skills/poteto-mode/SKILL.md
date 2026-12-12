@@ -26,7 +26,7 @@ In an estack repository (it has `.estack/policy.yaml`):
 2. Edit. While you work, run only the focused tests for what you changed.
 3. Strip the slop from the diff (narrating comments, unsupported guards, dead compatibility paths, unrelated edits), then commit.
 4. Call `run_check` with step `verify`, once. It runs the full check, so do not run the full suite yourself before it. If it fails, fix, commit, and run it again.
-5. Push the branch and open its PR, each as a command of its own (`git push -u origin <branch>`, then `gh pr create`). Both run without asking once verify passed on that commit, so name them in one line and run them.
+5. Push the branch and open its PR, each as a command of its own (`git push -u origin <branch>`, then `gh pr create --fill`, since a bare `gh pr create` refuses to run without a terminal). Both run without asking once verify passed on that commit, so name them in one line and run them.
 6. Record `pr` with `complete_step` and evidence `{kind: "pr", url}`. That closes the task.
 
 In a workspace session (HQ), pass `repo` on every engine call. Outside an estack repository, follow the same flow without the engine calls: a branch of its own, focused tests, a commit, the project's full check once, then the push and the PR.

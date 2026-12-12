@@ -111,7 +111,7 @@ subagent only gets the slice relevant to its job.
 **The engine and its guards.** The green panel in the diagram. Before any code
 is written the orchestrator calls `start_task`, and the engine records the task
 and the steps its type requires (for a feature: plan, reuse check, implement,
-test, verify, review, PR; for a `quick` change: verify, PR). Each step needs real proof: a commit made after the
+test, verify, review, PR; for a `quick` change: verify, PR; the engine supplies `quick` to a policy written before it had one). Each step needs real proof: a commit made after the
 task started, a test run the engine did itself, a review from a different agent.
 Claude Code hooks and git hooks, outside the model, check the engine at every
 edit, risky command, agent commit, push and end of turn: no task means no code

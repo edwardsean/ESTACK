@@ -54,7 +54,10 @@ export function parsePolicy(yamlText: string): Policy {
     const msg = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new EngineError("POLICY_INVALID", `invalid policy.yaml: ${msg}`);
   }
-  return r.data as Policy;
+  const policy = r.data as Policy;
+  // A policy written before the quick type (amendment 5) gets it, as an older one gets an empty auto_when_verified.
+  if (!Object.hasOwn(policy.task_types, "quick")) policy.task_types.quick = ["verify", "pr"];
+  return policy;
 }
 
 export function loadPolicy(repo: Repo): Policy {

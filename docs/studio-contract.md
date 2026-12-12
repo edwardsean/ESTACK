@@ -39,7 +39,7 @@ The studio reads the line's presence as "the gates are live". The agent is told 
 
 - The database is `<main checkout>/.estack/state.db`. One per repository. Linked worktrees share the main checkout's database. The main checkout is the parent of `git rev-parse --git-common-dir`.
 - A repository has estack set up when `<main checkout>/.estack/policy.yaml` exists.
-- The policy's `task_types` maps each task type to its ordered list of step names. `estack init` writes `feature`, `bugfix`, `refactor`, `spike` and, since amendment 5, `quick: [verify, pr]` (a small, clear change, checked once).
+- The policy's `task_types` maps each task type to its ordered list of step names. `estack init` writes `feature`, `bugfix`, `refactor`, `spike` and, since amendment 5, `quick: [verify, pr]` (a small, clear change, checked once). The engine supplies that `quick` when a policy has no `quick` key, so a repository set up earlier has it too; a policy's own `quick` wins.
 - Engine worktrees sit under `<checkout>/.estack/worktrees/<id>-<slug>`. `<checkout>` is the CTO session's checkout: a studio floor when the studio started that session. From an HQ session, `<checkout>` is the member's main checkout, because HQ has no checkout of its own in a member. Only paths with `/.estack/worktrees/` in them are estack's; `estack status` reports no others as stray. The studio's own `<repo>-wt/` and `<userData>/plans/` are never touched.
 - The studio treats two places as part of a floor, so editing in them never raises its "Edit outside this floor" card:
   - `<floor checkout>/.estack/worktrees/`, where phase 6 workers live;
@@ -210,7 +210,7 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **When a stop is blocked.** The `Stop` hook (and `SubagentStop`, for a worker's own tasks) blocks once; the next stop, with `stop_hook_active`, goes through. A main session's `Stop` skips tasks a worker agent is bound to. From HQ each reason names the repository (`task <repo> #N`). Its reasons, one line per task:
 - `task #N has <n> new commit(s) on <branch> but its <implement|fix> step has no evidence; record it with complete_step (kind commit) or say why not.`
-- `task #N has uncommitted changes in <cwd> and its verify step is not done; commit them and run run_check with step verify, or say why not.` New (ruling L1). For a task with a `verify` step that is neither done nor skipped, when `git status --porcelain` in the task's checkout shows a tracked change or an untracked file that is not ignored. A task the commit reason already names is not named again. A git call that times out lets the stop through.
+- `task #N has uncommitted changes in <cwd> and its verify step is not done; commit them and run run_check with step verify, or say why not.` New (ruling L1). At `SubagentStop` (a worker's own task) the text is `task #N has uncommitted changes in <cwd>; commit them, or say why not.`, since a verifier runs verify, and it is not given beside the `run run_check with step test` reason for the same task. For a task with a `verify` step that is neither done nor skipped, when `git status --porcelain` in the task's checkout shows a tracked change or an untracked file that is not ignored. A task the commit reason already names is not named again. A git call that times out lets the stop through.
 - `task #N: run run_check with step test before finishing.` (`SubagentStop` only.)
 
 **Handovers**

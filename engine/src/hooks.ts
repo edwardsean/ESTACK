@@ -791,6 +791,7 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
       }
     } else if (work && sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
       reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
+      reported = true;
     }
     // Work left uncommitted before verify (ruling L1): tracked changes or untracked files git does not ignore.
     if (!reported && v.steps.some((s) => s.name === "verify") && !settled("verify")) {
@@ -799,8 +800,11 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
         const r = runBounded(e, t.cwd, "git", ["status", "--porcelain"], HOOK_GIT_TIMEOUT_MS);
         dirty = r.code === 0 && r.stdout.trim() !== "";
       } catch { continue; } // timeout: fail open for this task
+      // A worker leaves verify to the verifier (worker.md), so its own stop only asks for the commit.
       if (dirty) {
-        reasons.push(`${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
+        reasons.push(sub
+          ? `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd}; commit them, or say why not.`
+          : `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
       }
     }
   }
