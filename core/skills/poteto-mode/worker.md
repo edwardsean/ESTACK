@@ -18,6 +18,7 @@ Your brief gives your task id and your worktree path. Work only there. The engin
 - Search before you write: call `context_for` on your area and `find_existing` for what you are about to build. Then record `reuse_check` with `complete_step`.
 - Record each commit you make as the evidence for your `implement` or `fix` step.
 - Run `run_check` with step `test` before you report.
+- A `quick` task (steps `verify`, `pr`) has no `reuse_check` or `test` step: run only focused tests while you work, and leave the full check to `run_check` with step `verify`.
 - A verifier or reviewer seat runs `run_check` with step `verify` and records `review`.
 - The orchestrator records `plan`, `merge` and `pr`. Never push.
 - Never call `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` or `withdraw_task`. The engine refuses them to a subagent with `OWNER_ONLY`. If you need one, say so in your report.

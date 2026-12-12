@@ -60,7 +60,7 @@ The extension adds task classification, knowledge retrieval, a policy and rule
 loader, an enterprise playbook registry, the specialist agent roster, a
 context-packet builder, approval-gate enforcement, and tool integrations.
 
-**The 13-step loop**, implemented in `skills/poteto-mode/SKILL.md`: understand the
+**The 13-step loop**, implemented in `skills/poteto-mode/references/full-path.md` (the full path; a small, clear change takes the light path in `skills/poteto-mode/SKILL.md` and skips it): understand the
 request, classify the task, retrieve knowledge, load rules and principles, select
 playbooks, pick specialist agents, decide sequential versus parallel, decide the
 shape of the fan-out, delegate, maintain plan and state, evaluate results, enforce
@@ -143,8 +143,8 @@ Eighteen seats in five families, each a literal agent file under `agents/`.
 
 **Two invariants from A**, restated in `skills/enterprise-seats/SKILL.md` and enforced in
 frontmatter. An agent never controls the overall workflow and never self-approves,
-so every seat carries `disallowedTools: [Agent]`, the reviewing seats carry no
-`Write` or `Edit`, and every seat reports the model it ran on so an independence
+so every seat carries `disallowedTools: [Agent]`, the reviewing seats also deny
+`Write` and `Edit`, and every seat reports the model it ran on so an independence
 check can be verified after the fact. And concurrency is the orchestrator's
 decision, never the agent's, which is why worktrees come from the engine (or the dispatcher's `isolation: "worktree"` outside an estack repository) and nothing inside a seat decides what runs beside it.
 
@@ -159,7 +159,7 @@ are documented rather than built, for the `mcpServers` reason given under Layer 
 ## Layer 6, the delivery pipeline
 
 Fourteen steps, implemented as a numbered section in
-`skills/poteto-mode/SKILL.md`.
+`skills/poteto-mode/references/delivery.md`.
 
 Steps 1 to 8 are verification and belong to the run: implementation, unit,
 integration, contract, end to end, security scans, agent code review, and
@@ -177,7 +177,7 @@ says it again.
 
 **The protected boundary.** A marks the merge gate and the deployment gate as
 human or CI/CD approvals an AI cannot bypass. The port states the boundary
-plainly in both `skills/poteto-mode/SKILL.md` and `skills/enterprise-gates/SKILL.md`, so
+plainly in both `skills/poteto-mode/references/delivery.md` and `skills/enterprise-gates/SKILL.md`, so
 a seat that never loads the orchestrator still sees it. Agent credentials cannot
 merge to a protected branch and cannot approve a deployment. Branch protection,
 required reviewers, CODEOWNERS enforcement, and CI quality gates are

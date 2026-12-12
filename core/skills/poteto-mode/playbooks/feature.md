@@ -1,5 +1,7 @@
 ### Feature
 
+A small, clear change in one area takes the light path in `SKILL.md` instead: a `quick` task, focused tests, one `run_check` `verify`. This playbook is the full path.
+
 **You own the design. Plan, review, verify.** Delegate implementation. Stay in the lead.
 
 1. Trace the affected subsystem.

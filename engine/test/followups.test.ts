@@ -78,11 +78,11 @@ describe("F1 run_check close", { timeout: 60_000 }, () => {
   test("a worker closed by run_check (no pr or merge step) has its worktree removed", () => {
     const dir = repo();
     const p = join(dir, ".estack", "policy.yaml");
-    writeFileSync(p, readFileSync(p, "utf8").replace(/^task_types:$/m, "task_types:\n  quick:    [implement, test]").replace(/^ {2}test:.*$/m, '  test:   "true"'));
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^task_types:$/m, "task_types:\n  short:    [implement, test]").replace(/^ {2}test:.*$/m, '  test:   "true"'));
     git(dir, "add", "-A"); git(dir, "commit", "-m", "policy");
     const e = openEngine(dir, { exec: fakeExec({}) });
     const f = feature(e, dir, "feat");
-    const w = worker(e, f, "quick w", "quick");
+    const w = worker(e, f, "short w", "short");
     commitFile(w, "x.txt", "x\n");
     completeStep(e, { task_id: w.id, step: "implement", evidence: { kind: "commit", sha: git(w.cwd, "rev-parse", "HEAD") }, actor: A });
     expect(existsSync(w.cwd)).toBe(true);

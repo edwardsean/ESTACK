@@ -39,7 +39,7 @@ The studio reads the line's presence as "the gates are live". The agent is told 
 
 - The database is `<main checkout>/.estack/state.db`. One per repository. Linked worktrees share the main checkout's database. The main checkout is the parent of `git rev-parse --git-common-dir`.
 - A repository has estack set up when `<main checkout>/.estack/policy.yaml` exists.
-- The policy's `task_types` maps each task type to its ordered list of step names.
+- The policy's `task_types` maps each task type to its ordered list of step names. `estack init` writes `feature`, `bugfix`, `refactor`, `spike` and, since amendment 5, `quick: [verify, pr]` (a small, clear change, checked once).
 - Engine worktrees sit under `<checkout>/.estack/worktrees/<id>-<slug>`. `<checkout>` is the CTO session's checkout: a studio floor when the studio started that session. From an HQ session, `<checkout>` is the member's main checkout, because HQ has no checkout of its own in a member. Only paths with `/.estack/worktrees/` in them are estack's; `estack status` reports no others as stray. The studio's own `<repo>-wt/` and `<userData>/plans/` are never touched.
 - The studio treats two places as part of a floor, so editing in them never raises its "Edit outside this floor" card:
   - `<floor checkout>/.estack/worktrees/`, where phase 6 workers live;

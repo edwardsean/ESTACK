@@ -81,6 +81,7 @@ task_types:
   bugfix:   [reproduce, reuse_check, fix, test, verify, pr]
   refactor: [plan, reuse_check, implement, test, verify, pr]
   spike:    [explore, report]          # no code merged
+  quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)

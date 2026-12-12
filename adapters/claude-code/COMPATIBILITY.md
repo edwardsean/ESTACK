@@ -61,8 +61,8 @@ file the dispatcher reads at call time:
 | Written by | `/setup-models` | `/estack:setup-models`, rewritten for this |
 | Beaten by | Nothing documented | `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, `CLAUDE_CODE_EFFORT_LEVEL` |
 
-The seats stay. Each one carries a contract as well as a model: a read-only tool
-list or `disallowedTools: [Agent]`. Claude Code registers
+The seats stay. Each one carries a contract as well as a model: `disallowedTools`
+that denies `Agent` and, for a reviewer, `Write` and `Edit`. A seat carries no `tools:` list, so it inherits the session's tools, the engine's included, minus what it denies. Claude Code registers
 them as `estack:<seat>`, and every dispatch reference in the tree was scoped to
 that name.
 
@@ -152,7 +152,7 @@ records them as gaps.
 ## Frontmatter fields
 
 Agent frontmatter uses only `name`, `description`, `model`, `effort`, `color`,
-`tools`, and `disallowedTools`, all documented. No agent sets `isolation` (the engine makes worktrees), and none sets
+and `disallowedTools`, all documented (no `tools:` list, so each seat inherits the session's tools, the engine's included). No agent sets `isolation` (the engine makes worktrees), and none sets
 `hooks`, `mcpServers`, `permissionMode`, or `initialPrompt`, which Claude Code
 ignores on plugin subagents. `scripts/selftest.py` fails on any of them.
 

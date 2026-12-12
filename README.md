@@ -60,8 +60,12 @@ test passes and the file opens in Excel.
 
 ### The pieces, in plain words
 
-**One orchestrator.** `/estack:poteto-mode` is the brain. It reads your goal,
-classifies the task, and matches it to a playbook, a written recipe for that kind
+**One orchestrator.** `/estack:poteto-mode` is the brain. It reads your goal
+and takes the light path for a small, clear change: a `quick` task, focused
+tests while it works, one `run_check verify`, then the push and the PR. Bigger
+work (more than one area, a new interface, a design decision, parallel work, a
+migration, a release or an incident) takes the full path, which classifies the
+task and matches it to a playbook, a written recipe for that kind
 of work (bug fix, feature, refactor, migration, incident, release, and so on).
 The enterprise layer runs inside this same loop, so there is never a second
 planner arguing about what happens next.
@@ -74,7 +78,8 @@ chains string several together for bigger jobs, and are only as long as the task
 needs.
 
 **Seats.** A seat is a subagent with one job, its own tools, and its own model
-and effort. Ten come from pstack (architect, three review panels, judge,
+and effort. A seat inherits the session's tools, the engine's included, minus
+what its `disallowedTools` denies. Ten come from pstack (architect, three review panels, judge,
 verifier, explorer, mechanic, comment pass, general worker). Eighteen enterprise
 seats sit in five families:
 
@@ -106,7 +111,7 @@ subagent only gets the slice relevant to its job.
 **The engine and its guards.** The green panel in the diagram. Before any code
 is written the orchestrator calls `start_task`, and the engine records the task
 and the steps its type requires (for a feature: plan, reuse check, implement,
-test, verify, review, PR). Each step needs real proof: a commit made after the
+test, verify, review, PR; for a `quick` change: verify, PR). Each step needs real proof: a commit made after the
 task started, a test run the engine did itself, a review from a different agent.
 Claude Code hooks and git hooks, outside the model, check the engine at every
 edit, risky command, agent commit, push and end of turn: no task means no code

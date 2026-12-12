@@ -995,7 +995,7 @@ describe("workers and the push check", () => {
   describe("verified pushes (spec 17.6)", () => {
     const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
     /** A repository with an origin and a feature task on its own branch, through test; `verified` runs verify on its head. */
-    function feature(o: { verified?: boolean; worktree?: boolean; policy?: (text: string) => string } = {}) {
+    function feature(o: { verified?: boolean; worktree?: boolean; policy?: (text: string) => string; type?: string } = {}) {
       const dir = repo();
       if (o.policy) {
         const p = join(dir, ".estack", "policy.yaml");
@@ -1007,7 +1007,7 @@ describe("workers and the push check", () => {
       sh(dir, "remote", "add", "origin", bare);
       if (!o.worktree) sh(dir, "checkout", "-q", "-b", "feat/x");
       const e = openEngine(dir, deps);
-      const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, ...(o.worktree ? { worktree: true } : {}) });
+      const t = startTask(e, { title: "t", type: o.type ?? "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, ...(o.worktree ? { worktree: true } : {}) });
       e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name IN ('plan','reuse_check','implement','test')").run(t.task.id);
       if (o.verified !== false) expect(runCheck(e, { task_id: t.task.id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
       e.db.close();
@@ -1028,6 +1028,27 @@ describe("workers and the push check", () => {
       // The hook may run twice for one call (a busy database is retried): one row per call.
       bash(dir, "git push origin feat/x", { tool_use_id: "p1" });
       expect(payloads(dir, "auto_allowed").map((p) => p.tool_use_id)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    test("a quick task is edited, committed, verified once, and its branch pushed without asking", () => {
+      const { dir, id } = feature({ type: "quick", verified: false });
+      expect(rows(dir, `SELECT name FROM steps WHERE task_id=${id} ORDER BY ordinal`).map((r) => r.name)).toEqual(["verify", "pr"]);
+      expect(decision(edit(dir, join(dir, "src/a.ts")))).not.toBe("deny");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src/a.ts"), "export const a = 1;\n");
+      sh(dir, "add", "-A");
+      sh(dir, "commit", "-q", "-m", "a");
+      const head = sh(dir, "rev-parse", "HEAD");
+      const e = openEngine(dir, deps);
+      expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
+      e.db.close();
+      expect(rows(dir, `SELECT name, status FROM steps WHERE task_id=${id} ORDER BY ordinal`)).toEqual([
+        { name: "verify", status: "done" }, { name: "pr", status: "pending" }]);
+      expect(rows(dir, `SELECT step, kind, ok FROM evidence WHERE task_id=${id}`)).toEqual([{ step: "verify", kind: "command", ok: 1 }]);
+      expect(decision(bash(dir, "git push -u origin feat/x", { tool_use_id: "q1" }))).toBe("allow");
+      expect(payloads(dir, "auto_allowed")).toEqual([
+        { task_id: id, tool_use_id: "q1", action: "git_push", command: "git push -u origin feat/x", head_sha: head }]);
+      expect(decision(bash(dir, "gh pr create --head feat/x --title x --body y", { tool_use_id: "q2" }))).toBe("allow");
     });
 
     test("a commit after verify is denied until verify runs again", () => {

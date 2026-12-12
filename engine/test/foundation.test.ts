@@ -49,8 +49,12 @@ test("initRepo writes the three files and never overwrites", () => {
 
 test("default policy parses and has the spec's task types", () => {
   const p = parsePolicy(DEFAULT_POLICY_YAML);
-  expect(Object.keys(p.task_types)).toEqual(["feature", "bugfix", "refactor", "spike"]);
+  expect(Object.keys(p.task_types)).toEqual(["feature", "bugfix", "refactor", "spike", "quick"]);
   expect(p.task_types.feature).toEqual(["plan", "reuse_check", "implement", "test", "verify", "review", "pr"]);
+});
+
+test("the default policy has a quick type: verify once, then the PR", () => {
+  expect(parsePolicy(DEFAULT_POLICY_YAML).task_types.quick).toEqual(["verify", "pr"]);
 });
 
 test("the default policy runs a verified git_push without asking; an older policy gets an empty list", () => {
