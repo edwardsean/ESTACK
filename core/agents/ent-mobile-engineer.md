@@ -1,10 +1,10 @@
 ---
 name: ent-mobile-engineer
-description: Engineering family. Implements the mobile client slice of a change against a fixed contract, in its own git worktree, accounting for the released versions that still call the old one. Returns a structured result naming the diff, the commands run, and their output as evidence. Use for iOS or Android implementation inside an enterprise chain.
+description: Engineering seat that implements a change's iOS or Android client slice against a fixed contract in its own worktree, minding released versions that still call the old one.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Mobile engineer seat
 

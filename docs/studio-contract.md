@@ -208,6 +208,11 @@ In every row, `task_id` is the event's own column. Payloads:
 - An ask for a command run from the workspace folder is checked against every set-up member. It is recorded as an `ask` event in each member whose own verdict was that ask, all with the same `tool_use_id`, and PostToolUse records the approval (`approved`) in each of those members.
 - A worker (a call with an `agent_id`) never gets "ask". It is denied with a note to report back to the orchestrator.
 
+**When a stop is blocked.** The `Stop` hook (and `SubagentStop`, for a worker's own tasks) blocks once; the next stop, with `stop_hook_active`, goes through. A main session's `Stop` skips tasks a worker agent is bound to. From HQ each reason names the repository (`task <repo> #N`). Its reasons, one line per task:
+- `task #N has <n> new commit(s) on <branch> but its <implement|fix> step has no evidence; record it with complete_step (kind commit) or say why not.`
+- `task #N has uncommitted changes in <cwd> and its verify step is not done; commit them and run run_check with step verify, or say why not.` New (ruling L1). For a task with a `verify` step that is neither done nor skipped, when `git status --porcelain` in the task's checkout shows a tracked change or an untracked file that is not ignored. A task the commit reason already names is not named again. A git call that times out lets the stop through.
+- `task #N: run run_check with step test before finishing.` (`SubagentStop` only.)
+
 **Handovers**
 - `handover_saved`: `{id, kind, auto}`. From HQ it is logged in every member a row is written to, each with that member's own row `id`.
 - `handover_suggested`: `{session_id, task_id, step, ratio}`

@@ -1,10 +1,10 @@
 ---
 name: ent-api-architect
-description: Architecture and design family. Fixes a service boundary other teams build against, writing the contract, its version, and a compatibility rule per field before any parallel work starts. Returns the contract path, its version, and the named consumers as evidence. Use for the api-contract-design playbook and whenever two teams would otherwise start on a moving surface.
+description: Architecture seat that fixes a cross-team service contract, its version and per-field compatibility rules before parallel work starts; use for api-contract-design.
 model: opus
 effort: xhigh
 color: purple
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # API architect seat
 

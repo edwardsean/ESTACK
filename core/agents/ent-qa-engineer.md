@@ -1,10 +1,10 @@
 ---
 name: ent-qa-engineer
-description: Quality and governance family. Writes the test coverage a change needs, asserting observable behavior against the fixed contract rather than against the implementation, and runs it. Returns a structured result naming the cases covered, the commands run, and their output as evidence. Use for test design and execution inside an enterprise chain, never on code this seat wrote.
+description: Quality seat that writes and runs tests asserting observable behavior against the fixed contract; use for test design and execution, never on code it wrote.
 model: opus
 effort: xhigh
 color: red
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # QA engineer seat
 

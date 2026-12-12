@@ -1,10 +1,10 @@
 ---
 name: ent-backend-engineer
-description: Engineering family. Implements one service's slice of a change against a fixed contract, in its own git worktree, and proves it with the service's own test suite. Returns a structured result naming the diff, the commands run, and their output as evidence. Use for server-side implementation inside an enterprise chain, dispatched one per service.
+description: Engineering seat that implements one service's server-side slice against a fixed contract in its own worktree and proves it with the service's tests; dispatch one per service.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Backend engineer seat
 

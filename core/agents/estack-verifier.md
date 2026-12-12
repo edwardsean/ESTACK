@@ -1,10 +1,10 @@
 ---
 name: estack-verifier
-description: Verification seat and default swarm worker. Drives the real artifact the way a user would, re-runs the gates, and reports PASS, ISSUES, or BLOCKED with the command and its output. Never accepts a self-report, a green build, or "it compiles" as proof. Use for swarm fan-out, for verifying a PR before it lands, and for checking a claimed fix.
+description: Verification seat that drives the real artifact, re-runs the gates and reports PASS, ISSUES or BLOCKED with evidence; use for swarm fan-out, checking a PR before it lands, or a claimed fix.
 model: sonnet
 effort: high
 color: green
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Verifier seat
 

@@ -1,10 +1,10 @@
 ---
 name: ent-observability
-description: Infra and operations family. Produces the evidence a decision needs from logs, metrics, and traces, and writes the instrumentation, dashboards, and alerts that make the next one answerable. Returns a structured result with the queries run, their output, and what the evidence does and does not show. Use for the production-incident-management playbook and for the monitoring step after a release.
+description: Operations seat that pulls evidence from logs, metrics and traces and adds instrumentation, dashboards and alerts; use for incidents and post-release monitoring.
 model: sonnet
 effort: high
 color: orange
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Observability seat
 

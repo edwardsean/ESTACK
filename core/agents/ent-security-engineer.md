@@ -1,10 +1,10 @@
 ---
 name: ent-security-engineer
-description: Quality and governance family. Read-only security assessment that enumerates the new attack surface a change adds and classifies each finding by exploitability and blast radius. Returns a structured result with the surface, the findings, and the control that answers each, citing files as evidence. Use for the security-assessment playbook and wherever a governance policy requires security approval.
+description: Read-only security seat that maps the attack surface a change adds and classes findings by exploitability and blast radius; use for security-assessment and required approvals.
 model: opus
 effort: xhigh
 color: red
-disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Security engineer seat
 

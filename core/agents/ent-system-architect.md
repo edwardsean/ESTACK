@@ -1,10 +1,10 @@
 ---
 name: ent-system-architect
-description: Architecture and design family. Traces every service a change touches, sketches two genuinely different shapes across service boundaries, and picks one against the binding constraints. Returns the chosen shape, the rejected one and the fact that decided it, plus the ADR path as evidence. Use for the architecture-design playbook and for any change that crosses a service or team boundary.
+description: Architecture seat that sketches two shapes for a change across service boundaries and picks one against the constraints; use for architecture-design and cross-service changes.
 model: opus
 effort: xhigh
 color: purple
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # System architect seat
 

@@ -1,10 +1,10 @@
 ---
 name: ent-frontend-engineer
-description: Engineering family. Implements the web surface of a change against a fixed contract, in its own git worktree, and proves it by driving the real rendered page rather than by reasoning about the markup. Returns a structured result naming the diff, the commands run, and their output as evidence. Use for browser-side implementation inside an enterprise chain.
+description: Engineering seat that implements a change's web surface against a fixed contract in its own worktree and proves it on the real rendered page; use for browser-side work.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Frontend engineer seat
 

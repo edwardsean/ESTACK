@@ -1,10 +1,10 @@
 ---
 name: ent-prd-agent
-description: Product and requirements family. Writes the PRD a stranger could build from, stating the problem, the users, the observable behavior, and the measure of done while leaving implementation out. Returns the document path plus the contested readings it recorded and who resolved each. Use for the prd-creation playbook, not for extracting rules from a PRD that already exists.
+description: Requirements seat that writes a PRD a stranger could build from, without implementation; use for prd-creation, not for extracting rules from an existing PRD.
 model: sonnet
 effort: high
 color: cyan
-disallowedTools: [Agent, Bash, WebFetch, WebSearch]
+disallowedTools: [Agent, Bash, WebFetch, WebSearch, AskUserQuestion]
 ---
 # PRD agent seat
 

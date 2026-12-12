@@ -695,6 +695,78 @@ describe("hooks", () => {
       skipThrough(dir, id, "test", ["implement"]);
       expect(hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" })).toBeNull();
     });
+
+    describe("uncommitted work before verify (ruling L1)", () => {
+      const cwdOf = (dir: string, id: number) => rows(dir, `SELECT cwd FROM tasks WHERE id=${id}`)[0].cwd as string;
+      const dirtyReason = (dir: string, id: number) =>
+        `task #${id} has uncommitted changes in ${cwdOf(dir, id)} and its verify step is not done; commit them and run run_check with step verify, or say why not.`;
+
+      test("stop blocks on an untracked file or a changed tracked file while verify is not done", () => {
+        const dir = repo();
+        const id = task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("stop", dir, { hook_event_name: "Stop" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toBe(dirtyReason(dir, id));
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        setDone(dir, id, "implement");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+        writeFileSync(join(dir, "hello.txt"), "changed\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })?.reason).toBe(dirtyReason(dir, id));
+      });
+
+      test("a clean tree with verify done does not block", () => {
+        const dir = repo();
+        const id = task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        markVerifyDone(dir, id);
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+
+      test("stop_hook_active lets the next stop through", () => {
+        const dir = repo();
+        task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop", stop_hook_active: true })).toBeNull();
+      });
+
+      test("an ignored file does not block", () => {
+        const dir = repo();
+        writeFileSync(join(dir, ".gitignore"), "*.log\n");
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "ignore logs"], { cwd: dir });
+        task(dir);
+        writeFileSync(join(dir, "run.log"), "noise\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+
+      test("a task the commit check already reported is not reported twice", () => {
+        const dir = repo();
+        const id = task(dir);
+        commit(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("stop", dir, { hook_event_name: "Stop" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toContain(`task #${id} has 1 new commit(s) on`);
+        expect(r.reason).not.toContain("uncommitted changes");
+      });
+
+      test("a quick task with uncommitted work blocks until it is committed and verified", () => {
+        const dir = repo();
+        const e = openEngine(dir, deps);
+        const id = startTask(e, { title: "hello", type: "quick", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir }).task.id;
+        e.db.close();
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })?.reason).toBe(dirtyReason(dir, id));
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        markVerifyDone(dir, id);
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+    });
   });
 });
 

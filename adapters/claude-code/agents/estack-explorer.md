@@ -1,10 +1,10 @@
 ---
 name: estack-explorer
-description: Read-only exploration and understanding seat. Walks a subsystem and writes an architectural explanation a senior engineer can build a mental model from, or reads the commit and PR record to answer why something is shaped that way. Never edits files. Use for /how, /why, /teach, and the investigation playbook.
+description: Read-only seat that explains how a subsystem works, or why it is shaped that way, from the code and commit record; use for /how, /why, /teach and investigation.
 model: haiku
 effort: medium
 color: pink
-disallowedTools: [Agent, Write, Edit, NotebookEdit]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, AskUserQuestion]
 ---
 # Explorer seat
 

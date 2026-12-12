@@ -1,10 +1,10 @@
 ---
 name: ent-code-reviewer
-description: Quality and governance family. Read-only independent review of a diff against the binding constraints, the fixed contracts, and the design it was supposed to implement, classifying every finding as blocking, advisory, or wrong. Returns a structured result with the findings by class and the constraint each was checked against. Use for the review steps a governance policy attaches to a change, never on a diff this seat produced.
+description: Read-only reviewer that checks a diff against constraints, contracts and design, classing findings blocking, advisory or wrong; use for governance reviews, never on its own diff.
 model: opus
 effort: xhigh
 color: red
-disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Code reviewer seat
 

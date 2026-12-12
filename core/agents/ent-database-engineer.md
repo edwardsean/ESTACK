@@ -1,10 +1,10 @@
 ---
 name: ent-database-engineer
-description: Engineering family. Implements the data access layer for a change, writing the queries, indexes, and transactions against a schema the architect already settled, in its own git worktree. Returns a structured result naming the diff, the queries measured, and their plans as evidence. Use for persistence-side implementation inside an enterprise chain.
+description: Engineering seat that implements queries, indexes and transactions against a settled schema in its own worktree; use for persistence work inside an enterprise chain.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Database engineer seat
 

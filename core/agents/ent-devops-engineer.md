@@ -1,10 +1,10 @@
 ---
 name: ent-devops-engineer
-description: Infra and operations family. Writes and reviews the pipeline, infrastructure, and deployment configuration a change needs, and states which commands will prompt a human gate before anyone runs them. Returns a structured result with the config diff, the pipeline stages, and the gate list as evidence. Use for CI and CD and infrastructure-as-code work inside an enterprise chain.
+description: Infra seat that writes and reviews pipeline, infrastructure and deployment config and names the commands that will hit a human gate; use for CI, CD and infrastructure-as-code work.
 model: sonnet
 effort: high
 color: orange
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # DevOps engineer seat
 

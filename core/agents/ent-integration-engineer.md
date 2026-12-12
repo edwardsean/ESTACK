@@ -1,10 +1,10 @@
 ---
 name: ent-integration-engineer
-description: Engineering family. Implements the glue between services, the adapters, queue producers and consumers, and outbound calls, against contracts it does not own, in its own git worktree. Returns a structured result naming the diff, the commands run, and their output as evidence. Use for cross-service wiring inside an enterprise chain.
+description: Engineering seat that implements cross-service glue (adapters, queue producers and consumers, outbound calls) against contracts it does not own; use for cross-service wiring.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Integration engineer seat
 

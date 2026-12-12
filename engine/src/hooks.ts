@@ -777,9 +777,9 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
   for (const v of boundTasks(e, ev, sub).filter((t) => !worked.has(t.task.id))) {
     const t = v.task;
     const work = v.steps.find((s) => s.name === "implement" || s.name === "fix");
-    if (!work) continue;
     const settled = (n: string) => ["done", "skipped"].includes(v.steps.find((s) => s.name === n)?.status ?? "");
-    if (!settled(work.name)) {
+    let reported = false;
+    if (work && !settled(work.name)) {
       let n = 0;
       try {
         const r = runBounded(e, t.cwd, "git", ["rev-list", "--count", `${t.base_sha}..refs/heads/${t.branch}`], HOOK_GIT_TIMEOUT_MS);
@@ -787,9 +787,21 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
       } catch { continue; } // timeout: fail open for this task
       if (n > 0) {
         reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reported = true;
       }
-    } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
+    } else if (work && sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
       reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
+    }
+    // Work left uncommitted before verify (ruling L1): tracked changes or untracked files git does not ignore.
+    if (!reported && v.steps.some((s) => s.name === "verify") && !settled("verify")) {
+      let dirty = false;
+      try {
+        const r = runBounded(e, t.cwd, "git", ["status", "--porcelain"], HOOK_GIT_TIMEOUT_MS);
+        dirty = r.code === 0 && r.stdout.trim() !== "";
+      } catch { continue; } // timeout: fail open for this task
+      if (dirty) {
+        reasons.push(`${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
+      }
     }
   }
   return reasons;

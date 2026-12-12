@@ -1,10 +1,10 @@
 ---
 name: estack-mechanic
-description: Mechanical bulk-edit seat for renames, codemod sweeps, and other edits that need no design judgment. Give it exact file paths, the names being moved, and the behavior that must hold. Use for the mechanical step of the refactoring playbook and for repetitive sweeps a reviewer can re-run.
+description: Bulk-edit seat for renames, codemod sweeps and other edits with no design judgment; give it exact paths, the names moved and the behavior that must hold.
 model: sonnet
 effort: medium
 color: orange
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Mechanic seat
 

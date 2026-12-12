@@ -1,10 +1,10 @@
 ---
 name: estack-panel-2
-description: Panel seat 2 of 3 for diverse review and design. Runs an arena bakeoff candidate or an interrogate adversary in its own git worktree, on a different model tier than seat 1. Dispatch all three panel seats in one message to get a multi-model panel. Task brief comes from the arena or interrogate skill.
+description: Panel seat 2 of 3, on a different model tier than seat 1, that runs one arena candidate or interrogate adversary; dispatch all three panel seats in one message.
 model: sonnet
 effort: high
 color: green
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Panel seat 2
 

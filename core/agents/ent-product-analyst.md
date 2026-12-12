@@ -1,10 +1,10 @@
 ---
 name: ent-product-analyst
-description: Product and requirements family. Turns a stated need into requirements that can fail a test, separating what was asked from what was assumed, and names an owner for every open assumption. Returns a structured requirement list with its checks plus the evidence it read. Use for the requirements-analysis playbook and for any task whose scope is still prose.
+description: Requirements seat that turns a stated need into testable requirements and names an owner for each open assumption; use for requirements-analysis or scope still in prose.
 model: sonnet
 effort: high
 color: cyan
-disallowedTools: [Agent, Bash, WebFetch, WebSearch]
+disallowedTools: [Agent, Bash, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Product analyst seat
 

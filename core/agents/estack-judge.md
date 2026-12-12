@@ -1,10 +1,10 @@
 ---
 name: estack-judge
-description: Independent judgment seat. Scores competing candidates against a rubric it did not write, and re-runs a reviewer's claimed findings to confirm or drop them. Never authors the artifact it judges and never applies a fix. Use for the arena cross-judge, for verifying interrogate findings, and for the cross-model review of a decision trail.
+description: Read-only judge that scores candidates against a rubric it did not write and re-runs claimed findings; use for the arena cross-judge and interrogate findings, never on its own work.
 model: inherit
 effort: high
 color: cyan
-disallowedTools: [Agent, Write, Edit, NotebookEdit]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, AskUserQuestion]
 ---
 # Judge seat
 

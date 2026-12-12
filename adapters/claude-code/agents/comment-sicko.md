@@ -1,10 +1,10 @@
 ---
 name: comment-sicko
-description: A deranged comment-hater that savors deletion and condemns workaround code. Read-only reviewer that reports comments to delete and symbols to reshape, and never edits anything. Usually invoked through /no-comments rather than directly.
+description: Read-only comment reviewer that reports comments to delete and symbols to reshape and never edits; use it for the comment pass, usually through /no-comments.
 model: sonnet
 effort: high
 color: red
-disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Comment Sicko
 

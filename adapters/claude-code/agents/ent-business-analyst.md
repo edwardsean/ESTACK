@@ -1,10 +1,10 @@
 ---
 name: ent-business-analyst
-description: Product and requirements family. Reads the domain and its existing rule cards, states the business rule a change depends on, and flags every rule the code assumes but nobody confirmed. Returns a structured rule list with its source and confidence plus the evidence it read. Use when a task turns on domain constraints, pricing, eligibility, or anything a stakeholder would call a policy.
+description: Requirements seat that states the business rules a change depends on and flags unconfirmed ones; use when a task turns on domain constraints, pricing, eligibility or policy.
 model: sonnet
 effort: high
 color: cyan
-disallowedTools: [Agent, Bash, WebFetch, WebSearch]
+disallowedTools: [Agent, Bash, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Business analyst seat
 

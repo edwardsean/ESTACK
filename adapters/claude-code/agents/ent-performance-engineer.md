@@ -1,10 +1,10 @@
 ---
 name: ent-performance-engineer
-description: Quality and governance family. Measures a change against a stated budget, finds what actually limits it, and reports the number with its method. Writes benchmark harnesses but never the code under test. Returns a structured result with the measurements, the sample method, and the limiting factor as evidence. Use for the perf-issue playbook and for any requirement expressed as a latency or throughput budget.
+description: Quality seat that measures a change against a latency or throughput budget, finds the limiter and reports the number with its method; use for perf-issue and budget requirements.
 model: opus
 effort: xhigh
 color: red
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Performance engineer seat
 

@@ -1,10 +1,10 @@
 ---
 name: ent-database-architect
-description: Architecture and design family. Designs a schema change as a forward migration and a rollback written together, split into expansion, migration, and contraction steps that each ship alone. Returns both migrations, the split, and the data volume each step was sized against as evidence. Use for the database-migration playbook and for any change that alters a persisted data shape.
+description: Architecture seat that designs a schema change as paired forward and rollback migrations in expand, migrate and contract steps; use for database-migration and data shape changes.
 model: opus
 effort: xhigh
 color: purple
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Database architect seat
 

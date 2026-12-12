@@ -1,10 +1,10 @@
 ---
 name: estack-panel-1
-description: Panel seat 1 of 3 for diverse review and design. Runs an arena bakeoff candidate or an interrogate adversary in its own git worktree. Dispatch all three panel seats in one message to get a multi-model panel; dispatching one alone gives no diversity. Task brief comes from the arena or interrogate skill.
+description: Panel seat 1 of 3 that runs one arena candidate or interrogate adversary in its own worktree; dispatch all three panel seats in one message, since one alone gives no diversity.
 model: opus
 effort: high
 color: blue
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Panel seat 1
 

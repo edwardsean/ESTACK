@@ -1,10 +1,10 @@
 ---
 name: estack-architect
-description: Architecture and planning seat. Traces every system a change touches, then sketches two different shapes for it (types, signatures, module boundaries) and picks one. Use for /architect, for the design step of the feature and refactoring playbooks, and whenever work crosses a function boundary.
+description: Architecture seat that sketches two shapes (types, signatures, module boundaries) and picks one; use for /architect, feature and refactoring design, and work across a function boundary.
 model: opus
 effort: xhigh
 color: purple
-disallowedTools: [Agent, WebFetch, WebSearch]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Architect seat
 

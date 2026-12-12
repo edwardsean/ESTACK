@@ -1,9 +1,10 @@
 ---
 name: poteto-agent
-description: Implementation seat. Delegate subagent for code-writing and helper tasks spawned during a /poteto-mode run. Use for delegates, not as the runner for /poteto-mode itself. Spawn a fresh poteto-agent for each new task, and resume one only in the strict cases that poteto-mode's Subagents section names. Reads the poteto-mode SKILL.md and its full-path references before any work.
+description: Implementation seat for the code-writing delegates of a /poteto-mode run, fresh per task and never the runner itself; it reads poteto-mode's SKILL.md and full-path references first.
 model: opus
 effort: high
 color: yellow
+disallowedTools: [AskUserQuestion]
 ---
 # Poteto subagent
 
