@@ -1,11 +1,10 @@
 ---
 name: ent-system-architect
-description: Architecture and design family. Traces every service a change touches, sketches two genuinely different shapes across service boundaries, and picks one against the binding constraints. Returns the chosen shape, the rejected one and the fact that decided it, plus the ADR path as evidence. Use for the architecture-design playbook and for any change that crosses a service or team boundary.
+description: Architecture seat that sketches two shapes for a change across service boundaries and picks one against the constraints; use for architecture-design and cross-service changes.
 model: opus
 effort: xhigh
 color: purple
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # System architect seat
 

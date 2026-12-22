@@ -28,6 +28,9 @@ SCRIPTS = PLUGIN_ROOT / "scripts"
 SKILLS = PLUGIN_ROOT / "skills"
 AGENTS = PLUGIN_ROOT / "agents"
 HOOKS = PLUGIN_ROOT / "hooks"
+# poteto-mode's SKILL.md is the light-path core; playbook routing and the
+# composition chains live in the full-path reference it points to.
+FULL_PATH = SKILLS / "poteto-mode" / "references" / "full-path.md"
 
 # Documented at code.claude.com/docs/en/plugins-reference (manifest) and
 # plugin-marketplaces (marketplace entries).
@@ -251,8 +254,8 @@ def check_agents() -> set[str]:
                 fail("agents", f"{rel}: tool {tool!r} is not a known Claude Code tool")
         if name.startswith("ent-") and "Agent" not in denied:
             fail("agents", f"{rel}: enterprise seats must deny Agent, so no seat drives the workflow")
-        if name in READ_ONLY_SEATS and ({"Write", "Edit"} & set(tools)):
-            fail("agents", f"{rel}: read-only seat holds a write tool")
+        if name in READ_ONLY_SEATS and not ({"Write", "Edit"} <= set(denied)):
+            fail("agents", f"{rel}: read-only seat must deny Write and Edit in disallowedTools")
         if "## Qoder" in path.read_text(encoding="utf-8"):
             fail("agents", f"{rel}: still carries a Qoder section")
         names.add(name)
@@ -318,7 +321,7 @@ def playbook_titles(text: str) -> list[str]:
 
 
 def check_playbooks() -> None:
-    entry = SKILLS / "poteto-mode" / "SKILL.md"
+    entry = FULL_PATH
     routed = playbook_titles(entry.read_text(encoding="utf-8"))
     on_disk = {p.stem for p in (SKILLS / "poteto-mode" / "playbooks").glob("*.md")}
     if not routed:
@@ -338,13 +341,14 @@ def check_enterprise(agent_names: set[str]) -> None:
     if len(ent) != 18:
         fail("enterprise", f"expected 18 ent- seats, found {len(ent)}")
     sources = [SKILLS / "poteto-mode" / "SKILL.md", SKILLS / "enterprise-seats" / "SKILL.md"]
+    sources += sorted((SKILLS / "poteto-mode" / "references").glob("*.md"))
     sources += sorted((SKILLS / "poteto-mode" / "playbooks").glob("*.md"))
     named = set()
     for path in sources:
         named |= {s for s in SCOPED_SEAT_RE.findall(path.read_text(encoding="utf-8")) if s.startswith("ent-")}
     for orphan in sorted(ent - named):
         fail("enterprise", f"agents/{orphan}.md is named by no playbook and no seat reference, so it ships unreachable")
-    text = (SKILLS / "poteto-mode" / "SKILL.md").read_text(encoding="utf-8")
+    text = FULL_PATH.read_text(encoding="utf-8")
     start = text.find("### Composition chains")
     if start < 0:
         fail("enterprise", "poteto-mode lost its composition chains section")

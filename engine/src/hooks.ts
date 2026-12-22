@@ -251,6 +251,8 @@ const mainSessionOnly = (action: string) =>
 
 /** The message both push gates give for a commit other than the verified one (spec 17.6). */
 export const changedCommit = (sha: string) => `commit ${sha} was added after verify; run run_check with step verify again`;
+export const failedVerify = (id: number, sha: string) =>
+  `the newest verify of task #${id} failed on ${sha}, after one that passed; find out why, then run run_check with step verify again`;
 /** The message both push gates give for a push into the default branch. */
 export const intoDefault = (main: string) => `pushing into ${main} goes through a PR; push the feature branch and open its PR`;
 
@@ -321,6 +323,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   const sha = head.code === 0 ? head.stdout.trim() : null;
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
+  if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
   if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
@@ -777,9 +780,9 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
   for (const v of boundTasks(e, ev, sub).filter((t) => !worked.has(t.task.id))) {
     const t = v.task;
     const work = v.steps.find((s) => s.name === "implement" || s.name === "fix");
-    if (!work) continue;
     const settled = (n: string) => ["done", "skipped"].includes(v.steps.find((s) => s.name === n)?.status ?? "");
-    if (!settled(work.name)) {
+    let reported = false;
+    if (work && !settled(work.name)) {
       let n = 0;
       try {
         const r = runBounded(e, t.cwd, "git", ["rev-list", "--count", `${t.base_sha}..refs/heads/${t.branch}`], HOOK_GIT_TIMEOUT_MS);
@@ -787,9 +790,25 @@ export function stopReasons(e: Engine, ev: HookEvent, repo?: string): string[] {
       } catch { continue; } // timeout: fail open for this task
       if (n > 0) {
         reasons.push(`${taskRef(t.id, repo)} has ${n} new commit(s) on ${t.branch} but its ${work.name} step has no evidence; record it with complete_step (kind commit) or say why not.`);
+        reported = true;
       }
-    } else if (sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
+    } else if (work && sub && v.steps.some((s) => s.name === "test") && !settled("test")) {
       reasons.push(`${taskRef(t.id, repo)}: run run_check with step test before finishing.`);
+      reported = true;
+    }
+    // Work left uncommitted before verify (ruling L1): tracked changes or untracked files git does not ignore.
+    if (!reported && v.steps.some((s) => s.name === "verify") && !settled("verify")) {
+      let dirty = false;
+      try {
+        const r = runBounded(e, t.cwd, "git", ["status", "--porcelain"], HOOK_GIT_TIMEOUT_MS);
+        dirty = r.code === 0 && r.stdout.trim() !== "";
+      } catch { continue; } // timeout: fail open for this task
+      // A worker leaves verify to the verifier (worker.md), so its own stop only asks for the commit.
+      if (dirty) {
+        reasons.push(sub
+          ? `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd}; commit them, or say why not.`
+          : `${taskRef(t.id, repo)} has uncommitted changes in ${t.cwd} and its verify step is not done; commit them and run run_check with step verify, or say why not.`);
+      }
     }
   }
   return reasons;

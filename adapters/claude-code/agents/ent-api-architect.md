@@ -1,11 +1,10 @@
 ---
 name: ent-api-architect
-description: Architecture and design family. Fixes a service boundary other teams build against, writing the contract, its version, and a compatibility rule per field before any parallel work starts. Returns the contract path, its version, and the named consumers as evidence. Use for the api-contract-design playbook and whenever two teams would otherwise start on a moving surface.
+description: Architecture seat that fixes a cross-team service contract, its version and per-field compatibility rules before parallel work starts; use for api-contract-design.
 model: opus
 effort: xhigh
 color: purple
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # API architect seat
 

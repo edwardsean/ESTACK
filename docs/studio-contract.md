@@ -2,7 +2,7 @@
 
 What estack studio relies on from estack. If a change touches anything listed here, estack messages the studio before the PR and updates this file in the same PR.
 
-State as of amendment 4 (make it work). Schema version 6, reader version 1: amendment 4 has no migration, and nothing it changes alters the meaning of an existing column or value, so neither version moves. Everything it adds (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
+State as of amendment 6 (trusting a verify). Schema version 6, reader version 1: amendments 4 to 6 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
 
 ## Rules for both sides
 
@@ -39,7 +39,7 @@ The studio reads the line's presence as "the gates are live". The agent is told 
 
 - The database is `<main checkout>/.estack/state.db`. One per repository. Linked worktrees share the main checkout's database. The main checkout is the parent of `git rev-parse --git-common-dir`.
 - A repository has estack set up when `<main checkout>/.estack/policy.yaml` exists.
-- The policy's `task_types` maps each task type to its ordered list of step names.
+- The policy's `task_types` maps each task type to its ordered list of step names. `estack init` writes `feature`, `bugfix`, `refactor`, `spike` and, since amendment 5, `quick: [verify, pr]` (a small, clear change, checked once). The engine supplies that `quick` when a policy has no `quick` key, so a repository set up earlier has it too; a policy's own `quick` wins.
 - Engine worktrees sit under `<checkout>/.estack/worktrees/<id>-<slug>`. `<checkout>` is the CTO session's checkout: a studio floor when the studio started that session. From an HQ session, `<checkout>` is the member's main checkout, because HQ has no checkout of its own in a member. Only paths with `/.estack/worktrees/` in them are estack's; `estack status` reports no others as stray. The studio's own `<repo>-wt/` and `<userData>/plans/` are never touched.
 - The studio treats two places as part of a floor, so editing in them never raises its "Edit outside this floor" card:
   - `<floor checkout>/.estack/worktrees/`, where phase 6 workers live;
@@ -101,8 +101,8 @@ Times are ISO 8601 text. `*_json` columns hold JSON text. Booleans are 0 or 1.
   - `note`: `{text}`. A `reuse_check` note made while the code map is on also has `queries[]`, the ids of the `code_queries` rows it cites.
   - `commit`: `{sha}`.
   - `command`: `{command, ok, exit_code, timed_out, duration_ms, output_tail, head_sha}`.
-    - `verify` can have several `command` rows after its step is `done`: while the task is open, `run_check` with `verify` may run again after new commits. A passing row records the new `head_sha`; a failing one is `ok` 0 and undoes nothing. The push gate uses the newest passing row. Read the newest `verify` evidence, not the only one. `review` is not reopened by a new commit.
-    - `verify` refuses to run (`BAD_EVIDENCE`) while tracked files in the task's worktree have uncommitted changes, so every row's `head_sha` is the commit that was tested.
+    - `verify` can have several `command` rows after its step is `done`: while the task is open, `run_check` with `verify` may run again after new commits. A passing row records the new `head_sha`; a failing one is `ok` 0 and leaves the step `done`. The push gate uses the newest passing row, and (amendment 6) denies the push when a newer row failed on that same `head_sha`: `gate_denied` with reason `unverified`. So a failed newest `verify` row matters even when its step is `done`. One `run_check` can write two rows (amendment 6): the first failed verify on a commit is run once more. A passing row whose commit also failed carries `flaky: true` in its payload. Read the newest `verify` evidence, not the only one. `review` is not reopened by a new commit.
+    - `verify` refuses to run (`BAD_EVIDENCE`) while tracked files in the task's worktree have uncommitted changes, or (amendment 6) while git lists an untracked file it does not ignore, files under `.estack/` aside, so every row's `head_sha` is the commit that was tested.
     - `exit_code` is a number, or null when the process was killed.
     - `output_tail` is the last 4000 characters of stdout plus stderr.
     - `head_sha` is the commit the check ran on, or null.
@@ -208,6 +208,11 @@ In every row, `task_id` is the event's own column. Payloads:
 - An ask for a command run from the workspace folder is checked against every set-up member. It is recorded as an `ask` event in each member whose own verdict was that ask, all with the same `tool_use_id`, and PostToolUse records the approval (`approved`) in each of those members.
 - A worker (a call with an `agent_id`) never gets "ask". It is denied with a note to report back to the orchestrator.
 
+**When a stop is blocked.** The `Stop` hook (and `SubagentStop`, for a worker's own tasks) blocks once; the next stop, with `stop_hook_active`, goes through. A main session's `Stop` skips tasks a worker agent is bound to. From HQ each reason names the repository (`task <repo> #N`). Its reasons, one line per task:
+- `task #N has <n> new commit(s) on <branch> but its <implement|fix> step has no evidence; record it with complete_step (kind commit) or say why not.`
+- `task #N has uncommitted changes in <cwd> and its verify step is not done; commit them and run run_check with step verify, or say why not.` New (ruling L1). At `SubagentStop` (a worker's own task) the text is `task #N has uncommitted changes in <cwd>; commit them, or say why not.`, since a verifier runs verify, and it is not given beside the `run run_check with step test` reason for the same task. For a task with a `verify` step that is neither done nor skipped, when `git status --porcelain` in the task's checkout shows a tracked change or an untracked file that is not ignored. A task the commit reason already names is not named again. A git call that times out lets the stop through.
+- `task #N: run run_check with step test before finishing.` (`SubagentStop` only.)
+
 **Handovers**
 - `handover_saved`: `{id, kind, auto}`. From HQ it is logged in every member a row is written to, each with that member's own row `id`.
 - `handover_suggested`: `{session_id, task_id, step, ratio}`
@@ -301,7 +306,7 @@ Two reasons are fixed byte for byte. The studio matches the start of each one, u
   - An HQ session gets a member's usual denial instead, telling it to call `start_task` with that `repo`. For a set-up repository outside its workspace, where it can't start a task, an HQ session gets this denial too.
 
 Other new wording is not fixed and may change without notice:
-- the push denials (`commit <sha> was added after verify; run run_check with step verify again`, `no estack task for branch <b>; ...`, `task #<n> has no verify evidence; ...`, `pushing into <main> goes through a PR; ...`), the `git clean -x` denial (it would delete `.estack/state.db`; exclude `.estack`), the busy-database denial (`estack: the state database is busy (another estack call is writing); retry the call`) and a worker's refusals (`<action> runs only from the main session, with the owner's approval; report back to the orchestrator instead`, `OWNER_ONLY` for the orchestrator tools);
+- the push denials (`commit <sha> was added after verify; run run_check with step verify again`, `the newest verify of task #<n> failed on <sha>, after one that passed; ...` (amendment 6), `no estack task for branch <b>; ...`, `task #<n> has no verify evidence; ...`, `pushing into <main> goes through a PR; ...`), the `git clean -x` denial (it would delete `.estack/state.db`; exclude `.estack`), the busy-database denial (`estack: the state database is busy (another estack call is writing); retry the call`) and a worker's refusals (`<action> runs only from the main session, with the owner's approval; report back to the orchestrator instead`, `OWNER_ONLY` for the orchestrator tools);
 - a setup refusal for an agent's `estack init` (or `estack workspace init` for a folder that isn't the session's start folder): `setting up estack in <folder> is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`. A command that mentions either anywhere, even in quotes, also gets it when the hook can't follow the command (a shell, `eval`, an interpreter such as `python3 -c` or a program named by a variable run on a string, `env -C`, a command substitution outside single quotes, a `CDPATH=`, a `case` inside `$(...)`, an unterminated quote) or can't place the mention in the session's own repository (or, for `workspace init`, its start folder). A here-document body is data and isn't read, unless a shell, an interpreter given code or its input (`python3 -`, a pipe into `node`), or a program named by a variable or substitution in the command may run it;
 - the push refusal for a `git push` from the workspace folder itself: `name the repository: git -C <checkout> push, or cd into the checkout first`;
 - an agent's `estack workspace init` for a start folder already inside a workspace: `<folder> is already inside the workspace <root>; marking it is not allowed, and the workspace marker is the owner's`;

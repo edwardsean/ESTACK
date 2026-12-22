@@ -1,11 +1,10 @@
 ---
 name: ent-performance-engineer
-description: Quality and governance family. Measures a change against a stated budget, finds what actually limits it, and reports the number with its method. Writes benchmark harnesses but never the code under test. Returns a structured result with the measurements, the sample method, and the limiting factor as evidence. Use for the perf-issue playbook and for any requirement expressed as a latency or throughput budget.
+description: Quality seat that measures a change against a latency or throughput budget, finds the limiter and reports the number with its method; use for perf-issue and budget requirements.
 model: opus
 effort: xhigh
 color: red
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Performance engineer seat
 

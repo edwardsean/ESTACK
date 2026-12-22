@@ -60,8 +60,12 @@ test passes and the file opens in Excel.
 
 ### The pieces, in plain words
 
-**One orchestrator.** `/estack:poteto-mode` is the brain. It reads your goal,
-classifies the task, and matches it to a playbook, a written recipe for that kind
+**One orchestrator.** `/estack:poteto-mode` is the brain. It reads your goal
+and takes the light path for a small, clear change: a `quick` task, focused
+tests while it works, one `run_check verify`, then the push and the PR. Bigger
+work (more than one area, a new interface, a design decision, parallel work, a
+migration, a release or an incident) takes the full path, which classifies the
+task and matches it to a playbook, a written recipe for that kind
 of work (bug fix, feature, refactor, migration, incident, release, and so on).
 The enterprise layer runs inside this same loop, so there is never a second
 planner arguing about what happens next.
@@ -74,7 +78,8 @@ chains string several together for bigger jobs, and are only as long as the task
 needs.
 
 **Seats.** A seat is a subagent with one job, its own tools, and its own model
-and effort. Ten come from pstack (architect, three review panels, judge,
+and effort. A seat inherits the session's tools, the engine's included, minus
+what its `disallowedTools` denies. Ten come from pstack (architect, three review panels, judge,
 verifier, explorer, mechanic, comment pass, general worker). Eighteen enterprise
 seats sit in five families:
 
@@ -106,7 +111,7 @@ subagent only gets the slice relevant to its job.
 **The engine and its guards.** The green panel in the diagram. Before any code
 is written the orchestrator calls `start_task`, and the engine records the task
 and the steps its type requires (for a feature: plan, reuse check, implement,
-test, verify, review, PR). Each step needs real proof: a commit made after the
+test, verify, review, PR; for a `quick` change: verify, PR; the engine supplies `quick` to a policy written before it had one). Each step needs real proof: a commit made after the
 task started, a test run the engine did itself, a review from a different agent.
 Claude Code hooks and git hooks, outside the model, check the engine at every
 edit, risky command, agent commit, push and end of turn: no task means no code
@@ -236,12 +241,12 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 | `SessionStart` | Starts with one fixed line, `estack: hooks active in <main checkout path>` (in a workspace, `estack: hooks active in workspace <workspace path>`), on every start including a compaction; a session without it has no working gates and is told to report that and do no gated work. If a task-changing engine tool is called without the hook's stamp it fails with `HOOKS_OFF`, and the read tools answer with a `warning`. Then tells the session the repository is opted in and lists open tasks. On every start that is not a compaction (startup, `/clear`, resume) it hints at waiting handovers; it tells the session to load one on its own only when exactly one is waiting for its own worktree and that handover's session has not been active in the last 10 minutes, and otherwise lists them by id and asks the owner. After a compaction it restores the state saved for that compaction, or shows the session's open tasks as they are now |
 | `UserPromptSubmit` | Every prompt: reminds the session of its task's next step. Once per task step, and only past `handover.threshold` of the context window: suggests a handover |
 | `PreCompact` | Saves a session handover before the conversation is compacted, only when the main session (not a worker) has open tasks. Never blocks |
-| `Stop` | Blocks once when a session task has commits made after the task started but no evidence on its implement or fix step |
-| `SubagentStop` | The same check for the worker's own tasks, and also blocks when implement or fix is settled but the test step is not |
+| `Stop` | Blocks once when a session task has commits made after the task started but no evidence on its implement or fix step, or when a session task whose verify step is not done has uncommitted changes (tracked files changed, or untracked files git does not ignore) in its checkout |
+| `SubagentStop` | The same checks for the worker's own tasks, and also blocks when implement or fix is settled but the test step is not |
 
 `estack init` also installs git `pre-commit` and `pre-push` hooks that run the same engine against agents that run git (the owner's own terminal is never checked), unless `core.hooksPath` is set. The `pre-push` hook refuses any agent push into the default branch, and a branch whose commit is not the one its verify passed on, whatever the policy's action lists say. Its four map hooks (`post-commit`, `post-checkout`, `post-merge`, `post-rewrite`) run a background Graphify build on every commit and checkout, the owner's own included, so the code map stays current; they never make git wait or fail, and do nothing with the map off. If the recorded engine path disappears after a plugin update, the hooks fall back to the newest copy in the plugin cache.
 
-`git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. Only a command that sends that one branch, under its own name and without forcing, runs on its own: a second refspec or push, `--tags`, `--follow-tags`, `--all`, `--mirror` or `--prune`, a force (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec) or a remote branch of another name (`feat/x:production`) makes it ask, and so does a repository with no default branch to check against. A code task (one with a `pr` step) does not start in such a repository: set it with `git remote set-head origin --auto`, or create `main`. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one undoes nothing. Verify refuses to run while tracked files have uncommitted changes, since it records the commit it tested. The `pre-push` hook checks the commit sent to every branch, whether the push names a branch, `HEAD` or a commit, and refuses an agent push of a local branch into a remote branch of another name, whether a refspec or the branch's upstream config names it. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
+`git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. Only a command that sends that one branch, under its own name and without forcing, runs on its own: a second refspec or push, `--tags`, `--follow-tags`, `--all`, `--mirror` or `--prune`, a force (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec) or a remote branch of another name (`feat/x:production`) makes it ask, and so does a repository with no default branch to check against. A code task (one with a `pr` step) does not start in such a repository: set it with `git remote set-head origin --auto`, or create `main`. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one leaves the step done but stops a push of the commit it failed on until a newer run passes there. Verify refuses to run while tracked files have uncommitted changes or git lists an untracked file it does not ignore (files under `.estack/` aside), since it records the commit it tested and a push would leave those out. The first failed verify on a commit is run once more, unless it timed out or changed the checkout; a pass after a failure on the same commit is recorded as `flaky`, with both runs kept. The `pre-push` hook checks the commit sent to every branch, whether the push names a branch, `HEAD` or a commit, and refuses an agent push of a local branch into a remote branch of another name, whether a refspec or the branch's upstream config names it. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
 
 An owner override (`estack override git_push --reason ...`, run in the owner's terminal) lasts 30 minutes and is used up by the git `pre-push` hook when the push actually runs. It turns any of the push denials into a prompt: the `Bash` gate only checks that one exists and then asks, so declining the prompt does not spend it.
 

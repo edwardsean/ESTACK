@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { versionSupported } from "../src/graph";
@@ -78,10 +78,15 @@ function hasGraphify(): boolean {
 }
 export const HAS_GRAPHIFY: boolean = hasGraphify();
 
-/** Write graphify-out/graph.json in Graphify's shape plus estack-files.json. */
+/** Write graphify-out/graph.json in Graphify's shape plus estack-files.json, ignored by git as a real build leaves it. */
 export function writeFakeGraph(checkout: string, nodes: object[], links: object[], builtAt = "abc1234"): void {
   const out = join(checkout, "graphify-out");
   mkdirSync(out, { recursive: true });
+  const git = realExec.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: checkout, timeoutMs: 10_000 });
+  if (git.code === 0) {
+    mkdirSync(join(git.stdout.trim(), "info"), { recursive: true });
+    appendFileSync(join(git.stdout.trim(), "info", "exclude"), "graphify-out/\n");
+  }
   writeFileSync(join(out, "graph.json"), JSON.stringify({
     directed: true, multigraph: false,
     graph: { schema_version: 1, graphify_version: "0.9.121" },

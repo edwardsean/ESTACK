@@ -25,7 +25,8 @@ This skill loads on demand by its description, so the catalog costs nothing on t
 - A panel is three seats dispatched in one message. One seat is not a panel and gives no diversity.
 - The verifier is never the author. A seat that wrote the change does not prove it.
 - `estack:estack-judge` and `estack:estack-explorer` and `estack:comment-sicko` are read-only. Do not ask them to fix anything.
-- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records `reuse_check`, its commits and its `test` run. A verifier or reviewer runs `run_check` with `verify` and records `review`. The orchestrator records `plan` or `reproduce`, `merge` and `pr`. The brief gives each its task id.
+- A seat has no `tools:` list. It inherits this session's tools, the engine's included, minus its `disallowedTools`: `AskUserQuestion` for every seat, `Agent` for every seat but `estack:poteto-agent`, `Write`, `Edit` and `NotebookEdit` for the reviewing seats, and whatever else it never had.
+- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records `reuse_check`, its commits and its `test` run. A verifier or reviewer runs `run_check` with `verify` and records `review`. The orchestrator records `plan` or `reproduce`, `merge` and `pr`. The brief gives each its task id. A `quick` task (the light path in poteto-mode) has only `verify` and `pr`: focused tests while working, then one `run_check` `verify`.
 - Every seat reports the model it ran on in its first line. Cite that in your summary rather than the configured default.
 
 ## Dispatching a seat
@@ -34,7 +35,7 @@ Every `Agent` call that dispatches a seat follows the same three steps.
 
 1. Find the seat's line in `~/.claude/rules/estack-models.md`, written by `/estack:setup-models` as `<seat>: <model> <effort>`. Claude Code loads that file into every new session, so the line is usually already in context. If it is not, read the file.
 2. With a line, pass its model as `model` and its effort as `effort` on the call. `inherit` means the chat's model: pass the alias of the model this chat runs on, or omit `model` when you do not know it and say so. With no line, pass neither, and the seat's frontmatter decides.
-3. Add `isolation: "worktree"` on the call when the work writes or runs in parallel and the repository is not an estack repository. In one, the engine makes the worktree (see poteto-mode).
+3. Add `isolation: "worktree"` on the call when the work writes or runs in parallel and the repository is not an estack repository. In one, the engine makes the worktree (see poteto-mode's `references/parallel-work.md`).
 
 Subagents run in the background by default and notify the dispatcher when they finish. Dispatch independent seats in one message so they run concurrently, then wait for every notification before reading results.
 

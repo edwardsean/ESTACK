@@ -1,11 +1,10 @@
 ---
 name: estack-judge
-description: Independent judgment seat. Scores competing candidates against a rubric it did not write, and re-runs a reviewer's claimed findings to confirm or drop them. Never authors the artifact it judges and never applies a fix. Use for the arena cross-judge, for verifying interrogate findings, and for the cross-model review of a decision trail.
+description: Read-only judge that scores candidates against a rubric it did not write and re-runs claimed findings; use for the arena cross-judge and interrogate findings, never on its own work.
 model: inherit
 effort: high
 color: cyan
-tools: [Read, Grep, Glob, Bash, WebFetch, WebSearch, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent, Write, Edit]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, AskUserQuestion]
 ---
 # Judge seat
 

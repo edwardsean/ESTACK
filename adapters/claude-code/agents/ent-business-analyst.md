@@ -1,11 +1,10 @@
 ---
 name: ent-business-analyst
-description: Product and requirements family. Reads the domain and its existing rule cards, states the business rule a change depends on, and flags every rule the code assumes but nobody confirmed. Returns a structured rule list with its source and confidence plus the evidence it read. Use when a task turns on domain constraints, pricing, eligibility, or anything a stakeholder would call a policy.
+description: Requirements seat that states the business rules a change depends on and flags unconfirmed ones; use when a task turns on domain constraints, pricing, eligibility or policy.
 model: sonnet
 effort: high
 color: cyan
-tools: [Read, Grep, Glob, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, Bash, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Business analyst seat
 

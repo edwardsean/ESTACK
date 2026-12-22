@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Engine } from "./engine";
-import { changedCommit, consumeOverride, intoDefault } from "./hooks";
+import { changedCommit, consumeOverride, failedVerify, intoDefault } from "./hooks";
 import { checkEdit, heldMessage } from "./claims";
 import { isExempt, isProtected } from "./match";
 import { HOOK_GIT_TIMEOUT_MS, defaultBranch, pushReadiness, runBounded } from "./tasks";
@@ -182,5 +182,6 @@ function branchRefusal(e: Engine, cwd: string, localRef: string, localSha: strin
   if (!r.task) return `no estack task for branch ${b}`;
   if (r.verify === "skipped") return null;
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
-  return localSha === r.verified_head ? null : changedCommit(localSha);
+  if (localSha !== r.verified_head) return changedCommit(localSha);
+  return r.verify === "failed" ? failedVerify(r.task.id, localSha) : null;
 }

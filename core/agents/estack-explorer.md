@@ -1,11 +1,10 @@
 ---
 name: estack-explorer
-description: Read-only exploration and understanding seat. Walks a subsystem and writes an architectural explanation a senior engineer can build a mental model from, or reads the commit and PR record to answer why something is shaped that way. Never edits files. Use for /how, /why, /teach, and the investigation playbook.
+description: Read-only seat that explains how a subsystem works, or why it is shaped that way, from the code and commit record; use for /how, /why, /teach and investigation.
 model: haiku
 effort: medium
 color: pink
-tools: [Read, Grep, Glob, Bash, WebFetch, WebSearch, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent, Write, Edit]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, AskUserQuestion]
 ---
 # Explorer seat
 

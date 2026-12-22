@@ -1,11 +1,10 @@
 ---
 name: estack-mechanic
-description: Mechanical bulk-edit seat for renames, codemod sweeps, and other edits that need no design judgment. Give it exact file paths, the names being moved, and the behavior that must hold. Use for the mechanical step of the refactoring playbook and for repetitive sweeps a reviewer can re-run.
+description: Bulk-edit seat for renames, codemod sweeps and other edits with no design judgment; give it exact paths, the names moved and the behavior that must hold.
 model: sonnet
 effort: medium
 color: orange
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Mechanic seat
 

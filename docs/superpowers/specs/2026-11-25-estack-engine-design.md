@@ -1478,3 +1478,50 @@ these in the stream or the debug log:
 8. After a compaction (`/compact` in a scripted session, or a recorded PreCompact), a
    second session in the same checkout is not told to resume it.
 9. `/estack:setup` runs to the end in a fresh repository without a denial.
+
+## 18. The light path (amendment 5)
+
+*Added 2026-12-12, at the owner's request after an A/B test.*
+
+### Why
+
+On 2026-12-12 plain Claude Code and estack (main at 3ceeb20) each did six real past changes in auto-lab, twice, on Opus, graded by the original commits' tests. Both passed 12 of 12. estack cost 2.5 times as much ($13.34 against $5.39) and took 1.9 times as long, and neither arm used a subagent. The extra came from three things, measured:
+
+- **Starting load.** A session with the plugin carried about 14,000 more tokens than a plain one before any work. 13,000 of those were the 28 seats' listing, mostly their `tools:` lists: section 17.5 added the sixteen engine tools by name to every seat. Invoking `/estack:poteto-mode` added about 11,000 more. The model re-reads this on every turn.
+- **Record keeping.** About ten extra turns per small task: loading the engine tools, `start_task`, recording `reproduce`, a second search for `reuse_check`, recording `fix`.
+- **The tests ran three times.** The agent ran the suite, then `run_check test`, then `run_check verify` ran typecheck and the suite again.
+
+### What changes
+
+- **A `quick` task type** in the policy `estack init` writes: `quick: [verify, pr]`. A small, clear change is started as `quick`, edited and committed, and checked once with `run_check verify`. The push rules of section 17.6 are unchanged: a verified commit pushes without asking; nothing reaches the default branch without a PR. The engine needs no other change.
+- **The orchestrator text puts the light path first.** `poteto-mode/SKILL.md` becomes a short core: the goal, the light path, when to take the full path, the gates, and pointers. The full-path material (playbook routing, delegation modes, enterprise orchestration, parallel work, HQ, the delivery pipeline) moves to reference files under `poteto-mode/references/`, read only when the full path is taken.
+- **When to take the full path.** The change touches more than one area, adds a module or an interface other code will use, needs a design decision, splits into parallel work, is a migration, a release or an incident, or the owner asks for it. Otherwise `quick`.
+- **One full test run.** On the light path the agent runs only focused tests while it works and lets `run_check verify` run the full check once.
+- **Seats inherit their tools.** Seats drop their `tools:` lists and keep `disallowedTools` (section 17.5's fallback, now chosen on measurement): `Agent` for all but `poteto-agent`, `Write` and `Edit` for reviewing seats, and `Bash`, `WebFetch` and `WebSearch` for the three seats that never had them. Each seat keeps the engine tools, since nothing denies them.
+
+### Not in this change
+
+Removing or merging seats (the 18 enterprise seats cost about 2,500 tokens per turn) and moving specialist knowledge into skills: the owner's call, later.
+
+### Done when
+
+The engine and generator tests pass, `check:claude` passes, a session with the plugin and `/estack:poteto-mode` starts with no more than about 6,000 tokens over a plain one, and the same six-task test, re-run for the estack arm, passes 12 of 12 at a cost and time much closer to the plain arm.
+
+## 19. Trusting a verify (amendment 6)
+
+*Added 2026-12-22, approved by the owner after a review of the light path.*
+
+### Why
+
+Three things let a push through on a `verify` that proved less than it said, each reproduced in a throwaway repository:
+
+- A new file the agent forgot to `git add` was there for the check and missing from the pushed commit.
+- The gate took the newest passing run, so a commit that failed, failed, passed and failed again could be pushed.
+- A flaky check had no rule. In two of the twelve light-path runs of section 18's re-run, verify failed on timing tests and the agent waited 35 to 45 minutes for a quieter machine.
+
+### What changes
+
+- **Untracked files.** `verify` refuses to run while git lists an untracked file it does not ignore, and names the files. This replaces ruling R7. Untracked files under `.estack/` do not count, since agents may not commit the policy. Ignored files and stale build output can still make a check pass: only a clean checkout in CI rules that out.
+- **The newest run on a commit wins.** A push is denied when a newer `verify` failed on the commit that passed. This replaces "a failing run undoes nothing" in section 17.6. The step stays `done`.
+- **One rerun.** The engine runs the first failed `verify` on a commit once more. It does not when the run timed out, HEAD moved, or the run left the checkout changed. Both runs are evidence, and a pass on a commit that also failed is marked `flaky`. The rerun doubles the time of a real failure.
+- **After a second failure** the result tells the agent to diagnose once, then fix or report, and never to wait on load or weaken the check. The engine does not enforce this: an agent can still call `run_check` until it passes, and that pass is marked `flaky`.

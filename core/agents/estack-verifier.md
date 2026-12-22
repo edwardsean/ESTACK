@@ -1,11 +1,10 @@
 ---
 name: estack-verifier
-description: Verification seat and default swarm worker. Drives the real artifact the way a user would, re-runs the gates, and reports PASS, ISSUES, or BLOCKED with the command and its output. Never accepts a self-report, a green build, or "it compiles" as proof. Use for swarm fan-out, for verifying a PR before it lands, and for checking a claimed fix.
+description: Verification seat that drives the real artifact, re-runs the gates and reports PASS, ISSUES or BLOCKED with evidence; use for swarm fan-out, checking a PR before it lands, or a claimed fix.
 model: sonnet
 effort: high
 color: green
-tools: [Read, Grep, Glob, Bash, Write, Edit, WebFetch, WebSearch, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Verifier seat
 

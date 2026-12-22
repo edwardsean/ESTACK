@@ -259,6 +259,17 @@ describe("git hooks", { timeout: 60_000 }, () => {
     return t.task.id;
   }
 
+  test("pre-push refuses a commit whose newest verify failed", () => {
+    const { dir } = setup();
+    const id = verifiedFeature(dir);
+    const e = openEngine(dir);
+    insertEvidence(e, id, "verify", "command", false, { head_sha: git(dir, "rev-parse", "HEAD") }, { session_id: "s" });
+    e.db.close();
+    const r = gitTry(dir, true, "push", "origin", "feat/x");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(`the newest verify of task #${id} failed on`);
+  });
+
   test("pre-push refuses an agent push into the default branch, even of a verified commit", () => {
     const { dir } = setup();
     verifiedFeature(dir);

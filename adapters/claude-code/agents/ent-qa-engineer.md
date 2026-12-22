@@ -1,11 +1,10 @@
 ---
 name: ent-qa-engineer
-description: Quality and governance family. Writes the test coverage a change needs, asserting observable behavior against the fixed contract rather than against the implementation, and runs it. Returns a structured result naming the cases covered, the commands run, and their output as evidence. Use for test design and execution inside an enterprise chain, never on code this seat wrote.
+description: Quality seat that writes and runs tests asserting observable behavior against the fixed contract; use for test design and execution, never on code it wrote.
 model: opus
 effort: xhigh
 color: red
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # QA engineer seat
 

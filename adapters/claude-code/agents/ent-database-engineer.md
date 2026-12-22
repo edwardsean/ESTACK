@@ -1,11 +1,10 @@
 ---
 name: ent-database-engineer
-description: Engineering family. Implements the data access layer for a change, writing the queries, indexes, and transactions against a schema the architect already settled, in its own git worktree. Returns a structured result naming the diff, the queries measured, and their plans as evidence. Use for persistence-side implementation inside an enterprise chain.
+description: Engineering seat that implements queries, indexes and transactions against a settled schema in its own worktree; use for persistence work inside an enterprise chain.
 model: opus
 effort: high
 color: blue
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Database engineer seat
 

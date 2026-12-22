@@ -1,11 +1,10 @@
 ---
 name: estack-panel-3
-description: Panel seat 3 of 3 for diverse review and design. Runs an arena bakeoff candidate or an interrogate adversary in its own git worktree, on the session model so the panel spans a third configuration. Dispatch all three panel seats in one message to get a multi-model panel. Task brief comes from the arena or interrogate skill.
+description: Panel seat 3 of 3, on the session model, that runs one arena candidate or interrogate adversary; dispatch all three panel seats in one message.
 model: inherit
 effort: high
 color: orange
-tools: [Read, Grep, Glob, Bash, Write, Edit, WebFetch, WebSearch, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, AskUserQuestion]
 ---
 # Panel seat 3
 

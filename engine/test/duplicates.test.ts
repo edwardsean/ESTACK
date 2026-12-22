@@ -266,7 +266,8 @@ describe.skipIf(!HAS_GRAPHIFY)("duplicate check on real Graphify", () => {
 });
 
 describe("verify gate and dismissal", () => {
-  test("verify is held back while a duplicate is open", () => {
+  // verify builds the map itself here, so this needs the real Graphify.
+  test.skipIf(!HAS_GRAPHIFY)("verify is held back while a duplicate is open", () => {
     const { dir, e, id, graph, toVerify } = setup();
     copy(dir, graph);
     toVerify();

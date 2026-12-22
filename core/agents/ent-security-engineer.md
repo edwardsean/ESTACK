@@ -1,11 +1,10 @@
 ---
 name: ent-security-engineer
-description: Quality and governance family. Read-only security assessment that enumerates the new attack surface a change adds and classifies each finding by exploitability and blast radius. Returns a structured result with the surface, the findings, and the control that answers each, citing files as evidence. Use for the security-assessment playbook and wherever a governance policy requires security approval.
+description: Read-only security seat that maps the attack surface a change adds and classes findings by exploitability and blast radius; use for security-assessment and required approvals.
 model: opus
 effort: xhigh
 color: red
-tools: [Read, Grep, Glob, Bash, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent, Write, Edit]
+disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch, AskUserQuestion]
 ---
 # Security engineer seat
 

@@ -9,7 +9,7 @@ import { recordOverride, skipStep } from "../src/owner";
 import { initRepo } from "../src/policy";
 import { realExec, type Exec } from "../src/exec";
 import { preCommit, prePush } from "../src/githooks";
-import { logEvent, startTask } from "../src/tasks";
+import { insertEvidence, logEvent, startTask } from "../src/tasks";
 import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
 import { EngineError } from "../src/types";
@@ -695,6 +695,90 @@ describe("hooks", () => {
       skipThrough(dir, id, "test", ["implement"]);
       expect(hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" })).toBeNull();
     });
+
+    describe("uncommitted work before verify (ruling L1)", () => {
+      const cwdOf = (dir: string, id: number) => rows(dir, `SELECT cwd FROM tasks WHERE id=${id}`)[0].cwd as string;
+      const dirtyReason = (dir: string, id: number) =>
+        `task #${id} has uncommitted changes in ${cwdOf(dir, id)} and its verify step is not done; commit them and run run_check with step verify, or say why not.`;
+
+      test("stop blocks on an untracked file or a changed tracked file while verify is not done", () => {
+        const dir = repo();
+        const id = task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("stop", dir, { hook_event_name: "Stop" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toBe(dirtyReason(dir, id));
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        setDone(dir, id, "implement");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+        writeFileSync(join(dir, "hello.txt"), "changed\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })?.reason).toBe(dirtyReason(dir, id));
+      });
+
+      test("a clean tree with verify done does not block", () => {
+        const dir = repo();
+        const id = task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        markVerifyDone(dir, id);
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+
+      test("stop_hook_active lets the next stop through", () => {
+        const dir = repo();
+        task(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop", stop_hook_active: true })).toBeNull();
+      });
+
+      test("an ignored file does not block", () => {
+        const dir = repo();
+        writeFileSync(join(dir, ".gitignore"), "*.log\n");
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "ignore logs"], { cwd: dir });
+        task(dir);
+        writeFileSync(join(dir, "run.log"), "noise\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+
+      test("a task the commit check already reported is not reported twice", () => {
+        const dir = repo();
+        const id = task(dir);
+        commit(dir);
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("stop", dir, { hook_event_name: "Stop" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toContain(`task #${id} has 1 new commit(s) on`);
+        expect(r.reason).not.toContain("uncommitted changes");
+      });
+
+      test("a worker's own stop names uncommitted work without verify, and not beside the test reason", () => {
+        const dir = repo();
+        const id = agentTask(dir, "A");
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        const r = hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" });
+        expect(r?.decision).toBe("block");
+        expect(r.reason).toBe(`task #${id} has uncommitted changes in ${cwdOf(dir, id)}; commit them, or say why not.`);
+        setDone(dir, id, "implement");
+        const t = hook("subagent-stop", dir, { hook_event_name: "SubagentStop", agent_id: "A" });
+        expect(t.reason).toBe(`task #${id}: run run_check with step test before finishing.`);
+      });
+
+      test("a quick task with uncommitted work blocks until it is committed and verified", () => {
+        const dir = repo();
+        const e = openEngine(dir, deps);
+        const id = startTask(e, { title: "hello", type: "quick", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir }).task.id;
+        e.db.close();
+        writeFileSync(join(dir, "hello.txt"), "hi\n");
+        expect(hook("stop", dir, { hook_event_name: "Stop" })?.reason).toBe(dirtyReason(dir, id));
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        execFileSync("git", ["commit", "-q", "-m", "hello"], { cwd: dir });
+        markVerifyDone(dir, id);
+        expect(hook("stop", dir, { hook_event_name: "Stop" })).toBeNull();
+      });
+    });
   });
 });
 
@@ -995,7 +1079,7 @@ describe("workers and the push check", () => {
   describe("verified pushes (spec 17.6)", () => {
     const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
     /** A repository with an origin and a feature task on its own branch, through test; `verified` runs verify on its head. */
-    function feature(o: { verified?: boolean; worktree?: boolean; policy?: (text: string) => string } = {}) {
+    function feature(o: { verified?: boolean; worktree?: boolean; policy?: (text: string) => string; type?: string } = {}) {
       const dir = repo();
       if (o.policy) {
         const p = join(dir, ".estack", "policy.yaml");
@@ -1007,7 +1091,7 @@ describe("workers and the push check", () => {
       sh(dir, "remote", "add", "origin", bare);
       if (!o.worktree) sh(dir, "checkout", "-q", "-b", "feat/x");
       const e = openEngine(dir, deps);
-      const t = startTask(e, { title: "t", type: "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, ...(o.worktree ? { worktree: true } : {}) });
+      const t = startTask(e, { title: "t", type: o.type ?? "feature", goal: "g", done_check: "d", actor: { session_id: S }, cwd: dir, ...(o.worktree ? { worktree: true } : {}) });
       e.db.prepare("UPDATE steps SET status='done' WHERE task_id=? AND name IN ('plan','reuse_check','implement','test')").run(t.task.id);
       if (o.verified !== false) expect(runCheck(e, { task_id: t.task.id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
       e.db.close();
@@ -1030,6 +1114,27 @@ describe("workers and the push check", () => {
       expect(payloads(dir, "auto_allowed").map((p) => p.tool_use_id)).toEqual(["p1", "p2", "p3"]);
     });
 
+    test("a quick task is edited, committed, verified once, and its branch pushed without asking", () => {
+      const { dir, id } = feature({ type: "quick", verified: false });
+      expect(rows(dir, `SELECT name FROM steps WHERE task_id=${id} ORDER BY ordinal`).map((r) => r.name)).toEqual(["verify", "pr"]);
+      expect(decision(edit(dir, join(dir, "src/a.ts")))).not.toBe("deny");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src/a.ts"), "export const a = 1;\n");
+      sh(dir, "add", "-A");
+      sh(dir, "commit", "-q", "-m", "a");
+      const head = sh(dir, "rev-parse", "HEAD");
+      const e = openEngine(dir, deps);
+      expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
+      e.db.close();
+      expect(rows(dir, `SELECT name, status FROM steps WHERE task_id=${id} ORDER BY ordinal`)).toEqual([
+        { name: "verify", status: "done" }, { name: "pr", status: "pending" }]);
+      expect(rows(dir, `SELECT step, kind, ok FROM evidence WHERE task_id=${id}`)).toEqual([{ step: "verify", kind: "command", ok: 1 }]);
+      expect(decision(bash(dir, "git push -u origin feat/x", { tool_use_id: "q1" }))).toBe("allow");
+      expect(payloads(dir, "auto_allowed")).toEqual([
+        { task_id: id, tool_use_id: "q1", action: "git_push", command: "git push -u origin feat/x", head_sha: head }]);
+      expect(decision(bash(dir, "gh pr create --head feat/x --title x --body y", { tool_use_id: "q2" }))).toBe("allow");
+    });
+
     test("a commit after verify is denied until verify runs again", () => {
       const { dir, id } = feature();
       sh(dir, "commit", "--allow-empty", "-m", "late");
@@ -1046,6 +1151,26 @@ describe("workers and the push check", () => {
       expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
       e.db.close();
       expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "c2" }))).toBe("allow");
+    });
+
+    test("a later failed verify on the same commit denies the push until one passes again", () => {
+      const { dir, id, head } = feature();
+      const record = (ok: boolean, sha: string) => {
+        const e = openEngine(dir, deps);
+        insertEvidence(e, id, "verify", "command", ok, { head_sha: sha }, { session_id: S });
+        e.db.close();
+      };
+      record(false, head);
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "f1" });
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain(`the newest verify of task #${id} failed on ${head}`);
+      expect(payloads(dir, "gate_denied")).toEqual([
+        { task_id: id, tool_use_id: "f1", action: "git_push", command: "git push origin feat/x", reason: "unverified" }]);
+      record(true, head);
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "f2" }))).toBe("allow");
+      // A failure on another commit says nothing about this one.
+      record(false, "0".repeat(39) + "1");
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "f3" }))).toBe("allow");
     });
 
     test("no verify is denied as unverified; an owner override makes it a prompt", () => {

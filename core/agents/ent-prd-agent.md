@@ -1,11 +1,10 @@
 ---
 name: ent-prd-agent
-description: Product and requirements family. Writes the PRD a stranger could build from, stating the problem, the users, the observable behavior, and the measure of done while leaving implementation out. Returns the document path plus the contested readings it recorded and who resolved each. Use for the prd-creation playbook, not for extracting rules from a PRD that already exists.
+description: Requirements seat that writes a PRD a stranger could build from, without implementation; use for prd-creation, not for extracting rules from an existing PRD.
 model: sonnet
 effort: high
 color: cyan
-tools: [Read, Grep, Glob, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, Bash, WebFetch, WebSearch, AskUserQuestion]
 ---
 # PRD agent seat
 

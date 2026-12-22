@@ -1,11 +1,10 @@
 ---
 name: ent-devops-engineer
-description: Infra and operations family. Writes and reviews the pipeline, infrastructure, and deployment configuration a change needs, and states which commands will prompt a human gate before anyone runs them. Returns a structured result with the config diff, the pipeline stages, and the gate list as evidence. Use for CI and CD and infrastructure-as-code work inside an enterprise chain.
+description: Infra seat that writes and reviews pipeline, infrastructure and deployment config and names the commands that will hit a human gate; use for CI, CD and infrastructure-as-code work.
 model: sonnet
 effort: high
 color: orange
-tools: [Read, Grep, Glob, Bash, Write, Edit, ToolSearch, mcp__plugin_estack_estack__start_task, mcp__plugin_estack_estack__status, mcp__plugin_estack_estack__complete_step, mcp__plugin_estack_estack__run_check, mcp__plugin_estack_estack__handover, mcp__plugin_estack_estack__resume, mcp__plugin_estack_estack__context_for, mcp__plugin_estack_estack__find_existing, mcp__plugin_estack_estack__who_uses, mcp__plugin_estack_estack__dismiss_duplicate, mcp__plugin_estack_estack__plan_tasks, mcp__plugin_estack_estack__accept_overlap, mcp__plugin_estack_estack__withdraw_task, mcp__plugin_estack_estack__claim_status, mcp__plugin_estack_estack__allow_edit, mcp__plugin_estack_estack__claim_symbol]
-disallowedTools: [Agent]
+disallowedTools: [Agent, WebFetch, WebSearch, AskUserQuestion]
 ---
 # DevOps engineer seat
 
