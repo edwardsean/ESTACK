@@ -19,7 +19,7 @@ const PACKAGE_KEYS = ["jest", "vitest", "mocha", "ava", "c8", "nyc"];
 const isTest = (f: string): boolean => isTestFile(f) || TEST_NAME.test(f);
 
 /** The commit the branch's PR is compared with: where it left the default branch, else the task's base. */
-function prBase(e: Engine, t: Task, head: string): string {
+export function prBase(e: Engine, t: Task, head: string): string {
   let main: string | null = null;
   try { main = defaultBranch(e, t.cwd); } catch (x) { if (!(x instanceof EngineError)) throw x; }
   if (main !== null) {

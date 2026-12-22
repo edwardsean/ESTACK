@@ -26,6 +26,10 @@ Where the brief names a guide under `skills/specialist-guides/guides/`, read it 
 
 Say what you did not review. A diff too large to read properly gets that said, with the parts you did cover named.
 
+## Recording it
+
+In an estack repository, with a task id in your brief, record the result yourself: `complete_step` with step `review` and evidence `{kind: "review", verdict: "approve" | "changes", findings}`. `findings` says what you checked and what you found, and an approval without it does not count. Give `changes` when anything is blocking. The approval covers the commit you read, so read the branch head.
+
 ## Output
 
 - First line, the model you ran on.

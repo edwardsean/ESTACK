@@ -4,13 +4,14 @@ import { removeOnClose } from "./claims";
 import { recordOutcomes } from "./outcomes";
 import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
+import { requireReview, reviewNeeded, reviewNote } from "./review";
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
-/** `checks_changed`: what this branch changes about its own checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
+/** `review_needed`: risky files no other agent has approved yet. `checks_changed`: what this branch changes about its own checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
 export interface CheckResult {
   ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; flaky?: true;
-  checks_changed?: CheckChange[]; note?: string;
+  checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
 }
 
 const FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
@@ -95,23 +96,33 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
   const failedBefore = input.step === "verify" && failedOn(e, input.task_id, head_sha);
   const first = runOnce(e, input, v, command, head_sha, failedBefore);
   if (input.step !== "verify") return first;
-  if (first.ok) return withChanges(e, v, first);
+  if (first.ok) return withChanges(e, v, first, input.actor);
   const again = !failedBefore && !first.timed_out && head_sha !== null
     && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second) : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second, input.actor) : { ...second, note: TWICE_NOTE };
   }
   return failedBefore ? { ...first, note: TWICE_NOTE } : first;
 }
 
-/** A passing verify with the checks this branch changed. Only a notice here, so a diff that can't be read is left to the pr step. */
-function withChanges(e: Engine, v: TaskView, r: CheckResult): CheckResult {
-  let changed: CheckChange[];
-  try { changed = checkChanges(e, v.task); } catch (x) { if (x instanceof EngineError) return r; throw x; }
-  if (changed.length === 0) return r;
-  const note = `this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:\n${listChanges(changed)}`;
-  return { ...r, checks_changed: changed, note: r.note ? `${r.note}\n${note}` : note };
+/**
+ * A passing verify with what its branch still owes: a section naming the checks it changed, and a review of risky files, for
+ * which the task gets a review step. A diff that can't be read is left to the pr step, which refuses it.
+ */
+function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): CheckResult {
+  let changed: CheckChange[], risky: CheckChange[];
+  try {
+    changed = checkChanges(e, v.task);
+    risky = reviewNeeded(e, v.task);
+  } catch (x) { if (x instanceof EngineError) return r; throw x; }
+  if (risky.length > 0) requireReview(e, v.task, risky, actor);
+  const notes = [
+    ...(r.note ? [r.note] : []),
+    ...(changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:\n${listChanges(changed)}`] : []),
+    ...(risky.length ? [reviewNote(risky)] : []),
+  ];
+  return { ...r, ...(changed.length ? { checks_changed: changed } : {}), ...(risky.length ? { review_needed: risky } : {}), ...(notes.length ? { note: notes.join("\n") } : {}) };
 }
 
 /** One run of the command, recorded as evidence. `failedBefore`: a pass is flaky. */

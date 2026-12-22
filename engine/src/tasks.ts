@@ -9,6 +9,7 @@ import {
   EngineError, STEP_EVIDENCE, actorId,
   type Actor, type Evidence, type EvidenceKind, type Step, type Task,
 } from "./types";
+import { requireReview, reviewNeeded, reviewNote } from "./review";
 import { checkChanges, listChanges, namesChanges } from "./weakened";
 
 export type EvidenceInput =
@@ -485,6 +486,11 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
       try { head = (JSON.parse(r.stdout) as { headRefName?: unknown }).headRefName; } catch { head = undefined; }
       if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
+      const unreviewed = reviewNeeded(e, v.task);
+      if (unreviewed.length > 0) {
+        requireReview(e, v.task, unreviewed, actor);
+        bad(`this PR is not finished: ${reviewNote(unreviewed)}\nThen record pr again`);
+      }
       const changed = checkChanges(e, v.task);
       if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
       const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
@@ -498,9 +504,11 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
     }
     case "review": {
       if (actor.session_id === "unknown" && actor.agent_id === undefined) bad("review needs a reviewer identity");
-      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by;
+      // A quick task records no commits, so whoever started it counts as its author.
+      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by ?? v.task.created_by;
       if (author === actorId(actor)) bad("a review must come from a different agent than the author");
-      const payload = { verdict: ev.verdict, findings: ev.findings };
+      const reviewed = run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${v.task.branch}^{commit}`]);
+      const payload = { verdict: ev.verdict, findings: ev.findings, ...(reviewed.code === 0 ? { head_sha: reviewed.stdout.trim() } : {}) };
       if (ev.verdict !== "approve") return { payload, rejected: "changes requested" };
       return { payload };
     }

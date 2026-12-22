@@ -47,6 +47,7 @@ Do this before writing anything. The edit and shell-command hooks fail closed wh
 | `task_types` | The steps each kind of task goes through |
 | `protected_paths` | Paths nobody edits, such as `.env*` and the policy file itself |
 | `exempt_paths` | Paths editable with no task, such as markdown and `docs/` |
+| `review_paths` | Files whose change needs a review by an agent that did not write it. Add the folders where a mistake costs this project most, such as pricing or orders. Keep it short: a rule that fires on most changes gets waved through. `[]` turns it off |
 | `commands.test`, `commands.verify` | What the engine itself runs for the test and verify steps. Set these to the real commands for this repository |
 | `commands.worktree_setup` | Optional. A command the engine runs in each new worktree, such as `npm ci`, so a worker starts with its dependencies installed |
 | `claims.exempt` | Paths that are never held by a task. The default covers `package.json` and the common lockfiles |

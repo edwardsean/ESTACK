@@ -2,7 +2,7 @@
 
 What estack studio relies on from estack. If a change touches anything listed here, estack messages the studio before the PR and updates this file in the same PR.
 
-State as of amendment 7 (changed checks). Schema version 6, reader version 1: amendments 4 to 7 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
+State as of amendment 8 (risky changes). Schema version 6, reader version 1: amendments 4 to 8 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
 
 ## Rules for both sides
 
@@ -101,7 +101,7 @@ Times are ISO 8601 text. `*_json` columns hold JSON text. Booleans are 0 or 1.
   - `note`: `{text}`. A `reuse_check` note made while the code map is on also has `queries[]`, the ids of the `code_queries` rows it cites.
   - `commit`: `{sha}`.
   - `command`: `{command, ok, exit_code, timed_out, duration_ms, output_tail, head_sha}`.
-    - `verify` can have several `command` rows after its step is `done`: while the task is open, `run_check` with `verify` may run again after new commits. A passing row records the new `head_sha`; a failing one is `ok` 0 and leaves the step `done`. The push gate uses the newest passing row, and (amendment 6) denies the push when a newer row failed on that same `head_sha`: `gate_denied` with reason `unverified`. So a failed newest `verify` row matters even when its step is `done`. One `run_check` can write two rows (amendment 6): the first failed verify on a commit is run once more. A passing row whose commit also failed carries `flaky: true` in its payload. A `pr` row carries `checks_changed: [{file, why}]` when the branch changed its own checks (amendment 7); the `pr` step is refused with `BAD_EVIDENCE`, and no row is written, until the PR's "Checks changed" section names each file. Read the newest `verify` evidence, not the only one. `review` is not reopened by a new commit.
+    - `verify` can have several `command` rows after its step is `done`: while the task is open, `run_check` with `verify` may run again after new commits. A passing row records the new `head_sha`; a failing one is `ok` 0 and leaves the step `done`. The push gate uses the newest passing row, and (amendment 6) denies the push when a newer row failed on that same `head_sha`: `gate_denied` with reason `unverified`. So a failed newest `verify` row matters even when its step is `done`. One `run_check` can write two rows (amendment 6): the first failed verify on a commit is run once more. A passing row whose commit also failed carries `flaky: true` in its payload. A `pr` row carries `checks_changed: [{file, why}]` when the branch changed its own checks (amendment 7); the `pr` step is refused with `BAD_EVIDENCE`, and no row is written, until the PR's "Checks changed" section names each file. A `review` row carries `head_sha`, the commit reviewed (amendment 8). Read the newest `verify` evidence, not the only one. `review` is not reopened by a new commit.
     - `verify` refuses to run (`BAD_EVIDENCE`) while tracked files in the task's worktree have uncommitted changes, or (amendment 6) while git lists an untracked file it does not ignore, files under `.estack/` aside, so every row's `head_sha` is the commit that was tested.
     - `exit_code` is a number, or null when the process was killed.
     - `output_tail` is the last 4000 characters of stdout plus stderr.
@@ -163,6 +163,7 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **Steps and evidence**
 - `evidence`: `{step, kind, ok}`
+- `review_required`: `{files[], reopened}`. New (amendment 8). The branch changes files in the policy's `review_paths` that no other agent has approved. The task now has a pending `review` step before `pr`: added when its type has none (`reopened` false; later steps move up one `ordinal`), or a done one set back to `pending`. So a task's steps can grow, and a `done` review can become `pending`.
 - `step_done`: `{step, closed}`, plus `kind` when the evidence wasn't a check run
 - `step_skipped`: `{step, reason, closed}`
 

@@ -28376,13 +28376,13 @@ function parseCommand(cwd, command, bodies = false) {
       note("env -C");
       dir = folder(here, named2, "env -C");
     }
-    let git2 = dir;
+    let git3 = dir;
     const g = words.findIndex((w) => /(^|\/)git$/.test(w));
     for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
-      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
+      if (words[i] === "-C" && words[i + 1] !== void 0) git3 = folder(git3, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git: git2, cd: false, unfollowed: opaque, ...runs === void 0 ? {} : { runner: runs } });
+    segments.push({ words, dir, git: git3, cd: false, unfollowed: opaque, ...runs === void 0 ? {} : { runner: runs } });
   }
   if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text: text2 };
@@ -28488,9 +28488,9 @@ function runString(s) {
 }
 function dataPart(words, run) {
   if (DATA_PROGRAMS.has(basename(words[run] ?? ""))) return true;
-  const git2 = gitCall(words);
-  if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  return git2.sub === void 0 || GIT_DATA.has(git2.sub);
+  const git3 = gitCall(words);
+  if (git3 === null || git3.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  return git3.sub === void 0 || GIT_DATA.has(git3.sub);
 }
 function argsAsText(words, run) {
   const args = words.slice(run + 1);
@@ -28512,9 +28512,9 @@ function optionRuns(words, run) {
   const program = basename(words[run] ?? "");
   if (program === "printf") return /^-v/.test(words[run + 1] ?? "");
   if (program === "ssh") return sshCall(words, run).options.some((w) => /proxycommand|localcommand/i.test(w));
-  const git2 = gitCall(words);
-  const args = git2?.args ?? [];
-  switch (git2?.sub) {
+  const git3 = gitCall(words);
+  const args = git3?.args ?? [];
+  switch (git3?.sub) {
     case "rebase":
       return args.some((w) => /^-[a-wyzA-Z]*x/.test(w) || /^--ex/.test(w));
     case "fetch":
@@ -28524,7 +28524,7 @@ function optionRuns(words, run) {
     case "push":
     case "archive":
     case "submodule":
-      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || git2.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w));
+      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || git3.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w));
     case "grep":
       return args.some((w) => /^-[a-zA-Z]*O/.test(w) || /^--op/.test(w));
     case "config":
@@ -28539,13 +28539,13 @@ function readsOnly(s) {
   if (s.cd) return true;
   if (run > 0 || s.runner !== void 0 || words.some((w) => WRITE_REDIRECT.test(w)) || optionRuns(words, run)) return false;
   if (SUB_READERS.has(basename(words[run] ?? ""))) return true;
-  const git2 = gitCall(words);
-  if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  const a = git2.args;
-  if (git2.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
-  if (git2.sub === "config") return a.some((w) => CONFIG_READS.has(w));
-  if (git2.sub === "remote") return a[0] === "get-url";
-  return GIT_SUB_READS.has(git2.sub ?? "");
+  const git3 = gitCall(words);
+  if (git3 === null || git3.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  const a = git3.args;
+  if (git3.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
+  if (git3.sub === "config") return a.some((w) => CONFIG_READS.has(w));
+  if (git3.sub === "remote") return a[0] === "get-url";
+  return GIT_SUB_READS.has(git3.sub ?? "");
 }
 function closeParen(text2, from) {
   let depth = 0;
@@ -28644,8 +28644,8 @@ function launched(words) {
 }
 function commandForms(words) {
   const run = programOf(words);
-  const git2 = gitCall(words);
-  const own2 = git2 === null ? words.slice(run) : [words[run], ...git2.sub === void 0 ? [] : [git2.sub], ...git2.args];
+  const git3 = gitCall(words);
+  const own2 = git3 === null ? words.slice(run) : [words[run], ...git3.sub === void 0 ? [] : [git3.sub], ...git3.args];
   const launch = launched(words);
   return launch === null ? [own2, words] : [own2, words, launch];
 }
@@ -28753,8 +28753,8 @@ function builtinWordDeny(s) {
   if (lead.some((w) => ASSIGNMENT.test(w) && /core\.hookspath/i.test(w)) || VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => /core\.hookspath/i.test(w))) {
     return hard("disable_hooks", "core.hooksPath");
   }
-  const git2 = gitCall(words);
-  return (git2 && gitDeny(git2)) ?? engineFilesDeny(s, run, git2);
+  const git3 = gitCall(words);
+  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3);
 }
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
@@ -28767,10 +28767,10 @@ function configWrites(args) {
   if (named2[0] === "get" || named2[0] === "list") return false;
   return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named2[0]) || named2.length >= 2;
 }
-function gitDeny(git2) {
-  for (let i = 0; i < git2.globals.length; i++) {
-    const w = git2.globals[i];
-    const value = w === "-c" ? git2.globals[++i] ?? "" : /^--config-env=(.*)$/.exec(w)?.[1];
+function gitDeny(git3) {
+  for (let i = 0; i < git3.globals.length; i++) {
+    const w = git3.globals[i];
+    const value = w === "-c" ? git3.globals[++i] ?? "" : /^--config-env=(.*)$/.exec(w)?.[1];
     if (value === void 0) {
       if (GIT_VALUE_OPTS.has(w)) i++;
       continue;
@@ -28778,16 +28778,16 @@ function gitDeny(git2) {
     if (/^core\.hookspath(=|$)/i.test(value)) return hard("disable_hooks", "core.hooksPath");
     if (value.includes("--no-veri")) return hard("disable_hooks", "--no-verify");
   }
-  if (git2.sub === "config" && configWrites(git2.args)) {
-    if (git2.args.some((w) => /^core\.hookspath$/i.test(w))) return hard("disable_hooks", "core.hooksPath");
-    if (git2.args.some((w) => w.includes("--no-veri"))) return hard("disable_hooks", "--no-verify");
+  if (git3.sub === "config" && configWrites(git3.args)) {
+    if (git3.args.some((w) => /^core\.hookspath$/i.test(w))) return hard("disable_hooks", "core.hooksPath");
+    if (git3.args.some((w) => w.includes("--no-veri"))) return hard("disable_hooks", "--no-verify");
   }
-  if (git2.sub === "commit" || git2.sub === "push") {
-    for (let i = 0; i < git2.args.length; i++) {
-      const w = git2.args[i];
+  if (git3.sub === "commit" || git3.sub === "push") {
+    for (let i = 0; i < git3.args.length; i++) {
+      const w = git3.args[i];
       if (w === "--") break;
-      if (NO_VERIFY.test(w)) return hard("disable_hooks", `git ${git2.sub} --no-verify`);
-      if (git2.sub !== "commit") continue;
+      if (NO_VERIFY.test(w)) return hard("disable_hooks", `git ${git3.sub} --no-verify`);
+      if (git3.sub !== "commit") continue;
       if (COMMIT_LONG_VALUES.has(w)) i++;
       else if (/^-[^-]/.test(w)) {
         for (let j = 1; j < w.length; j++) {
@@ -28801,22 +28801,22 @@ function gitDeny(git2) {
       }
     }
   }
-  if (git2.sub === "clean") {
+  if (git3.sub === "clean") {
     let x = false;
     let dry = false;
     const excludes = [];
-    for (let i = 0; i < git2.args.length; i++) {
-      const w = git2.args[i];
+    for (let i = 0; i < git3.args.length; i++) {
+      const w = git3.args[i];
       if (w === "--") break;
       if (w === "--dry-run") dry = true;
-      else if (w === "--exclude") excludes.push(git2.args[++i] ?? "");
+      else if (w === "--exclude") excludes.push(git3.args[++i] ?? "");
       else if (w.startsWith("--exclude=")) excludes.push(w.slice("--exclude=".length));
       else if (/^-[^-]/.test(w)) {
         for (let j = 1; j < w.length; j++) {
           if (w[j] === "x" || w[j] === "X") x = true;
           else if (w[j] === "n") dry = true;
           else if (w[j] === "e") {
-            excludes.push(j < w.length - 1 ? w.slice(j + 1) : git2.args[++i] ?? "");
+            excludes.push(j < w.length - 1 ? w.slice(j + 1) : git3.args[++i] ?? "");
             break;
           }
         }
@@ -28842,10 +28842,10 @@ function engineFile(dir, word) {
   if (base.toLowerCase().startsWith("state.db") || reaches(base, ...DB_FILES)) return "state";
   return reaches(base, "policy.yaml") ? "policy" : null;
 }
-function engineFilesDeny(s, run, git2) {
+function engineFilesDeny(s, run, git3) {
   const { words, dir } = s;
   const program = basename(words[run] ?? "").toLowerCase();
-  const reads = READERS.has(program) || git2 !== null && GIT_READERS.has(git2.sub ?? "");
+  const reads = READERS.has(program) || git3 !== null && GIT_READERS.has(git3.sub ?? "");
   for (let k = 0; k < words.length; k++) {
     const w = words[k];
     const redirect = WRITE_REDIRECT.exec(w);
@@ -30517,17 +30517,17 @@ function testDeltas(diff) {
 function checkChanges(e, t) {
   const head = `refs/heads/${t.branch}`;
   const base = prBase(e, t, head);
-  const git2 = (args) => {
+  const git3 = (args) => {
     const r = runBounded(e, t.cwd, "git", args);
     if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git could not compare ${t.branch} with ${base}: ${r.stderr.trim()}`);
     return r.stdout;
   };
-  const at = (ref, f) => git2(["show", `${ref}:${f}`]);
+  const at = (ref, f) => git3(["show", `${ref}:${f}`]);
   const commands = Object.values(e.policy.commands).join(" ");
   const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
   if (run.has("make")) run.add("Makefile");
   if (run.has("just")) run.add("justfile");
-  const fields = git2(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
+  const fields = git3(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
   const changes = [], tests = [], testPaths = [];
   for (let i = 0; i < fields.length; ) {
     const status2 = fields[i++][0];
@@ -30550,7 +30550,7 @@ function checkChanges(e, t) {
     }
   }
   if (tests.length) {
-    const deltas = testDeltas(git2(["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", ...testPaths]));
+    const deltas = testDeltas(git3(["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", ...testPaths]));
     for (const file2 of tests) {
       const d = deltas.get(file2);
       if (!d) continue;
@@ -30583,6 +30583,63 @@ var init_weakened = __esm({
     PACKAGE_KEYS = ["jest", "vitest", "mocha", "ava", "c8", "nyc"];
     isTest = (f) => isTestFile(f) || TEST_NAME.test(f);
     listChanges = (changes) => changes.map((c) => `- ${c.file}: ${c.why}`).join("\n");
+  }
+});
+
+// engine/src/review.ts
+function riskyChanges(e, t) {
+  const patterns = e.policy.review_paths;
+  if (patterns.length === 0) return [];
+  const head = `refs/heads/${t.branch}`;
+  const out = [];
+  for (const f of filesBetween(e, t, prBase(e, t, head), head)) {
+    if (isTestFile(f) || /\.(md|mdx|txt|rst)$/i.test(f)) continue;
+    const p = patterns.find((x) => pathMatches(f.toLowerCase(), x.toLowerCase()));
+    if (p !== void 0) out.push({ file: f, why: `matches ${p} in review_paths` });
+  }
+  return out;
+}
+function reviewNeeded(e, t) {
+  const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id);
+  if (!steps.some((s) => s.name === "pr") || steps.some((s) => s.name === "review" && s.status === "skipped")) return [];
+  const risky = riskyChanges(e, t);
+  if (risky.length === 0) return [];
+  const rows = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 ORDER BY id DESC").all(t.id);
+  const last = rows.map((r) => JSON.parse(r.payload_json)).find((p) => typeof p.head_sha === "string" && typeof p.findings === "string" && p.findings.trim() !== "");
+  if (!last) return risky;
+  const since2 = new Set(filesBetween(e, t, last.head_sha, `refs/heads/${t.branch}`));
+  return risky.filter((c) => since2.has(c.file));
+}
+function requireReview(e, t, files, actor) {
+  tx(e, () => {
+    const step = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'review'").get(t.id);
+    if (step && step.status !== "done") return;
+    if (step) e.db.prepare("UPDATE steps SET status = 'pending', done_at = NULL WHERE task_id = ? AND name = 'review'").run(t.id);
+    else {
+      const pr = e.db.prepare("SELECT ordinal FROM steps WHERE task_id = ? AND name = 'pr'").get(t.id);
+      e.db.prepare("UPDATE steps SET ordinal = ordinal + 1 WHERE task_id = ? AND ordinal >= ?").run(t.id, pr.ordinal);
+      e.db.prepare("INSERT INTO steps (task_id, name, ordinal, status) VALUES (?, 'review', ?, 'pending')").run(t.id, pr.ordinal);
+    }
+    logEvent(e, actor, "review_required", t.id, { files: files.map((f) => f.file).slice(0, 50), reopened: step !== void 0 });
+  });
+}
+var git, filesBetween, reviewNote;
+var init_review = __esm({
+  "engine/src/review.ts"() {
+    "use strict";
+    init_duplicates();
+    init_match();
+    init_tasks();
+    init_types();
+    init_weakened();
+    git = (e, t, args) => {
+      const r = runBounded(e, t.cwd, "git", args);
+      if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git could not read what ${t.branch} changes: ${r.stderr.trim()}`);
+      return r.stdout;
+    };
+    filesBetween = (e, t, from, to) => git(e, t, ["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean);
+    reviewNote = (files) => `an agent that did not write this must review it before the task closes. Dispatch the estack-code-reviewer agent with the task id, the worktree path and these files; it records step review with complete_step, and its findings say what it checked. The push and the PR need not wait for it:
+${files.map((f) => `- ${f.file}: ${f.why}`).join("\n")}`;
   }
 });
 
@@ -30940,6 +30997,12 @@ function checkEvidence(e, v, step, ev, actor) {
       }
       if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
+      const unreviewed = reviewNeeded(e, v.task);
+      if (unreviewed.length > 0) {
+        requireReview(e, v.task, unreviewed, actor);
+        bad(`this PR is not finished: ${reviewNote(unreviewed)}
+Then record pr again`);
+      }
       const changed = checkChanges(e, v.task);
       if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
       const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
@@ -30958,9 +31021,10 @@ ${listChanges(changed)}`);
     }
     case "review": {
       if (actor.session_id === "unknown" && actor.agent_id === void 0) bad("review needs a reviewer identity");
-      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by;
+      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by ?? v.task.created_by;
       if (author === actorId(actor)) bad("a review must come from a different agent than the author");
-      const payload = { verdict: ev.verdict, findings: ev.findings };
+      const reviewed = run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${v.task.branch}^{commit}`]);
+      const payload = { verdict: ev.verdict, findings: ev.findings, ...reviewed.code === 0 ? { head_sha: reviewed.stdout.trim() } : {} };
       if (ev.verdict !== "approve") return { payload, rejected: "changes requested" };
       return { payload };
     }
@@ -31029,6 +31093,7 @@ var init_tasks = __esm({
     init_plan();
     init_worktree();
     init_types();
+    init_review();
     init_weakened();
     iso2 = (e) => e.now().toISOString();
     EVIDENCE_TIMEOUT_MS = 3e4;
@@ -31240,6 +31305,30 @@ var init_repo = __esm({
   }
 });
 
+// engine/src/review-paths.ts
+var DEFAULT_REVIEW_PATHS;
+var init_review_paths = __esm({
+  "engine/src/review-paths.ts"() {
+    "use strict";
+    DEFAULT_REVIEW_PATHS = [
+      "**/auth/**",
+      "auth.*",
+      "**/security/**",
+      "permissions.*",
+      "**/payment/**",
+      "**/payments/**",
+      "**/billing/**",
+      "**/migrations/**",
+      "**/migrate/**",
+      "schema.prisma",
+      "*.tf",
+      "**/k8s/**",
+      "**/helm/**",
+      "**/deploy/**"
+    ];
+  }
+});
+
 // engine/src/policy.ts
 import { existsSync as existsSync8, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join7 } from "node:path";
@@ -31286,6 +31375,8 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
+review_paths:             # a change here needs a review by an agent that did not write it; [] turns this off
+  ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"
@@ -31326,6 +31417,7 @@ var init_policy = __esm({
     init_zod();
     init_db();
     init_repo();
+    init_review_paths();
     init_types();
     DEFAULT_CLAIMS_EXEMPT = [
       "package.json",
@@ -31351,6 +31443,7 @@ var init_policy = __esm({
       })),
       protected_paths: strings.default([]),
       exempt_paths: strings.default([]),
+      review_paths: strings.default(DEFAULT_REVIEW_PATHS),
       commands: external_exports.object({ test: external_exports.string().optional(), verify: external_exports.string().optional(), worktree_setup: external_exports.string().optional() }).default({}),
       handover: external_exports.object({
         threshold: external_exports.number().gt(0).max(1).default(0.5),
@@ -31502,7 +31595,7 @@ function summarize(ev) {
       return String(p.text ?? "").replace(/\s+/g, " ").slice(0, 120);
   }
 }
-function git(e, cwd, args) {
+function git2(e, cwd, args) {
   const r = runBounded(e, cwd, "git", args, HOOK_GIT_TIMEOUT_MS);
   if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
   return r.stdout;
@@ -31514,9 +31607,9 @@ function buildTaskBody(e, v, input2, actor, auto) {
   let git_error;
   try {
     const range = `${t.base_sha}..refs/heads/${t.branch}`;
-    commits = lines(git(e, t.cwd, ["log", "--format=%h %s", range]));
-    const changed = lines(git(e, t.cwd, ["diff", "--name-only", range]));
-    const dirty = lines(git(e, t.cwd, ["status", "--porcelain"])).map((l) => l.slice(3).split(" -> ").pop());
+    commits = lines(git2(e, t.cwd, ["log", "--format=%h %s", range]));
+    const changed = lines(git2(e, t.cwd, ["diff", "--name-only", range]));
+    const dirty = lines(git2(e, t.cwd, ["status", "--porcelain"])).map((l) => l.slice(3).split(" -> ").pop());
     files = [...changed, ...dirty];
   } catch (err) {
     commits = [];
@@ -31894,27 +31987,31 @@ function runCheck(e, input2) {
   const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
   const first = runOnce(e, input2, v, command, head_sha, failedBefore);
   if (input2.step !== "verify") return first;
-  if (first.ok) return withChanges(e, v, first);
+  if (first.ok) return withChanges(e, v, first, input2.actor);
   const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second) : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second, input2.actor) : { ...second, note: TWICE_NOTE };
   }
   return failedBefore ? { ...first, note: TWICE_NOTE } : first;
 }
-function withChanges(e, v, r) {
-  let changed;
+function withChanges(e, v, r, actor) {
+  let changed, risky;
   try {
     changed = checkChanges(e, v.task);
+    risky = reviewNeeded(e, v.task);
   } catch (x) {
     if (x instanceof EngineError) return r;
     throw x;
   }
-  if (changed.length === 0) return r;
-  const note = `this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
-${listChanges(changed)}`;
-  return { ...r, checks_changed: changed, note: r.note ? `${r.note}
-${note}` : note };
+  if (risky.length > 0) requireReview(e, v.task, risky, actor);
+  const notes = [
+    ...r.note ? [r.note] : [],
+    ...changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
+${listChanges(changed)}`] : [],
+    ...risky.length ? [reviewNote(risky)] : []
+  ];
+  return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...risky.length ? { review_needed: risky } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
 function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
@@ -31951,6 +32048,7 @@ var init_checks3 = __esm({
     init_outcomes();
     init_tasks();
     init_types();
+    init_review();
     init_weakened();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
     FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
@@ -50409,8 +50507,8 @@ function forces(w) {
 function pushPart(words) {
   const at = programOf(words);
   if (/(^|\/)gh$/.test(words[at] ?? "") && words[at + 1] === "pr" && words[at + 2] === "create") return { pr: true, args: words.slice(at + 3) };
-  const git2 = gitCall(words);
-  return git2?.sub === "push" ? { pr: false, args: git2.args } : null;
+  const git3 = gitCall(words);
+  return git3?.sub === "push" ? { pr: false, args: git3.args } : null;
 }
 var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
 var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})${v.why ? `: ${v.why}` : ""}`;
@@ -51090,16 +51188,16 @@ function preCommit(e, cwd) {
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
   if (mergeHead.code === 0 && existsSync12(resolve5(toplevel, mergeHead.stdout.trim()))) return null;
-  const git2 = { session_id: "git" };
+  const git3 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
-    const verdict = checkEdit(e, open2, p, git2, false);
+    const verdict = checkEdit(e, open2, p, git3, false);
     if (!verdict.ok) refused.push(heldMessage(p, verdict.holder));
   }
   if (refused.length > 0) return refused.join("\n");
   const lost = [];
   for (const p of paths) {
-    const verdict = checkEdit(e, open2, p, git2);
+    const verdict = checkEdit(e, open2, p, git3);
     if (!verdict.ok) lost.push(heldMessage(p, verdict.holder));
   }
   return lost.length > 0 ? lost.join("\n") : null;

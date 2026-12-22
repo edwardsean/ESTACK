@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { openDb } from "./db";
 import { findRepo, type Repo } from "./repo";
+import { DEFAULT_REVIEW_PATHS } from "./review-paths";
 import { EngineError, STEP_EVIDENCE } from "./types";
 
 export interface Policy {
@@ -13,6 +14,8 @@ export interface Policy {
   task_types: Record<string, string[]>;
   protected_paths: string[];
   exempt_paths: string[];
+  /** Files whose change needs a review by another agent before the task closes (spec 21). */
+  review_paths: string[];
   commands: { test?: string; verify?: string; worktree_setup?: string };
   handover: { threshold: number; window_tokens: number };
   code_map: { enabled: boolean; exclude: string[] };
@@ -33,6 +36,7 @@ const PolicySchema = z.object({
   })),
   protected_paths: strings.default([]),
   exempt_paths: strings.default([]),
+  review_paths: strings.default(DEFAULT_REVIEW_PATHS),
   commands: z.object({ test: z.string().optional(), verify: z.string().optional(), worktree_setup: z.string().optional() }).default({}),
   handover: z.object({
     threshold: z.number().gt(0).max(1).default(0.5),
@@ -88,6 +92,8 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
+review_paths:             # a change here needs a review by an agent that did not write it; [] turns this off
+  ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"

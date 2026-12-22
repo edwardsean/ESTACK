@@ -31,7 +31,7 @@ In an estack repository (it has `.estack/policy.yaml`):
 
 In a workspace session (HQ), pass `repo` on every engine call. Outside an estack repository, follow the same flow without the engine calls: a branch of its own, focused tests, a commit, the project's full check once, then the push and the PR.
 
-No subagents on the light path, unless a read-only search would flood your context; then send it to `estack:estack-explorer`.
+No subagents on the light path, with two exceptions. A read-only search that would flood your context goes to `estack:estack-explorer`. When verify returns `review_needed`, the change touches something risky: push and open the PR, dispatch `estack:estack-code-reviewer` with the task id, the worktree path, the goal and those files, fix what it finds that is real, and record `pr` once it has approved.
 
 ## Asking
 
@@ -61,6 +61,7 @@ In a repository set up through `/estack:setup`, hooks outside the model enforce 
 
 - An edit to source needs an open task. A code task never works on the default branch.
 - A branch is pushed, and its PR opened, without a prompt once the task's `verify` passed on exactly the commit being pushed. A commit added after verify needs `run_check` with step `verify` again. Pushing into the default branch is always denied; it goes through a PR. Merge, deploy and migration need the owner's approval. The gates catch the common commands for these, not every one, so the last two rows of Asking hold even where no gate fires.
+- When the branch changes a file in the policy's `review_paths` (auth, payments, migrations and deploys by default), the engine adds a `review` step that only an agent other than the author can complete, and the task does not close without it.
 - When the branch changes CI, test configuration or scripts, or removes, skips or thins out tests, verify lists it, and the `pr` step is refused until the PR's `## Checks changed` section names each file and says why.
 - Name a gated action in one line before running it, a verified push included.
 - Treat a denial as an answer: report it and stop that line of work. Never route around a gate by rephrasing the command to slip the pattern. A gate that gets routed around is worse than no gate, because it still reports itself as passed. The owner override exists, and only the owner runs it.
