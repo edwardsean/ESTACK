@@ -2,7 +2,7 @@
 
 A small, clear change in one area takes the light path in `SKILL.md` instead: a `quick` task, focused tests, one `run_check` `verify`. This playbook is the full path.
 
-**You own the design. Plan, review, verify.** Delegate implementation. Stay in the lead.
+**You own the design. Plan, review, verify.**
 
 1. Trace the affected subsystem.
 2. `architect` for the shape.
@@ -11,7 +11,9 @@ A small, clear change in one area takes the light path in `SKILL.md` instead: a 
    - **Independent workstreams.** Disjoint files, services, or layers parallelize. Shared writes serialize.
    - **Shared mutable state.** Default to splitting the target (the **separate-before-serializing-shared-state** principle skill). Serialize only for real invariants.
    - **Smallest safe decomposition.** If one worker is best, name why.
-4. Delegate code-writing to a subagent using the `estack:poteto-agent` seat with a specific scope (file paths, named data shape and its organizing structure per **principle-model-the-domain**, a state machine over scattered booleans, a table/registry over branching, a typed model over repeated shape assumptions, chosen before the delegate writes logic, and success criteria). Pick each subagent's seat and reasoning level for the job. Start from the seat's line in `~/.claude/rules/estack-models.md` and pass `effort` on the `Agent` call, higher than the line when the job needs it. When the implementation admits multiple valid shapes (error handling, abstraction layer, test structure), delegate via the **arena** skill instead so the runners surface the alternatives and the cross-judge guards the pick. Mandatory: no skip-with-reason escape, and Laziness Protocol does not override it (the gain is review separation, not lines saved). A subagent forbidden to spawn satisfies this by owning the diff directly with the same review separation. No "standing by" reply that waits on a nested agent. Surgical edits, re-ground against the source for upstream-derived files. Port shared-primitive improvements to all consumers and verify each. Commit liberally.
+4. Write the code. One coherent change stays with one author: write it yourself, or give the whole of it to one `estack:poteto-agent` when the reading and edits would flood your context. Split it only into the independent workstreams from step 3. A brief carries file paths, the named data shape and its organizing structure per **principle-model-the-domain** (a state machine over scattered booleans, a table or registry over branching, a typed model over repeated shape assumptions), and success criteria. Start from the seat's line in `~/.claude/rules/estack-models.md`, and pass a higher `effort` when the job needs it.
+   Run a bakeoff with the **arena** skill only when the shapes are genuinely different and the choice is expensive to reverse, or the owner asks. It costs about three times a single attempt. Otherwise pick the simplest shape and record why.
+   Surgical edits, re-ground against the source for upstream-derived files. Port shared-primitive improvements to all consumers and verify each. Commit liberally.
 5. Verify on the matching surface. "Inconclusive" or wrong-surface is not a pass. Flag it.
 6. Rebase into small, ordered commits. Stack follow-ups.
    Use the **sequence-verifiable-units** principle skill, building, verifying, and committing each small unit before the next.

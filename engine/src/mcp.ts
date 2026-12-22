@@ -73,6 +73,12 @@ function resumeInstructions(handover: Handover | null, views: { repo?: string; v
 }
 
 /** The tools that change a task: without the hook's stamp they fail rather than run unguarded. */
+/** A task without its checks' output: the agent has read it once, and every later turn pays for a replay. `status` with a task_id has it all. */
+const withoutOutput = (v: TaskView) => ({ ...v, evidence: v.evidence.map((x) => {
+  const { output_tail: _tail, ...payload } = x.payload;
+  return { ...x, payload };
+}) });
+
 const TASK_CHANGING = new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
 const HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
 
@@ -334,14 +340,14 @@ export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handl
       claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), undefined, (a) => a.task_id),
 
     complete_step: tool("complete_step", (e, a: { task_id: number; step: string; evidence: z.infer<typeof evidenceSchema>; actor?: Actor }, actor) =>
-      completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), undefined, (a) => a.task_id),
+      withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), undefined, (a) => a.task_id),
 
     run_check: tool("run_check", (e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
       const check = runCheck(e, {
         task_id: a.task_id, step: a.step, actor,
         timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
       });
-      return { check, task: getTask(e, a.task_id) };
+      return { check, task: withoutOutput(getTask(e, a.task_id)) };
     }, undefined, (a) => a.task_id),
 
     handover: tool("handover", (e, a: HandoverArgs, actor) => {

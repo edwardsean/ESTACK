@@ -80,21 +80,18 @@ needs.
 **Seats.** A seat is a subagent with one job, its own tools, and its own model
 and effort. A seat inherits the session's tools, the engine's included, minus
 what its `disallowedTools` denies. Ten come from pstack (architect, three review panels, judge,
-verifier, explorer, mechanic, comment pass, general worker). Eighteen enterprise
-seats sit in five families:
+verifier, explorer, mechanic, comment pass, general worker), and one is estack's: an
+independent, read-only code reviewer.
 
-| Family | Seats |
-|---|---|
-| Product and requirements | product analyst, business analyst, PRD agent |
-| Architecture and design | system architect, API architect, database architect |
-| Engineering | backend, frontend, mobile, database, integration engineer |
-| Quality and governance | QA, security, code reviewer, performance engineer |
-| Infra and operations | DevOps, SRE, observability |
+A separate agent is for work that needs its own context: a read that would flood
+the main one, a check by someone who did not write the code, or a slice that runs
+in parallel. Knowledge is not a reason. What a security, database, API or
+operations specialist would insist on sits in twelve short **specialist guides**,
+and whoever does the work reads the one it needs.
 
 Two rules hold for every seat: a seat never runs the workflow and never approves
 its own work, and the orchestrator alone decides what runs in parallel.
-Reviewing seats can't edit files, and engineering seats work in their own git
-worktree.
+Reviewing seats can't edit files.
 
 **Independent checking.** Nothing is "done" because it compiles. Arena runs three
 independent attempts on different models and a judge scores them. Interrogate

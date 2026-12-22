@@ -198,9 +198,9 @@ Write `.claude/enterprise/governance.json`. Ask the user which change types matt
 {
   "schema": 1,
   "reviews": {
-    "architecture": { "seat": "ent-system-architect", "neverTheAuthor": true },
-    "security": { "seat": "ent-security-engineer", "neverTheAuthor": true },
-    "dba": { "seat": "ent-database-architect", "neverTheAuthor": true }
+    "architecture": { "seat": "estack-code-reviewer", "guide": "system-design", "neverTheAuthor": true },
+    "security": { "seat": "estack-code-reviewer", "guide": "security", "neverTheAuthor": true },
+    "dba": { "seat": "estack-code-reviewer", "guide": "database", "neverTheAuthor": true }
   },
   "changeTypes": {
     "cross-service-feature": {
@@ -245,7 +245,7 @@ Write `.claude/enterprise/governance.json`. Ask the user which change types matt
 
 Each review is `none`, `advisory`, or `required`. `advisory` is a plan step the orchestrator should run and may skip with a recorded reason. `required` is a plan step it must run and must report on.
 
-`neverTheAuthor` is the invariant that makes a review worth running. The seat named there must not be the seat that produced the work, and `estack:ent-security-engineer` and `estack:ent-code-reviewer` carry no write tools at all for exactly that reason.
+`neverTheAuthor` is the invariant that makes a review worth running. The seat named there must not be the seat that produced the work, and `estack:estack-code-reviewer` carries no write tools at all for exactly that reason. `guide` is the page of **specialist-guides** its brief names.
 
 Read `enforcedBy` carefully before describing any of this as a gate. `plan` means nothing outside the model stops the change, so a `required` review under `plan` is a strong instruction and not a control. Only a `hook:` entry names something enforced, and it is enforced against a command class rather than against the review itself. A change type whose only backing is `plan` still relies on the run doing what it said.
 

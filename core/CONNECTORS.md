@@ -24,7 +24,7 @@ report, so an empty path is the tell.
 
 | Dependency | Needed for | Notes |
 |---|---|---|
-| Network egress | `WebFetch` and `WebSearch` on `{{estack:ns}}:poteto-agent`, the panel seats, `{{estack:ns}}:estack-verifier`, `{{estack:ns}}:estack-explorer`, and `{{estack:ns}}:ent-integration-engineer` | Seats without those tools work fully offline |
+| Network egress | `WebFetch` and `WebSearch` on `{{estack:ns}}:poteto-agent`, the panel seats, `{{estack:ns}}:estack-verifier` and `{{estack:ns}}:estack-explorer` | Seats without those tools work fully offline |
 | `gh` or Origin's `origin` CLI | The shipping, babysit, and autopilot playbooks | Forge access is the user's own credential, never the plugin's |
 | A code review bot on the project | `skills/poteto-mode/references/bot-triage.md` | Bot-agnostic. Skip the step when there is none |
 | MCP servers for a wiki or tracker | `/prd-rules` and `/recall` when the knowledge lives outside the repo | Configure them at user or project level. Plugin seats cannot declare them, so those steps dispatch `general-purpose`, which keeps the session's MCP servers |

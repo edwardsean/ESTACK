@@ -31,11 +31,12 @@ rule below traces to A's prose it is marked as such.
 
 Both were settled before implementation and both shaped the file count.
 
-**The five families hold 18 roles, not 20.** An early reading of the diagram
-counted twenty specialist agents. Counting the five families one role at a time
-gives eighteen, and the port ships eighteen literal agent files under `agents/`,
-prefixed `ent-`. The cost is 28 model bindings to configure instead of 10, which
-is why `/setup-models` asks one question per family rather than one per seat.
+**The 18 specialist roles are guides, not agents.** The diagram's five families
+first shipped as eighteen agent files. They added about 1,700 tokens to the start
+of every session, seven were named by no playbook, and splitting one feature across them lost
+detail at each handoff. Their knowledge now sits in twelve pages under
+`skills/specialist-guides/guides/`, read by whoever does the work. One seat stayed:
+the reviewer, `{{estack:ns}}:estack-code-reviewer`, because a review needs a context that did not write the diff.
 
 **The approval gates, `/prd-rules`, and `/{{estack:ns}}:setup` were extended, not
 rebuilt.** Those three shipped earlier in this program and already covered Layer 2
@@ -79,7 +80,7 @@ the file would hijack routing.
 
 Tool integrations from this layer are documented rather than built. Claude Code ignores
 `mcpServers` from plugin-shipped agent definitions, so MCP and CLI configuration
-has to live at user or project level. `skills/enterprise-seats/SKILL.md` says so.
+has to live at user or project level.
 
 ## Layer 3, knowledge, rules, and governance
 
@@ -131,26 +132,22 @@ file, so a chain cannot rot into a route to nowhere.
 
 ## Layer 5, the specialist agents
 
-Eighteen seats in five families, each a literal agent file under `agents/`.
+One page per field under `skills/specialist-guides/guides/`, and eleven seats that
+can be handed any of them.
 
-| Family | Seats | Model and effort |
-|---|---|---|
-| Product and requirements | `{{estack:ns}}:ent-product-analyst`, `{{estack:ns}}:ent-business-analyst`, `{{estack:ns}}:ent-prd-agent` | `sonnet`, high |
-| Architecture and design | `{{estack:ns}}:ent-system-architect`, `{{estack:ns}}:ent-api-architect`, `{{estack:ns}}:ent-database-architect` | `opus`, xhigh |
-| Engineering | `{{estack:ns}}:ent-backend-engineer`, `{{estack:ns}}:ent-frontend-engineer`, `{{estack:ns}}:ent-mobile-engineer`, `{{estack:ns}}:ent-database-engineer`, `{{estack:ns}}:ent-integration-engineer` | `opus`, high |
-| Quality and governance | `{{estack:ns}}:ent-qa-engineer`, `{{estack:ns}}:ent-security-engineer`, `{{estack:ns}}:ent-code-reviewer`, `{{estack:ns}}:ent-performance-engineer` | `opus`, xhigh |
-| Infra and operations | `{{estack:ns}}:ent-devops-engineer`, `{{estack:ns}}:ent-sre`, `{{estack:ns}}:ent-observability` | `sonnet`, high |
+| Family | Guides |
+|---|---|
+| Product and requirements | `requirements.md` |
+| Architecture and design | `system-design.md`, `api-contract.md`, `database.md` |
+| Engineering | `frontend.md`, `mobile.md`, `integration.md`, `database.md` |
+| Quality and governance | `testing.md`, `security.md`, `performance.md` |
+| Infra and operations | `operations.md`, `observability.md` |
 
-**Two invariants from A**, restated in `skills/enterprise-seats/SKILL.md` and enforced in
-frontmatter. An agent never controls the overall workflow and never self-approves,
-so every seat carries `disallowedTools: [Agent]`, the reviewing seats also deny
-`Write` and `Edit`, and every seat reports the model it ran on so an independence
-check can be verified after the fact. And concurrency is the orchestrator's
+**Two invariants from A** hold for every seat. An agent never controls the overall
+workflow and never self-approves: the reviewing seats deny `Write` and `Edit`, only
+`{{estack:ns}}:poteto-agent` can dispatch, and every seat reports the model it ran on so an
+independence check can be verified after the fact. And concurrency is the orchestrator's
 decision, never the agent's, which is why worktrees come from the engine (or the dispatcher's `isolation: "worktree"` outside an estack repository) and nothing inside a seat decides what runs beside it.
-
-Tools are least-privilege per responsibility rather than uniform. Only
-`{{estack:ns}}:ent-integration-engineer` gets `WebFetch` and `WebSearch`, because its job is
-defined by a surface that lives outside the repository.
 
 A also names a skills library and engineering tool integrations at this layer. The
 skills library is the 60 skills this plugin already ships. The tool integrations

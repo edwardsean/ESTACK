@@ -7,7 +7,7 @@ with each seat's model and effort chosen per call.
 
 On top of that sits an enterprise SDLC layer: a scoped knowledge index, a
 governance policy that resolves into named review steps, twelve more playbooks,
-eighteen specialist seats in five families, PRD-to-business-rule cards, and
+twelve specialist guides, an independent reviewer, PRD-to-business-rule cards, and
 opt-in approval-gate hooks on push, deploy, and migration commands. It runs
 inside `/{{estack:ns}}:poteto-mode` rather than beside it, so there is still exactly one
 orchestration loop and one owner of the plan.
@@ -149,12 +149,12 @@ too. `estack init` also installs git `pre-commit` and `pre-push` hooks.
 ```text
 adapters/claude-code/               generated from core/, never edited by hand
   .claude-plugin/plugin.json        manifest (name estack, version 0.1.0)
-  agents/                           28 subagents: 10 estack seats, 18 ent-* seats
-  skills/                           63 skills
+  agents/                           11 subagents, called seats
+  skills/                           65 skills
     poteto-mode/playbooks/          34 playbooks, 12 of them enterprise
     principle-*/                    24 principle leaves
-    estack-seats/, enterprise-seats/, enterprise-gates/
-                                    the three Qoder rules, now on-demand skills
+    estack-seats/, enterprise-gates/   Qoder rules, now on-demand skills
+    specialist-guides/              12 pages of specialist knowledge, read when needed
   hooks/hooks.json                  PreToolUse, PostToolUse, SessionStart, UserPromptSubmit, Stop, SubagentStop
   hooks/scripts/estack-hook.sh      the one entry point for every hook; runs engine/estack.mjs
   docs/guide/                       the 10-page user guide

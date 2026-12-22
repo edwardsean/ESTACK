@@ -55,6 +55,7 @@ Each role is a **seat**, and each seat is one plugin subagent with its own brief
 | Proving a slice, a PR, or a claimed fix | `estack:estack-verifier` |
 | Read-only walkthrough or history read | `estack:estack-explorer` |
 | Renames and codemod sweeps | `estack:estack-mechanic` |
+| Reviewing a diff nobody on it wrote | `estack:estack-code-reviewer` |
 | The comment pass | `estack:comment-sicko` |
 
 The chat that receives `/poteto-mode` runs the playbook itself. Do not dispatch `estack:poteto-agent` to run the playbook. Routed workflow skills (`interrogate`, `swarm`, `arena`) name their own seats. Respect them.
@@ -88,7 +89,7 @@ Work the steps in order. Most tasks leave the loop early, and naming the step yo
 3. **Retrieve knowledge.** Derive a query from the class plus the touched services and read only the matching entries in `.claude/enterprise/knowledge/index.md`. Scoped retrieval, not bulk loading. A repository with no index has no knowledge store, and inferring one from the file tree is a guess wearing a context window.
 4. **Load rules and principles.** The enterprise cards at `.claude/skills/enterprise-*/SKILL.md` for this domain, plus the principles in `references/principles.md` that the task triggers, plus `.claude/enterprise/governance.json` resolved into named gates on the plan. Resolve governance here, before anything is delegated, because a review discovered afterwards is a review that gets skipped.
 5. **Select playbooks.** Match the class to a chain below, then open each playbook the chain names.
-6. **Pick specialist agents.** One seat per step, chosen from the roster in the **enterprise-seats** skill, with the estack seats above still available for the work they already own.
+6. **Pick the guide, then the seat.** Knowledge comes from the one specialist guide the step needs, listed in `../specialist-guides/SKILL.md`. A separate seat is for work that needs its own context: a read that would flood yours, an independent review or check, or a slice that runs in parallel.
 7. **Decide sequential versus parallel.** Parallel only when the tasks are independent, meaning different services, contracts already fixed, and no shared migration. Anything sharing a schema, a deployable, or a branch runs in order.
 8. **Decide the shape of the fan-out.** Orchestrator alone for most work, **swarm** for many independent slices of one large job, **arena** for a contested design that needs competing attempts.
 9. **Delegate.** Every brief carries a context packet per the rule below, the goal, the done predicate, and the seat.

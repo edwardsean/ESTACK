@@ -1,12 +1,12 @@
 ---
 name: setup-models
-description: Configure which model each estack and enterprise seat runs on, and at what reasoning effort. Writes {{estack:models_file}}, one line per seat, which the orchestrator reads to pass model and effort on every Agent call that dispatches a seat. Use for /setup-models, "configure estack models", "estack budget", "configure enterprise seats", or changing estack's model choices.
+description: Configure which model each estack seat runs on, and at what reasoning effort. Writes {{estack:models_file}}, one line per seat, which the orchestrator reads to pass model and effort on every Agent call that dispatches a seat. Use for /setup-models, "configure estack models", "estack budget", or changing estack's model choices.
 ---
 # Setup estack
 
 estack routes work to seats, and a seat is a plugin subagent registered as `{{estack:ns}}:<seat>`. Each seat's agent file carries a default `model` and `effort`. Claude Code's `Agent` tool also takes `model` and `effort` per call, and a per-call value wins over the frontmatter. So changing a seat's model means writing a line the dispatcher reads, not editing the plugin.
 
-Twenty-eight seats ship with this plugin. Ten are estack's, routed by skills. Eighteen more are the enterprise roster, routed by the `/{{estack:ns}}:poteto-mode` orchestration loop. Both kinds are configured the same way here, and a repository that never runs an enterprise chain can skip those five family questions entirely.
+Eleven seats ship with this plugin, routed by skills and by the `/{{estack:ns}}:poteto-mode` orchestration loop. Specialist knowledge is not a seat: it lives in the **specialist-guides** skill and goes to whichever seat does the work.
 
 This skill writes one file, `{{estack:models_file}}`. Claude Code loads every `.md` file in `~/.claude/rules/` into each new session, so the seat lines are already in context when a skill dispatches. Every dispatching skill follows the same rule: find the seat's line, pass its `model` and `effort` on the `Agent` call, and when there is no line, pass neither and let the frontmatter decide.
 
@@ -23,32 +23,8 @@ This skill writes one file, `{{estack:models_file}}`. Claude Code loads every `.
 | Verification and swarm workers | `{{estack:ns}}:estack-verifier` | `sonnet` | high |
 | Read-only understanding | `{{estack:ns}}:estack-explorer` | `haiku` | medium |
 | Mechanical bulk edits | `{{estack:ns}}:estack-mechanic` | `sonnet` | medium |
+| Independent code review, read-only | `{{estack:ns}}:estack-code-reviewer` | `opus` | xhigh |
 | Comment review | `{{estack:ns}}:comment-sicko` | `sonnet` | high |
-
-### Enterprise roster
-
-Eighteen more seats in five families, dispatched by the `/poteto-mode` orchestration loop rather than by a skill of their own. The roster and its invariants live in the **enterprise-seats** skill. Ask about these once per family, not once per seat, because a family shares a responsibility boundary and a user routing one of them almost always routes the rest the same way.
-
-| Role | Seat agent | Plugin default model | Default effort |
-|---|---|---|---|
-| Requirements | `{{estack:ns}}:ent-product-analyst` | `sonnet` | high |
-| Business rules | `{{estack:ns}}:ent-business-analyst` | `sonnet` | high |
-| PRD authoring | `{{estack:ns}}:ent-prd-agent` | `sonnet` | high |
-| System shape | `{{estack:ns}}:ent-system-architect` | `opus` | xhigh |
-| API contracts | `{{estack:ns}}:ent-api-architect` | `opus` | xhigh |
-| Schema and migrations | `{{estack:ns}}:ent-database-architect` | `opus` | xhigh |
-| Service implementation | `{{estack:ns}}:ent-backend-engineer` | `opus` | high |
-| Web surface | `{{estack:ns}}:ent-frontend-engineer` | `opus` | high |
-| Mobile client | `{{estack:ns}}:ent-mobile-engineer` | `opus` | high |
-| Data access layer | `{{estack:ns}}:ent-database-engineer` | `opus` | high |
-| Cross-service glue | `{{estack:ns}}:ent-integration-engineer` | `opus` | high |
-| Test design and execution | `{{estack:ns}}:ent-qa-engineer` | `opus` | xhigh |
-| Security assessment, read-only | `{{estack:ns}}:ent-security-engineer` | `opus` | xhigh |
-| Independent code review, read-only | `{{estack:ns}}:ent-code-reviewer` | `opus` | xhigh |
-| Measurement and budgets | `{{estack:ns}}:ent-performance-engineer` | `opus` | xhigh |
-| Pipeline and infrastructure | `{{estack:ns}}:ent-devops-engineer` | `sonnet` | high |
-| Incident system view | `{{estack:ns}}:ent-sre` | `sonnet` | high |
-| Logs, metrics, traces | `{{estack:ns}}:ent-observability` | `sonnet` | high |
 
 ## Steps
 
@@ -82,17 +58,7 @@ For the panel bucket, explain the tradeoff before asking. Three seats on three d
 
 For the judge, recommend a model that differs from the one the user usually chats on, since the judge defaults to `inherit` and an `inherit` judge is the parent model grading its own panel.
 
-Then five more questions, one per enterprise family:
-
-- Product and requirements (`{{estack:ns}}:ent-product-analyst`, `{{estack:ns}}:ent-business-analyst`, `{{estack:ns}}:ent-prd-agent`)
-- Architecture and design (`{{estack:ns}}:ent-system-architect`, `{{estack:ns}}:ent-api-architect`, `{{estack:ns}}:ent-database-architect`)
-- Engineering (`{{estack:ns}}:ent-backend-engineer`, `{{estack:ns}}:ent-frontend-engineer`, `{{estack:ns}}:ent-mobile-engineer`, `{{estack:ns}}:ent-database-engineer`, `{{estack:ns}}:ent-integration-engineer`)
-- Quality and governance (`{{estack:ns}}:ent-qa-engineer`, `{{estack:ns}}:ent-security-engineer`, `{{estack:ns}}:ent-code-reviewer`, `{{estack:ns}}:ent-performance-engineer`)
-- Infra and operations (`{{estack:ns}}:ent-devops-engineer`, `{{estack:ns}}:ent-sre`, `{{estack:ns}}:ent-observability`)
-
-Ask each family as one question with one answer applied to every seat in it, and offer "split this family" as an option so a user who wants `{{estack:ns}}:ent-code-reviewer` on a different model than `{{estack:ns}}:ent-qa-engineer` can say so instead of editing the file afterwards. Skip a family the repository will never dispatch, and say which ones you skipped.
-
-One independence note matters more than the rest. Where the governance policy requires a review, `{{estack:ns}}:ent-code-reviewer` and `{{estack:ns}}:ent-security-engineer` should not sit on the same model as the engineering seats whose work they review, because a model grades its own output generously. Say that before asking the quality family, and record what the user chose.
+For the reviewer (`{{estack:ns}}:estack-code-reviewer`), recommend a model that differs from the one that writes the code, because a model grades its own output generously. Say that before asking, and record what the user chose.
 
 Ask about effort separately, once, as a budget:
 
@@ -108,7 +74,7 @@ Every model token you are about to write is `inherit` or an alias the `Agent` to
 
 ### 5. Write the rule
 
-Write `{{estack:models_file}}` with no frontmatter. Overwrite the whole file so re-runs stay idempotent. One line per seat, `<seat>: <model> <effort>`, with the seat name as its agent file names it, no `{{estack:ns}}:` prefix. Omit a seat the user left on its plugin default, including a whole enterprise family the repository will never dispatch. A shorter file is a truer one, and an omitted seat runs on its frontmatter.
+Write `{{estack:models_file}}` with no frontmatter. Overwrite the whole file so re-runs stay idempotent. One line per seat, `<seat>: <model> <effort>`, with the seat name as its agent file names it, no `{{estack:ns}}:` prefix. Omit a seat the user left on its plugin default. A shorter file is a truer one, and an omitted seat runs on its frontmatter.
 
 ```markdown
 # estack model configuration for Claude Code
@@ -128,38 +94,20 @@ estack-judge: <model> <effort>
 estack-verifier: <model> <effort>
 estack-explorer: <model> <effort>
 estack-mechanic: <model> <effort>
+estack-code-reviewer: <model> <effort>
 comment-sicko: <model> <effort>
-
-ent-product-analyst: <model> <effort>
-ent-business-analyst: <model> <effort>
-ent-prd-agent: <model> <effort>
-ent-system-architect: <model> <effort>
-ent-api-architect: <model> <effort>
-ent-database-architect: <model> <effort>
-ent-backend-engineer: <model> <effort>
-ent-frontend-engineer: <model> <effort>
-ent-mobile-engineer: <model> <effort>
-ent-database-engineer: <model> <effort>
-ent-integration-engineer: <model> <effort>
-ent-qa-engineer: <model> <effort>
-ent-security-engineer: <model> <effort>
-ent-code-reviewer: <model> <effort>
-ent-performance-engineer: <model> <effort>
-ent-devops-engineer: <model> <effort>
-ent-sre: <model> <effort>
-ent-observability: <model> <effort>
 
 Swarm workers: <seat, default estack-verifier>
 Panel diversity: <three distinct models | two distinct models | one model, three samples>
 Judge independence from the parent model: <different model, same vendor | same model, does not hold | unknown>
-Reviewer independence from the engineering seats: <different model, same vendor | same model, does not hold | not configured>
+Reviewer independence from the implementation seat: <different model, same vendor | same model, does not hold | not configured>
 ```
 
 The `# defaults: 3` line marks this schema version. Version 3 is the first to carry an effort token, and the first written for Claude Code. Never put these lines in `CLAUDE.md`, which is project-scoped and committed.
 
 ### 6. Confirm
 
-Tell the user what was written and where, and that it applies to new sessions, since Claude Code loads `~/.claude/rules/` when a session starts. In a session that is already open, the orchestrator can read the file directly, so an edit applies to the next dispatch once it is read. Name the seats left on plugin defaults, and the enterprise families skipped entirely, since a skipped family is the difference between "on its default" and "this repo will never dispatch it".
+Tell the user what was written and where, and that it applies to new sessions, since Claude Code loads `~/.claude/rules/` when a session starts. In a session that is already open, the orchestrator can read the file directly, so an edit applies to the next dispatch once it is read. Name the seats left on plugin defaults.
 
 State plainly what independence holds. A judge on a different model than the parent is a different model from the same vendor, not the cross-vendor judge upstream pstack asks for, and a judge on the same model is no independence at all. Say the same about the reviewer seats, because an enterprise chain leans on that independence for every review its governance policy requires.
 

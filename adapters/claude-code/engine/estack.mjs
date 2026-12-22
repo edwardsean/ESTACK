@@ -49750,7 +49750,7 @@ function toolHandlers(cwd, deps = {}) {
       return { allowed: { task_id: a.task_id, path: a.path } };
     }),
     claim_symbol: tool("claim_symbol", (e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id),
-    complete_step: tool("complete_step", (e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), void 0, (a) => a.task_id),
+    complete_step: tool("complete_step", (e, a, actor) => withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), void 0, (a) => a.task_id),
     run_check: tool("run_check", (e, a, actor) => {
       const check2 = runCheck(e, {
         task_id: a.task_id,
@@ -49758,7 +49758,7 @@ function toolHandlers(cwd, deps = {}) {
         actor,
         timeout_ms: a.timeout_sec !== void 0 ? a.timeout_sec * 1e3 : void 0
       });
-      return { check: check2, task: getTask(e, a.task_id) };
+      return { check: check2, task: withoutOutput(getTask(e, a.task_id)) };
     }, void 0, (a) => a.task_id),
     handover: tool("handover", (e, a, actor) => {
       const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
@@ -49845,7 +49845,7 @@ function createServer(cwd, deps = {}) {
 async function serveStdio(cwd) {
   await createServer(cwd).connect(new StdioServerTransport());
 }
-var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, IN_CHILD;
+var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, withoutOutput, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, IN_CHILD;
 var init_mcp2 = __esm({
   "engine/src/mcp.ts"() {
     "use strict";
@@ -49877,6 +49877,10 @@ var init_mcp2 = __esm({
     text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
+    withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
+      const { output_tail: _tail, ...payload } = x.payload;
+      return { ...x, payload };
+    }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
     HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
     codeToolDef = (argName, description, argHelp) => ({
