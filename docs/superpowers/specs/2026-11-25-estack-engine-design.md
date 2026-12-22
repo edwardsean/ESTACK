@@ -1506,3 +1506,22 @@ Removing or merging seats (the 18 enterprise seats cost about 2,500 tokens per t
 ### Done when
 
 The engine and generator tests pass, `check:claude` passes, a session with the plugin and `/estack:poteto-mode` starts with no more than about 6,000 tokens over a plain one, and the same six-task test, re-run for the estack arm, passes 12 of 12 at a cost and time much closer to the plain arm.
+
+## 19. Trusting a verify (amendment 6)
+
+*Added 2026-12-22, approved by the owner after a review of the light path.*
+
+### Why
+
+Three things let a push through on a `verify` that proved less than it said, each reproduced in a throwaway repository:
+
+- A new file the agent forgot to `git add` was there for the check and missing from the pushed commit.
+- The gate took the newest passing run, so a commit that failed, failed, passed and failed again could be pushed.
+- A flaky check had no rule. In two of the twelve light-path runs of section 18's re-run, verify failed on timing tests and the agent waited 35 to 45 minutes for a quieter machine.
+
+### What changes
+
+- **Untracked files.** `verify` refuses to run while git lists an untracked file it does not ignore, and names the files. This replaces ruling R7. Untracked files under `.estack/` do not count, since agents may not commit the policy. Ignored files and stale build output can still make a check pass: only a clean checkout in CI rules that out.
+- **The newest run on a commit wins.** A push is denied when a newer `verify` failed on the commit that passed. This replaces "a failing run undoes nothing" in section 17.6. The step stays `done`.
+- **One rerun.** The engine runs the first failed `verify` on a commit once more. It does not when the run timed out, HEAD moved, or the run left the checkout changed. Both runs are evidence, and a pass on a commit that also failed is marked `flaky`. The rerun doubles the time of a real failure.
+- **After a second failure** the result tells the agent to diagnose once, then fix or report, and never to wait on load or weaken the check. The engine does not enforce this: an agent can still call `run_check` until it passes, and that pass is marked `flaky`.

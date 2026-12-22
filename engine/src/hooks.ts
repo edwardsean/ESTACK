@@ -251,6 +251,8 @@ const mainSessionOnly = (action: string) =>
 
 /** The message both push gates give for a commit other than the verified one (spec 17.6). */
 export const changedCommit = (sha: string) => `commit ${sha} was added after verify; run run_check with step verify again`;
+export const failedVerify = (id: number, sha: string) =>
+  `the newest verify of task #${id} failed on ${sha}, after one that passed; find out why, then run run_check with step verify again`;
 /** The message both push gates give for a push into the default branch. */
 export const intoDefault = (main: string) => `pushing into ${main} goes through a PR; push the feature branch and open its PR`;
 
@@ -321,6 +323,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   const sha = head.code === 0 ? head.stdout.trim() : null;
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
+  if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
   if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);

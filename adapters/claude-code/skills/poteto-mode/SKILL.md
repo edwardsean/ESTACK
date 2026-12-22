@@ -25,7 +25,7 @@ In an estack repository (it has `.estack/policy.yaml`):
 1. Call `start_task` with `type: "quick"`, a title, the goal, a done_check, and `area` (the folder the change touches). Started on the default branch, it gets its own branch and worktree: `cd` into the worktree its result names and work there.
 2. Edit. While you work, run only the focused tests for what you changed.
 3. Strip the slop from the diff (narrating comments, unsupported guards, dead compatibility paths, unrelated edits), then commit.
-4. Call `run_check` with step `verify`, once. It runs the full check, so do not run the full suite yourself before it. If it fails, fix, commit, and run it again.
+4. Call `run_check` with step `verify`, once. It runs the full check, so do not run the full suite yourself before it. The engine reruns a first failure once by itself. If it still fails, diagnose once: fix and commit what your change caused, and otherwise report the failing check and stop. Never wait on machine load or weaken a check to get a pass. If the result says `flaky`, say so in the PR.
 5. Push the branch and open its PR, each as a command of its own (`git push -u origin <branch>`, then `gh pr create --fill`, since a bare `gh pr create` refuses to run without a terminal). Both run without asking once verify passed on that commit, so name them in one line and run them.
 6. Record `pr` with `complete_step` and evidence `{kind: "pr", url}`. That closes the task.
 

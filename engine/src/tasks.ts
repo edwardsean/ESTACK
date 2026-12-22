@@ -68,22 +68,26 @@ export function runBounded(e: Engine, cwd: string, file: string, args: string[],
   return r;
 }
 
-export interface PushReadiness { task: Task | null; verify: "none" | "skipped" | "verified"; verified_head: string | null }
+export interface PushReadiness { task: Task | null; verify: "none" | "skipped" | "verified" | "failed"; verified_head: string | null }
 
 /**
  * The one push-readiness rule shared by the Bash gate and the pre-push hook: the newest open or done task on `branch`,
  * and its verify state. `verified` when a verify run passed, with `verified_head` the commit its newest passing run
- * tested; `skipped` when the owner skipped the step; else `none`.
+ * tested; `failed` when a newer run failed on that same commit; `skipped` when the owner skipped the step; else `none`.
  */
 export function pushReadiness(e: Engine, branch: string): PushReadiness {
   const task = (e.db.prepare("SELECT * FROM tasks WHERE branch = ? AND status IN ('open','done') ORDER BY id DESC LIMIT 1")
     .get(branch) as unknown as Task | undefined) ?? null;
   if (!task) return { task: null, verify: "none", verified_head: null };
-  const passed = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1")
-    .get(task.id) as { payload_json: string } | undefined;
+  const passed = e.db.prepare("SELECT id, payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1")
+    .get(task.id) as { id: number; payload_json: string } | undefined;
   if (passed) {
     const head = (JSON.parse(passed.payload_json) as { head_sha?: unknown }).head_sha;
-    return { task, verify: "verified", verified_head: typeof head === "string" ? head : null };
+    if (typeof head !== "string") return { task, verify: "verified", verified_head: null };
+    const failed = e.db.prepare(
+      "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 0 AND id > ? AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1",
+    ).get(task.id, passed.id, head);
+    return { task, verify: failed ? "failed" : "verified", verified_head: head };
   }
   const step = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id) as { status: string } | undefined;
   return { task, verify: step?.status === "skipped" ? "skipped" : "none", verified_head: null };

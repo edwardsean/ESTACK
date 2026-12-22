@@ -30506,10 +30506,14 @@ function runBounded(e, cwd, file2, args, timeoutMs = EVIDENCE_TIMEOUT_MS) {
 function pushReadiness(e, branch) {
   const task = e.db.prepare("SELECT * FROM tasks WHERE branch = ? AND status IN ('open','done') ORDER BY id DESC LIMIT 1").get(branch) ?? null;
   if (!task) return { task: null, verify: "none", verified_head: null };
-  const passed = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1").get(task.id);
+  const passed = e.db.prepare("SELECT id, payload_json FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 1 ORDER BY id DESC LIMIT 1").get(task.id);
   if (passed) {
     const head = JSON.parse(passed.payload_json).head_sha;
-    return { task, verify: "verified", verified_head: typeof head === "string" ? head : null };
+    if (typeof head !== "string") return { task, verify: "verified", verified_head: null };
+    const failed = e.db.prepare(
+      "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND ok = 0 AND id > ? AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1"
+    ).get(task.id, passed.id, head);
+    return { task, verify: failed ? "failed" : "verified", verified_head: head };
   }
   const step = e.db.prepare("SELECT status FROM steps WHERE task_id = ? AND name = 'verify'").get(task.id);
   return { task, verify: step?.status === "skipped" ? "skipped" : "none", verified_head: null };
@@ -31708,6 +31712,23 @@ function assertRunnable(v, step) {
   if (v.next?.name === step || step === "verify" && verifyDone(v)) return;
   throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
 }
+function notCommitted(e, cwd) {
+  const r = runBounded(e, cwd, "git", ["status", "--porcelain", "--untracked-files=normal"]);
+  if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${cwd}: ${r.stderr.trim()}`);
+  const lines2 = r.stdout.split("\n").filter((l) => l !== "");
+  if (lines2.some((l) => !l.startsWith("?? "))) {
+    return `the worktree ${cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`;
+  }
+  const files = lines2.map((l) => l.slice(3)).filter((f) => !f.startsWith(".estack/"));
+  if (files.length === 0) return null;
+  const more = files.length > 10 ? ` and ${files.length - 10} more` : "";
+  return `the worktree ${cwd} has untracked files a push would leave out: ${files.slice(0, 10).join(", ")}${more}; commit the ones the change needs, and delete the ones you made and don't need or add them to .gitignore`;
+}
+function failedOn(e, task_id, head) {
+  return head !== null && e.db.prepare(
+    "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1"
+  ).get(task_id, head) !== void 0;
+}
 function runCheck(e, input2) {
   const v = getTask(e, input2.task_id);
   assertRunnable(v, input2.step);
@@ -31721,14 +31742,8 @@ function runCheck(e, input2) {
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
   if (input2.step === "verify") {
-    const dirty = runBounded(e, v.task.cwd, "git", ["status", "--porcelain", "--untracked-files=no"]);
-    if (dirty.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${v.task.cwd}: ${dirty.stderr.trim()}`);
-    if (dirty.stdout.trim() !== "") {
-      throw new EngineError(
-        "BAD_EVIDENCE",
-        `the worktree ${v.task.cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`
-      );
-    }
+    const dirty = notCommitted(e, v.task.cwd);
+    if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
     ensureDuplicateCheck(e, v.task.id);
     const open2 = openDuplicates(e, v.task.id);
     if (open2.length > 0) {
@@ -31739,8 +31754,18 @@ function runCheck(e, input2) {
       );
     }
   }
-  const head = runBounded(e, v.task.cwd, "git", ["rev-parse", "HEAD"]);
-  const head_sha = head.code === 0 ? head.stdout.trim() : null;
+  const head_sha = headOf(e, v.task.cwd);
+  const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
+  const first = runOnce(e, input2, v, command, head_sha, failedBefore);
+  if (input2.step !== "verify" || first.ok) return first;
+  const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
+  if (again) {
+    const second = runOnce(e, input2, v, command, head_sha, true);
+    return second.ok ? second : { ...second, note: TWICE_NOTE };
+  }
+  return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+}
+function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
   const result = {
     ok: r.code === 0 && !r.timedOut,
@@ -31749,6 +31774,7 @@ function runCheck(e, input2) {
     duration_ms: r.durationMs,
     output_tail: (r.stdout + r.stderr).slice(-4e3)
   };
+  if (result.ok && failedBefore) result.flaky = true;
   const closed = tx(e, () => {
     const cur = getTask(e, input2.task_id);
     assertRunnable(cur, input2.step);
@@ -31763,9 +31789,9 @@ function runCheck(e, input2) {
   });
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  return result;
+  return result.flaky ? { ...result, note: FLAKY_NOTE } : result;
 }
-var DEFAULT_CHECK_TIMEOUT_MS, verifyDone;
+var DEFAULT_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, verifyDone, headOf;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
@@ -31775,7 +31801,13 @@ var init_checks3 = __esm({
     init_tasks();
     init_types();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
+    FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
+    TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
     verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
+    headOf = (e, cwd) => {
+      const r = runBounded(e, cwd, "git", ["rev-parse", "HEAD"]);
+      return r.code === 0 ? r.stdout.trim() : null;
+    };
   }
 });
 
@@ -49781,7 +49813,7 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
-        description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs a passing verify on the pushed commit.",
+        description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result.",
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
       },
       handover: {
@@ -50228,6 +50260,7 @@ var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_i
 var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})${v.why ? `: ${v.why}` : ""}`;
 var mainSessionOnly = (action) => `${action} runs only from the main session, with the owner's approval; report back to the orchestrator instead`;
 var changedCommit = (sha) => `commit ${sha} was added after verify; run run_check with step verify again`;
+var failedVerify = (id, sha) => `the newest verify of task #${id} failed on ${sha}, after one that passed; find out why, then run run_check with step verify again`;
 var intoDefault = (main2) => `pushing into ${main2} goes through a PR; push the feature branch and open its PR`;
 function logOnce(e, ev, kind, taskId, payload) {
   const id = ev.tool_use_id;
@@ -50286,6 +50319,7 @@ function pushGate(e, ev, command, v) {
   const sha = head.code === 0 ? head.stdout.trim() : null;
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
+  if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
   if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
   if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
   if (main2 === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
@@ -50947,7 +50981,8 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (!r.task) return `no estack task for branch ${b}`;
   if (r.verify === "skipped") return null;
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
-  return localSha === r.verified_head ? null : changedCommit(localSha);
+  if (localSha !== r.verified_head) return changedCommit(localSha);
+  return r.verify === "failed" ? failedVerify(r.task.id, localSha) : null;
 }
 
 // engine/src/cli.ts
@@ -51311,9 +51346,10 @@ function dispatch(cmd, rest, io) {
       const step = need(opt, "step");
       const timeout_ms = opt.timeout !== void 0 ? num(opt.timeout, "--timeout") * 1e3 : void 0;
       const r = runCheck(openEngine(io.cwd), { task_id, step, actor: CLI_ACTOR, timeout_ms });
-      io.out(`${r.ok ? "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)
+      io.out(`${r.ok ? r.flaky ? "ok, flaky" : "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)
 `);
       if (r.output_tail) io.out(r.output_tail.endsWith("\n") ? r.output_tail : r.output_tail + "\n");
+      if (r.note) io.out(r.note + "\n");
       return r.ok ? 0 : 3;
     }
     case "skip": {

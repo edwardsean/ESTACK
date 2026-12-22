@@ -6,7 +6,13 @@ import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type Tas
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
-export interface CheckResult { ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string }
+/** `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
+export interface CheckResult {
+  ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; flaky?: true; note?: string;
+}
+
+const FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
+const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
 
 /**
  * Whether the check may run: the step is next, or it is a `verify` already done, which runs again as often as needed
@@ -20,8 +26,41 @@ function assertRunnable(v: TaskView, step: string): void {
 const verifyDone = (v: TaskView): boolean => v.steps.some((s) => s.name === "verify" && s.status === "done");
 
 /**
+ * What keeps the checkout from being its HEAD commit, or null: changed tracked files, or untracked files git does not
+ * ignore, which the check would see and the push would leave out. estack's own untracked files don't count, since
+ * agents may not commit the policy.
+ */
+function notCommitted(e: Engine, cwd: string): string | null {
+  // An explicit mode, so a status.showUntrackedFiles setting cannot hide them.
+  const r = runBounded(e, cwd, "git", ["status", "--porcelain", "--untracked-files=normal"]);
+  if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${cwd}: ${r.stderr.trim()}`);
+  const lines = r.stdout.split("\n").filter((l) => l !== "");
+  if (lines.some((l) => !l.startsWith("?? "))) {
+    return `the worktree ${cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`;
+  }
+  const files = lines.map((l) => l.slice(3)).filter((f) => !f.startsWith(".estack/"));
+  if (files.length === 0) return null;
+  const more = files.length > 10 ? ` and ${files.length - 10} more` : "";
+  return `the worktree ${cwd} has untracked files a push would leave out: ${files.slice(0, 10).join(", ")}${more}; `
+    + "commit the ones the change needs, and delete the ones you made and don't need or add them to .gitignore";
+}
+
+const headOf = (e: Engine, cwd: string): string | null => {
+  const r = runBounded(e, cwd, "git", ["rev-parse", "HEAD"]);
+  return r.code === 0 ? r.stdout.trim() : null;
+};
+
+/** Whether a verify run of the task failed on this commit. */
+function failedOn(e: Engine, task_id: number, head: string | null): boolean {
+  return head !== null && e.db.prepare(
+    "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1",
+  ).get(task_id, head) !== undefined;
+}
+
+/**
  * Run the policy command for a test/verify step ourselves, record the result, and mark the step done only on success.
- * A verify run on a step already done only records its evidence: a failure undoes nothing.
+ * A verify run on a step already done only records its evidence, and the push gate goes by the newest run on a commit.
+ * The first failed verify on a commit is run once more, unless it timed out or left the checkout different from that commit.
  */
 export function runCheck(e: Engine, input: { task_id: number; step: string; actor: Actor; timeout_ms?: number }): CheckResult {
   const v = getTask(e, input.task_id);
@@ -38,13 +77,9 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
   if (input.step === "verify") {
-    // Verify records HEAD as the commit it tested, so tracked files must match it; untracked files don't count (ruling R7).
-    const dirty = runBounded(e, v.task.cwd, "git", ["status", "--porcelain", "--untracked-files=no"]);
-    if (dirty.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${v.task.cwd}: ${dirty.stderr.trim()}`);
-    if (dirty.stdout.trim() !== "") {
-      throw new EngineError("BAD_EVIDENCE",
-        `the worktree ${v.task.cwd} has uncommitted changes to tracked files; commit or stash them first, so verify tests the commit it records`);
-    }
+    // Verify records HEAD as the commit it tested, so the checkout must match it.
+    const dirty = notCommitted(e, v.task.cwd);
+    if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
     ensureDuplicateCheck(e, v.task.id);
     const open = openDuplicates(e, v.task.id);
     if (open.length > 0) {
@@ -54,9 +89,22 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
         `task #${v.task.id} has possible duplicates: ${list}; remove the copy and commit, or have an agent other than the author call dismiss_duplicate with a reason`);
     }
   }
-  const head = runBounded(e, v.task.cwd, "git", ["rev-parse", "HEAD"]);
-  const head_sha = head.code === 0 ? head.stdout.trim() : null;
+  const head_sha = headOf(e, v.task.cwd);
+  const failedBefore = input.step === "verify" && failedOn(e, input.task_id, head_sha);
+  const first = runOnce(e, input, v, command, head_sha, failedBefore);
+  if (input.step !== "verify" || first.ok) return first;
+  const again = !failedBefore && !first.timed_out && head_sha !== null
+    && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
+  if (again) {
+    const second = runOnce(e, input, v, command, head_sha, true);
+    return second.ok ? second : { ...second, note: TWICE_NOTE };
+  }
+  return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+}
 
+/** One run of the command, recorded as evidence. `failedBefore`: a pass is flaky. */
+function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor; timeout_ms?: number }, v: TaskView,
+  command: string, head_sha: string | null, failedBefore: boolean): CheckResult {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
   const result: CheckResult = {
     ok: r.code === 0 && !r.timedOut,
@@ -65,6 +113,7 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
     duration_ms: r.durationMs,
     output_tail: (r.stdout + r.stderr).slice(-4000),
   };
+  if (result.ok && failedBefore) result.flaky = true;
   const closed = tx(e, () => {
     // Re-check under the write lock: the task may have moved while the command ran.
     // Another run may have finished the step in the meantime: then this one only adds its evidence.
@@ -81,5 +130,5 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
   });
   if (closed) removeOnClose(e, input.task_id);
   recordOutcomes(e, { remote: false });
-  return result;
+  return result.flaky ? { ...result, note: FLAKY_NOTE } : result;
 }

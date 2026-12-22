@@ -9,7 +9,7 @@ import { recordOverride, skipStep } from "../src/owner";
 import { initRepo } from "../src/policy";
 import { realExec, type Exec } from "../src/exec";
 import { preCommit, prePush } from "../src/githooks";
-import { logEvent, startTask } from "../src/tasks";
+import { insertEvidence, logEvent, startTask } from "../src/tasks";
 import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
 import { EngineError } from "../src/types";
@@ -1151,6 +1151,26 @@ describe("workers and the push check", () => {
       expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
       e.db.close();
       expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "c2" }))).toBe("allow");
+    });
+
+    test("a later failed verify on the same commit denies the push until one passes again", () => {
+      const { dir, id, head } = feature();
+      const record = (ok: boolean, sha: string) => {
+        const e = openEngine(dir, deps);
+        insertEvidence(e, id, "verify", "command", ok, { head_sha: sha }, { session_id: S });
+        e.db.close();
+      };
+      record(false, head);
+      const r = bash(dir, "git push origin feat/x", { tool_use_id: "f1" });
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain(`the newest verify of task #${id} failed on ${head}`);
+      expect(payloads(dir, "gate_denied")).toEqual([
+        { task_id: id, tool_use_id: "f1", action: "git_push", command: "git push origin feat/x", reason: "unverified" }]);
+      record(true, head);
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "f2" }))).toBe("allow");
+      // A failure on another commit says nothing about this one.
+      record(false, "0".repeat(39) + "1");
+      expect(decision(bash(dir, "git push origin feat/x", { tool_use_id: "f3" }))).toBe("allow");
     });
 
     test("no verify is denied as unverified; an owner override makes it a prompt", () => {
