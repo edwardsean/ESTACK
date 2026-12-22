@@ -40,12 +40,12 @@ function setup(type = "quick", edit: (yaml: string) => string = (y) => y) {
   };
 }
 
-describe("risky changes need a review", () => {
-  test("a quick task that touches auth gets a review step, which only another agent can complete", () => {
+describe("every code change needs a review", () => {
+  test("a quick task gets a review step, which only another agent can complete", () => {
     const t = setup();
-    t.commit({ "src/auth/login.ts": "1", "src/auth/login.test.ts": "1", "src/auth/README.md": "1" });
+    t.commit({ "src/login.ts": "1", "src/login.test.ts": "1", "README.md": "1", "package-lock.json": "{}" });
     const r = t.verify();
-    expect(r.review_needed).toEqual([{ file: "src/auth/login.ts", why: "matches **/auth/** in review_paths" }]);
+    expect(r.review_needed).toEqual([{ file: "src/login.ts", why: "changed" }]);
     expect(r.note).toContain("estack-code-reviewer");
     expect(t.steps()).toEqual(["verify:done", "review:pending", "pr:pending"]);
     expect(refusal(t.pr)).toContain('step "pr" is not next');
@@ -54,20 +54,20 @@ describe("risky changes need a review", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
-  test("an ordinary change, and one that only changes tests and prose there, needs none", () => {
+  test("a change only to tests, prose or lockfiles needs none", () => {
     const t = setup();
-    t.commit({ "a.ts": "2", "src/author.ts": "1", "src/auth/x.test.ts": "1", "docs/auth/x.md": "1" });
+    t.commit({ "src/x.test.ts": "1", "docs/x.md": "1", "uv.lock": "1" });
     expect(t.verify().review_needed).toBeUndefined();
     expect(t.steps()).toEqual(["verify:done", "pr:pending"]);
     expect(t.pr().task.status).toBe("done");
   });
 
-  test("an approval covers what it saw: a later risky commit needs another look, a later ordinary one does not", () => {
+  test("an approval covers what it saw: code changed later needs another look, and only that code", () => {
     const t = setup();
     t.commit({ "db/migrations/1.sql": "a", "db/migrations/2.sql": "a" });
     t.verify();
     t.review();
-    t.commit({ "a.ts": "2" });
+    t.commit({ "docs/x.md": "2" });
     expect(t.verify().review_needed).toBeUndefined();
     t.commit({ "db/migrations/2.sql": "b" });
     expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["db/migrations/2.sql"]);
@@ -76,9 +76,9 @@ describe("risky changes need a review", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
-  test("a risky commit made after the last verify is caught at the pr step", () => {
+  test("code committed after the last verify is caught at the pr step", () => {
     const t = setup();
-    t.commit({ "a.ts": "2" });
+    t.commit({ "docs/x.md": "2" });
     t.verify();
     t.commit({ "deploy/run.sh": "1" });
     expect(refusal(t.pr)).toContain("deploy/run.sh");
@@ -98,7 +98,15 @@ describe("risky changes need a review", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
-  test("the owner can skip it, change the list or turn it off", () => {
+  test("a long list of files is cut in the note, not in the result", () => {
+    const t = setup();
+    t.commit(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.ts`, "1"])));
+    const r = t.verify();
+    expect(r.review_needed).toHaveLength(20);
+    expect(r.note).toContain("and 5 more");
+  });
+
+  test("the owner can skip it, narrow it or turn it off", () => {
     const skipped = setup();
     skipped.commit({ "src/auth/a.ts": "1" });
     skipped.verify();
@@ -112,7 +120,7 @@ describe("risky changes need a review", () => {
     expect(off.verify().review_needed).toBeUndefined();
   });
 
-  test("a policy written before the rule gets the default list", () => {
+  test("a policy written before the rule reviews everything too", () => {
     expect(parsePolicy(DEFAULT_POLICY_YAML).review_paths).toEqual(DEFAULT_REVIEW_PATHS);
     const older = DEFAULT_POLICY_YAML.replace(/^review_paths:.*\n.*\n/m, "");
     expect(older).not.toContain("review_paths");

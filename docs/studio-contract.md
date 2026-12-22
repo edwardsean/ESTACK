@@ -2,7 +2,7 @@
 
 What estack studio relies on from estack. If a change touches anything listed here, estack messages the studio before the PR and updates this file in the same PR.
 
-State as of amendment 8 (risky changes). Schema version 6, reader version 1: amendments 4 to 8 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
+State as of amendment 8 (every change reviewed). Schema version 6, reader version 1: amendments 4 to 8 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
 
 ## Rules for both sides
 
@@ -163,7 +163,7 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **Steps and evidence**
 - `evidence`: `{step, kind, ok}`
-- `review_required`: `{files[], reopened}`. New (amendment 8). The branch changes files in the policy's `review_paths` that no other agent has approved. The task now has a pending `review` step before `pr`: added when its type has none (`reopened` false; later steps move up one `ordinal`), or a done one set back to `pending`. So a task's steps can grow, and a `done` review can become `pending`.
+- `review_required`: `{files[], reopened}`. New (amendment 8). The branch changes code (narrowed by the policy's `review_paths`, all of it by default) that no other agent has approved. The task now has a pending `review` step before `pr`: added when its type has none (`reopened` false; later steps move up one `ordinal`), or a done one set back to `pending`. So a task's steps can grow, and a `done` review can become `pending`.
 - `step_done`: `{step, closed}`, plus `kind` when the evidence wasn't a check run
 - `step_skipped`: `{step, reason, closed}`
 

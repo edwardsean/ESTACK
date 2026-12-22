@@ -8,7 +8,7 @@ import { requireReview, reviewNeeded, reviewNote } from "./review";
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
-/** `review_needed`: risky files no other agent has approved yet. `checks_changed`: what this branch changes about its own checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
+/** `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
 export interface CheckResult {
   ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; flaky?: true;
   checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
@@ -107,22 +107,22 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
 }
 
 /**
- * A passing verify with what its branch still owes: a section naming the checks it changed, and a review of risky files, for
+ * A passing verify with what its branch still owes: a section naming the checks it changed, and a review of its code, for
  * which the task gets a review step. A diff that can't be read is left to the pr step, which refuses it.
  */
 function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): CheckResult {
-  let changed: CheckChange[], risky: CheckChange[];
+  let changed: CheckChange[], unreviewed: CheckChange[];
   try {
     changed = checkChanges(e, v.task);
-    risky = reviewNeeded(e, v.task);
+    unreviewed = reviewNeeded(e, v.task);
   } catch (x) { if (x instanceof EngineError) return r; throw x; }
-  if (risky.length > 0) requireReview(e, v.task, risky, actor);
+  if (unreviewed.length > 0) requireReview(e, v.task, unreviewed, actor);
   const notes = [
     ...(r.note ? [r.note] : []),
     ...(changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:\n${listChanges(changed)}`] : []),
-    ...(risky.length ? [reviewNote(risky)] : []),
+    ...(unreviewed.length ? [reviewNote(unreviewed)] : []),
   ];
-  return { ...r, ...(changed.length ? { checks_changed: changed } : {}), ...(risky.length ? { review_needed: risky } : {}), ...(notes.length ? { note: notes.join("\n") } : {}) };
+  return { ...r, ...(changed.length ? { checks_changed: changed } : {}), ...(unreviewed.length ? { review_needed: unreviewed } : {}), ...(notes.length ? { note: notes.join("\n") } : {}) };
 }
 
 /** One run of the command, recorded as evidence. `failedBefore`: a pass is flaky. */

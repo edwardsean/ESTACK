@@ -14,7 +14,7 @@ export interface Policy {
   task_types: Record<string, string[]>;
   protected_paths: string[];
   exempt_paths: string[];
-  /** Files whose change needs a review by another agent before the task closes (spec 21). */
+  /** Files whose change needs a review by another agent before the task closes (spec 21); all of them by default. */
   review_paths: string[];
   commands: { test?: string; verify?: string; worktree_setup?: string };
   handover: { threshold: number; window_tokens: number };
@@ -92,7 +92,7 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
-review_paths:             # a change here needs a review by an agent that did not write it; [] turns this off
+review_paths:             # code an agent other than the author must review; list folders to narrow it, [] turns it off
   ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"

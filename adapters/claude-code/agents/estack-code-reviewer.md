@@ -1,6 +1,6 @@
 ---
 name: estack-code-reviewer
-description: Read-only reviewer for a diff it did not write, classing findings blocking, advisory or wrong; use when estack asks for a review, or before merging risky work.
+description: Read-only reviewer for a diff it did not write, classing findings blocking, advisory or wrong; use when estack asks for a review, or before merging.
 model: opus
 effort: xhigh
 color: red

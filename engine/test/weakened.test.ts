@@ -28,7 +28,8 @@ function setup(base: Record<string, string>, verify = "true") {
   const commit = (files: Record<string, string>) => { write(files); git("add", "-A"); git("commit", "-q", "-m", "c"); };
   initRepo(dir);
   const p = join(dir, ".estack", "policy.yaml");
-  writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "${verify}"`));
+  // Only the checks rule is tested here, so the review rule is off.
+  writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "${verify}"`).replace(/^review_paths:.*\n.*\n/m, "review_paths: []\n"));
   commit(base);
   git("checkout", "-q", "-b", "work");
   const gh: Record<string, Partial<ExecResult>> = { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } };

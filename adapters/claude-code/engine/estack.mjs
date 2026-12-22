@@ -30587,28 +30587,28 @@ var init_weakened = __esm({
 });
 
 // engine/src/review.ts
-function riskyChanges(e, t) {
+function codeChanges(e, t) {
   const patterns = e.policy.review_paths;
   if (patterns.length === 0) return [];
   const head = `refs/heads/${t.branch}`;
   const out = [];
   for (const f of filesBetween(e, t, prBase(e, t, head), head)) {
-    if (isTestFile(f) || /\.(md|mdx|txt|rst)$/i.test(f)) continue;
+    if (isTestFile(f) || NO_REVIEW.test(f)) continue;
     const p = patterns.find((x) => pathMatches(f.toLowerCase(), x.toLowerCase()));
-    if (p !== void 0) out.push({ file: f, why: `matches ${p} in review_paths` });
+    if (p !== void 0) out.push({ file: f, why: p === "**" ? "changed" : `changed, matches ${p} in review_paths` });
   }
   return out;
 }
 function reviewNeeded(e, t) {
   const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id);
   if (!steps.some((s) => s.name === "pr") || steps.some((s) => s.name === "review" && s.status === "skipped")) return [];
-  const risky = riskyChanges(e, t);
-  if (risky.length === 0) return [];
+  const changed = codeChanges(e, t);
+  if (changed.length === 0) return [];
   const rows = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 ORDER BY id DESC").all(t.id);
   const last = rows.map((r) => JSON.parse(r.payload_json)).find((p) => typeof p.head_sha === "string" && typeof p.findings === "string" && p.findings.trim() !== "");
-  if (!last) return risky;
+  if (!last) return changed;
   const since2 = new Set(filesBetween(e, t, last.head_sha, `refs/heads/${t.branch}`));
-  return risky.filter((c) => since2.has(c.file));
+  return changed.filter((c) => since2.has(c.file));
 }
 function requireReview(e, t, files, actor) {
   tx(e, () => {
@@ -30623,7 +30623,7 @@ function requireReview(e, t, files, actor) {
     logEvent(e, actor, "review_required", t.id, { files: files.map((f) => f.file).slice(0, 50), reopened: step !== void 0 });
   });
 }
-var git, filesBetween, reviewNote;
+var git, filesBetween, NO_REVIEW, reviewNote;
 var init_review = __esm({
   "engine/src/review.ts"() {
     "use strict";
@@ -30638,8 +30638,10 @@ var init_review = __esm({
       return r.stdout;
     };
     filesBetween = (e, t, from, to) => git(e, t, ["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean);
+    NO_REVIEW = /\.(md|mdx|txt|rst|lock)$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|bun\.lockb|go\.sum)$/i;
     reviewNote = (files) => `an agent that did not write this must review it before the task closes. Dispatch the estack-code-reviewer agent with the task id, the worktree path and these files; it records step review with complete_step, and its findings say what it checked. The push and the PR need not wait for it:
-${files.map((f) => `- ${f.file}: ${f.why}`).join("\n")}`;
+${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? `
+- and ${files.length - 15} more` : ""}`;
   }
 });
 
@@ -31310,22 +31312,7 @@ var DEFAULT_REVIEW_PATHS;
 var init_review_paths = __esm({
   "engine/src/review-paths.ts"() {
     "use strict";
-    DEFAULT_REVIEW_PATHS = [
-      "**/auth/**",
-      "auth.*",
-      "**/security/**",
-      "permissions.*",
-      "**/payment/**",
-      "**/payments/**",
-      "**/billing/**",
-      "**/migrations/**",
-      "**/migrate/**",
-      "schema.prisma",
-      "*.tf",
-      "**/k8s/**",
-      "**/helm/**",
-      "**/deploy/**"
-    ];
+    DEFAULT_REVIEW_PATHS = ["**"];
   }
 });
 
@@ -31375,7 +31362,7 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
-review_paths:             # a change here needs a review by an agent that did not write it; [] turns this off
+review_paths:             # code an agent other than the author must review; list folders to narrow it, [] turns it off
   ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
@@ -31996,22 +31983,22 @@ function runCheck(e, input2) {
   return failedBefore ? { ...first, note: TWICE_NOTE } : first;
 }
 function withChanges(e, v, r, actor) {
-  let changed, risky;
+  let changed, unreviewed;
   try {
     changed = checkChanges(e, v.task);
-    risky = reviewNeeded(e, v.task);
+    unreviewed = reviewNeeded(e, v.task);
   } catch (x) {
     if (x instanceof EngineError) return r;
     throw x;
   }
-  if (risky.length > 0) requireReview(e, v.task, risky, actor);
+  if (unreviewed.length > 0) requireReview(e, v.task, unreviewed, actor);
   const notes = [
     ...r.note ? [r.note] : [],
     ...changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
 ${listChanges(changed)}`] : [],
-    ...risky.length ? [reviewNote(risky)] : []
+    ...unreviewed.length ? [reviewNote(unreviewed)] : []
   ];
-  return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...risky.length ? { review_needed: risky } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
+  return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...unreviewed.length ? { review_needed: unreviewed } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
 function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });

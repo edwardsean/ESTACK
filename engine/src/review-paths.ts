@@ -1,11 +1,5 @@
 /**
- * What a mistake in is hard to take back, in most projects: who may do what, money, the shape of stored data, and what runs
- * in production. A policy's own `review_paths` replaces it; an empty list turns the rule off. Kept short on purpose: measured
- * on past pull requests, a longer list flagged most of them, and a rule that always fires gets waved through.
+ * Every code change is reviewed by an agent that did not write it. A policy's own `review_paths` narrows that to some
+ * folders, and an empty list turns it off. Tests, prose and lockfiles never ask for a review on their own.
  */
-export const DEFAULT_REVIEW_PATHS = [
-  "**/auth/**", "auth.*", "**/security/**", "permissions.*",
-  "**/payment/**", "**/payments/**", "**/billing/**",
-  "**/migrations/**", "**/migrate/**", "schema.prisma",
-  "*.tf", "**/k8s/**", "**/helm/**", "**/deploy/**",
-];
+export const DEFAULT_REVIEW_PATHS = ["**"];

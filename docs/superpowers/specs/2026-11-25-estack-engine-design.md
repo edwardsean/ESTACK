@@ -1544,7 +1544,7 @@ Not caught: a changed expected value, a weakened helper outside a test file, and
 
 The rules on when to ask were spread over several files that disagreed, and the light path had none for an unclear requirement. The Asking table in `poteto-mode/SKILL.md` replaces them, and the other files point to it. The pstack principle Never Block on the Human is unchanged and agrees with it. That questions will be rare is a prediction; the trial should count them.
 
-## 21. Eleven seats, and a review for risky changes (amendment 8)
+## 21. Eleven seats, and a review for every change (amendment 8)
 
 *Added 2026-12-22, at the owner's request.*
 
@@ -1552,15 +1552,16 @@ The rules on when to ask were spread over several files that disagreed, and the 
 
 Seventeen specialist agents are gone. Their knowledge is twelve pages in `skills/specialist-guides`, read by whoever does the work. A seat is for work that needs its own context: a read that would flood the main one, a check by someone who did not write the code, or a parallel slice. A session with the plugin starts 1,400 tokens over a plain one, down from 3,102. `run_check` and `complete_step` no longer repeat the output of earlier runs. Delegation and the three-way bakeoff in the feature playbook are now a choice.
 
-### Risky changes
+### Every change is reviewed
 
-`quick`, `bugfix` and `refactor` had no review step, and nothing tied a `feature`'s review to a commit. A large change to auth with a migration could close as `quick` with nobody having read it.
+`quick`, `bugfix` and `refactor` had no review step, and nothing tied a `feature`'s review to a commit. A large change could close as `quick` with nobody having read it.
 
-- The policy's `review_paths` lists what is hard to take back. The engine compares it with the branch's diff, so the task's type does not matter. A policy without the key gets the default list, and `[]` turns the rule off.
-- A passing `verify` adds or reopens a `review` step and names the files. The `pr` step checks again, for a commit made after it. The push and the PR do not wait, since the merge is the owner's.
+- The engine reads the branch's diff, so the task's type does not matter. Any code change needs a review. One that touches only tests, prose or lockfiles does not.
+- A passing `verify` adds or reopens a `review` step. The `pr` step checks again, for a commit made after it. The push and the PR do not wait, since the merge is the owner's.
 - Only an agent other than the author completes it. For a task that records no commits, whoever started it counts as the author. Blank findings do not count.
-- An approval covers the commit it was given on. A later commit needs another look only when it changes a risky file.
+- An approval covers the commit it was given on. Code changed later is reviewed again; an unchanged file is not.
+- The policy's `review_paths` narrows this to some folders, and `[]` turns it off. A policy without the key reviews everything.
 
-The list is short on purpose. Over 114 merged pull requests in five repositories, a first version that also counted weakened checks and names such as `*invoice*` flagged 56. This one flags 33, most of them migrations. Weakened checks stay with section 20.
+A first version reviewed only a list of risky folders, to save cost. The owner chose every change: a list has to be right in advance, and an agent does not tire of reviewing as a person does. The trial should watch what it costs on small tasks and what it finds.
 
-Not covered: a risky change outside the listed paths, and a reviewer that approves without care. It runs on the same vendor's models as the author.
+Not covered: a reviewer that approves without care. It runs on the same vendor's models as the author.

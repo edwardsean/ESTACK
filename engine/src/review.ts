@@ -13,35 +13,37 @@ const git = (e: Engine, t: Task, args: string[]): string => {
 const filesBetween = (e: Engine, t: Task, from: string, to: string): string[] =>
   git(e, t, ["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean);
 
-/** The files of the branch's PR that match the policy's `review_paths`, tests and prose aside. Weakened checks are named in the PR instead (spec 20). */
-export function riskyChanges(e: Engine, t: Task): CheckChange[] {
+const NO_REVIEW = /\.(md|mdx|txt|rst|lock)$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|bun\.lockb|go\.sum)$/i;
+
+/** The files of the branch's PR that need a review: those in the policy's `review_paths`. Changes only to tests, prose or lockfiles don't; a weakened test is named in the PR (spec 20). */
+export function codeChanges(e: Engine, t: Task): CheckChange[] {
   const patterns = e.policy.review_paths;
   if (patterns.length === 0) return [];
   const head = `refs/heads/${t.branch}`;
   const out: CheckChange[] = [];
   for (const f of filesBetween(e, t, prBase(e, t, head), head)) {
-    if (isTestFile(f) || /\.(md|mdx|txt|rst)$/i.test(f)) continue;
+    if (isTestFile(f) || NO_REVIEW.test(f)) continue;
     const p = patterns.find((x) => pathMatches(f.toLowerCase(), x.toLowerCase()));
-    if (p !== undefined) out.push({ file: f, why: `matches ${p} in review_paths` });
+    if (p !== undefined) out.push({ file: f, why: p === "**" ? "changed" : `changed, matches ${p} in review_paths` });
   }
   return out;
 }
 
 /**
- * The risky files no approval covers yet. An approval covers the commit it was given on, so only risky files changed since
+ * The code changes no approval covers yet. An approval covers the commit it was given on, so only files changed since
  * then need another look. An approval that says nothing about what was checked does not count, and the owner's skip does.
  */
 export function reviewNeeded(e: Engine, t: Task): CheckChange[] {
   const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id) as { name: string; status: string }[];
   if (!steps.some((s) => s.name === "pr") || steps.some((s) => s.name === "review" && s.status === "skipped")) return [];
-  const risky = riskyChanges(e, t);
-  if (risky.length === 0) return [];
+  const changed = codeChanges(e, t);
+  if (changed.length === 0) return [];
   const rows = e.db.prepare("SELECT payload_json FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 ORDER BY id DESC").all(t.id) as { payload_json: string }[];
   const last = rows.map((r) => JSON.parse(r.payload_json) as { head_sha?: unknown; findings?: unknown })
     .find((p) => typeof p.head_sha === "string" && typeof p.findings === "string" && p.findings.trim() !== "");
-  if (!last) return risky;
+  if (!last) return changed;
   const since = new Set(filesBetween(e, t, last.head_sha as string, `refs/heads/${t.branch}`));
-  return risky.filter((c) => since.has(c.file));
+  return changed.filter((c) => since.has(c.file));
 }
 
 /** Give the task an open `review` step before its `pr` step: added when its type has none, opened again when it was done. */
@@ -61,4 +63,4 @@ export function requireReview(e: Engine, t: Task, files: CheckChange[], actor: A
 
 export const reviewNote = (files: CheckChange[]): string =>
   "an agent that did not write this must review it before the task closes. Dispatch the estack-code-reviewer agent with the task id, the worktree path and these files; "
-  + `it records step review with complete_step, and its findings say what it checked. The push and the PR need not wait for it:\n${files.map((f) => `- ${f.file}: ${f.why}`).join("\n")}`;
+  + `it records step review with complete_step, and its findings say what it checked. The push and the PR need not wait for it:\n${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? `\n- and ${files.length - 15} more` : ""}`;
