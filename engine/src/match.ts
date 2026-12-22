@@ -1027,7 +1027,7 @@ const formTexts = (form: string[]): string[] =>
   form.length > 0 && form[0].includes("/") ? [form.join(" "), [basename(form[0]), ...form.slice(1)].join(" ")] : [form.join(" ")];
 
 /** The actions whose patterns have read-only forms (spec 17.7, ruling R9). */
-const READ_ONLY_ACTIONS = new Set(["deploy", "db_migration"]);
+const READ_ONLY_ACTIONS = new Set(["deploy", "publish", "db_migration"]);
 /**
  * psql's and mysql's options: the short ones that take a value (the rest of the word, else the next word), the one whose
  * value is SQL and the one that runs a file, the long names of those two (git-style prefixes of three letters or more

@@ -43,7 +43,7 @@ Do this before writing anything. The edit and shell-command hooks fail closed wh
 | Part | What it does |
 |---|---|
 | `actions.auto` / `ask` / `deny` | Which actions run freely, need the owner's approval, or are refused |
-| `patterns` | How a shell command maps to an action. Defaults cover `git_push`, `merge`, `deploy`, `db_migration` and `force_push_protected` |
+| `patterns` | How a shell command maps to an action. Defaults cover `git_push`, `merge`, `deploy`, `publish`, `db_migration` and `force_push_protected` |
 | `task_types` | The steps each kind of task goes through |
 | `protected_paths` | Paths nobody edits, such as `.env*` and the policy file itself |
 | `exempt_paths` | Paths editable with no task, such as markdown and `docs/` |
@@ -66,7 +66,7 @@ handover:
 
 If the owner runs a model with a 1M-token context, set `window_tokens: 1000000`. Otherwise the percentage reads too high and the engine suggests a handover far too early.
 
-Show the pattern list for each action class and invite edits. The deploy and migration patterns are the least portable part of this design because every team names those commands differently. The defaults match command forms (`npm run deploy`, `terraform apply`, `prisma migrate deploy`, and so on), so a team that deploys or migrates through its own script name needs to add that pattern, and local dev migrations such as `prisma migrate dev` stay ungated. Offer to add or narrow any pattern the user thinks will miss or misfire.
+Show the pattern list for each action class and invite edits. The deploy and migration patterns are the least portable part of this design because every team names those commands differently. The defaults match command forms (`gh workflow run`, `wrangler deploy`, `npm publish`, `terraform apply`, `prisma migrate deploy`, and so on), so a team that releases through its own script name needs to add that pattern. Look for one yourself first, in the workflows, the scripts folder and the README. Local dev migrations such as `prisma migrate dev` stay ungated. Offer to add or narrow any pattern the user thinks will miss or misfire.
 
 Read-only commands are deliberately absent. `kubectl get`, `git status`, and `terraform plan` are not gated, because a gate that fires on reading is a gate people turn off within a week.
 

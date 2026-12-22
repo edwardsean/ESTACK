@@ -29053,7 +29053,7 @@ var init_match = __esm({
     LAUNCH_SUBS = /* @__PURE__ */ new Map([["npm", ["exec"]], ["pnpm", ["exec", "dlx"]], ["yarn", ["exec", "dlx"]], ["bundle", ["exec"]], ["poetry", ["run"]], ["uv", ["run"]], ["pipenv", ["run"]]]);
     LAUNCHER_VALUES = /* @__PURE__ */ new Set(["-p", "--package", "-c", "--call"]);
     formTexts = (form) => form.length > 0 && form[0].includes("/") ? [form.join(" "), [basename(form[0]), ...form.slice(1)].join(" ")] : [form.join(" ")];
-    READ_ONLY_ACTIONS = /* @__PURE__ */ new Set(["deploy", "db_migration"]);
+    READ_ONLY_ACTIONS = /* @__PURE__ */ new Set(["deploy", "publish", "db_migration"]);
     SQL_OPTS = {
       psql: {
         values: "cdfhpUvoLPFRT",
@@ -31268,13 +31268,14 @@ function defaultPolicyYaml(opts) {
 # .estack/policy.yaml
 actions:
   auto:  [read, edit_in_task_worktree, run_tests, lint, commit, open_draft_pr]
-  ask:   [merge, deploy, db_migration, delete_outside_repo, send_message]
+  ask:   [merge, deploy, publish, db_migration, delete_outside_repo, send_message]
   deny:  [force_push_protected, edit_secrets, disable_hooks]
   auto_when_verified: [git_push]   # runs without asking on the commit verify passed on; denied on any other
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
-  merge:         ["gh pr merge*"]
-  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*"]
+  merge:         ["gh pr merge*", "gh api *pulls/*/merge*"]
+  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*", "gh workflow run*", "gh release create*", "gh api *dispatches*", "docker push*", "wrangler deploy*", "wrangler publish*", "netlify deploy*", "firebase deploy*", "gcloud run deploy*", "gcloud app deploy*", "gcloud functions deploy*", "aws ecs update-service*", "aws lambda update-function-code*", "aws cloudformation deploy*", "cdk deploy*", "sam deploy*", "pulumi up*", "serverless deploy*", "sls deploy*", "railway up*", "tofu apply*", "tofu destroy*", "ansible-playbook*", "make deploy*", "bun run deploy*", "./*deploy*.sh*", "bash *deploy*.sh*", "sh *deploy*.sh*"]
+  publish:       ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*", "cargo publish*", "twine upload*", "uv publish*", "poetry publish*", "gem push*"]
   db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql *-c *", "mysql *-e *"]
   force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
 task_types:
