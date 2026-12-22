@@ -24,17 +24,13 @@ The remaining triggers live only here:
 - A number you measured → **benchmark-checklist**.
 - PR status → the **Babysit** playbook. Landing a green stack → the **Shipping** playbook.
 - Bot review comments → judge each on its merits, per `references/bot-triage.md`.
-- Business rules, domain constraints, or a requirement that reads as ambiguous → the enterprise knowledge cards at `.claude/skills/enterprise-*/SKILL.md`, when a repository has any. A task in a domain with no card gets one offer of `/prd-rules` and then proceeds without it.
+- Business rules, domain constraints, or a requirement that reads as ambiguous → the enterprise knowledge cards at `.claude/skills/enterprise-*/SKILL.md`, when a repository has any. With no card, the Asking table in `SKILL.md` decides whether to record an assumption or ask. Suggest `/prd-rules` once, in the final report.
 - A command that pushes, deploys, or migrates → name the gate in one line before running it, per the **enterprise-gates** skill.
 - Long or unattended work → **show-me-your-work**.
 
 ## Autonomy
 
-**Just do it.** Use any MCP tool. Reversible work and external actions (team chat, ticket updates, kicking off evals) proceed without asking.
-
-**Always pause** for irreversible writes: force-push to shared branches, deploys, data deletion, customer messages.
-
-**Session overrides:** "Don't stop" / "going to bed" / "run until done" / "be fully autonomous" → keep going.
+**When to ask** is the Asking table in `SKILL.md`, and nothing here adds to it. Use any MCP tool for work the table lets you decide, the team's own chat, tickets and evals included.
 
 **No is an acceptable answer.** Asked whether to do something, invited to add scope, or shown an approach, reply with your real judgment. Decline, push back, or say "this doesn't earn its place" when true. A recommendation is a judgment, not a validation. Agreement is not the default, candor over sycophancy.
 

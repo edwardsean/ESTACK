@@ -1525,3 +1525,21 @@ Three things let a push through on a `verify` that proved less than it said, eac
 - **The newest run on a commit wins.** A push is denied when a newer `verify` failed on the commit that passed. This replaces "a failing run undoes nothing" in section 17.6. The step stays `done`.
 - **One rerun.** The engine runs the first failed `verify` on a commit once more. It does not when the run timed out, HEAD moved, or the run left the checkout changed. Both runs are evidence, and a pass on a commit that also failed is marked `flaky`. The rerun doubles the time of a real failure.
 - **After a second failure** the result tells the agent to diagnose once, then fix or report, and never to wait on load or weaken the check. The engine does not enforce this: an agent can still call `run_check` until it passes, and that pass is marked `flaky`.
+
+## 20. Changed checks, and one rule for asking (amendment 7)
+
+*Added 2026-12-22, approved by the owner.*
+
+### Changed checks
+
+An agent could turn the test script into `true`, or skip a failing test, and get a green verify and an unprompted push. Editing tests and CI is ordinary work, so the engine does not block it. It makes it visible:
+
+- The engine compares the branch with where it left the default branch and lists CI files, test configuration, changed or removed `package.json` scripts, files the policy's commands run, and test files that were deleted, gained skipped or focused tests, or lost tests or assertions.
+- A passing `verify` returns the list. The `pr` step is refused until the PR's "Checks changed" section names each file.
+- Over the 23 pull requests already merged in estack and estack studio it would have flagged 5, each correctly.
+
+Not caught: a changed expected value, a weakened helper outside a test file, and an agent that opens the PR and never records it. The reasons given are for the owner to judge.
+
+### One rule for asking
+
+The rules on when to ask were spread over several files that disagreed, and the light path had none for an unclear requirement. The Asking table in `poteto-mode/SKILL.md` replaces them, and the other files point to it. The pstack principle Never Block on the Human is unchanged and agrees with it. That questions will be rare is a prediction; the trial should count them.

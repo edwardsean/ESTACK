@@ -30466,6 +30466,126 @@ var init_outcomes = __esm({
   }
 });
 
+// engine/src/weakened.ts
+import { basename as basename4, extname } from "node:path";
+function prBase(e, t, head) {
+  let main2 = null;
+  try {
+    main2 = defaultBranch(e, t.cwd);
+  } catch (x) {
+    if (!(x instanceof EngineError)) throw x;
+  }
+  if (main2 !== null) {
+    for (const ref of [`refs/remotes/origin/${main2}`, `refs/heads/${main2}`]) {
+      const r = runBounded(e, t.cwd, "git", ["merge-base", ref, head]);
+      if (r.code === 0) return r.stdout.trim();
+    }
+  }
+  return t.base_sha;
+}
+function packageWhy(before, after) {
+  let a, b;
+  try {
+    a = JSON.parse(before);
+    b = JSON.parse(after);
+  } catch {
+    return "could not be read, so its scripts may have changed";
+  }
+  const scripts = Object.keys(a.scripts ?? {}).filter((k) => a.scripts[k] !== b.scripts?.[k]);
+  const keys = PACKAGE_KEYS.filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+  const why = [...scripts.length ? [`script(s) changed: ${scripts.join(", ")}`] : [], ...keys.length ? [`test settings changed: ${keys.join(", ")}`] : []];
+  return why.length ? why.join("; ") : null;
+}
+function pythonWhy(before, after) {
+  const sections = (s) => s.split(/^(?=\[)/m).filter((x) => /^\[(tool[.:])?(pytest|coverage|tox)/.test(x)).map((x) => x.trim()).join("\n");
+  return sections(before) === sections(after) ? null : "test configuration changed";
+}
+function testDeltas(diff) {
+  const out = /* @__PURE__ */ new Map();
+  for (const section of diff.split(/^(?=diff --git )/m)) {
+    const at = section.search(/^@@/m);
+    if (at < 0) continue;
+    const file2 = /^\+\+\+ b\/(.*?)\t?$/m.exec(section.slice(0, at))?.[1];
+    if (!file2) continue;
+    const side = (sign) => section.slice(at).split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join("\n");
+    const plus = side("+"), minus = side("-");
+    const delta = (p) => (plus.match(p)?.length ?? 0) - (minus.match(p)?.length ?? 0);
+    out.set(file2, { skips: delta(SKIPS), tests: delta(TESTS), assertions: delta(ASSERTIONS) });
+  }
+  return out;
+}
+function checkChanges(e, t) {
+  const head = `refs/heads/${t.branch}`;
+  const base = prBase(e, t, head);
+  const git2 = (args) => {
+    const r = runBounded(e, t.cwd, "git", args);
+    if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git could not compare ${t.branch} with ${base}: ${r.stderr.trim()}`);
+    return r.stdout;
+  };
+  const at = (ref, f) => git2(["show", `${ref}:${f}`]);
+  const commands = Object.values(e.policy.commands).join(" ");
+  const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
+  if (run.has("make")) run.add("Makefile");
+  if (run.has("just")) run.add("justfile");
+  const fields = git2(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
+  const changes = [], tests = [], testPaths = [];
+  for (let i = 0; i < fields.length; ) {
+    const status2 = fields[i++][0];
+    const old = fields[i++];
+    const file2 = status2 === "R" || status2 === "C" ? fields[i++] : old;
+    const flag = (why) => {
+      if (why !== null) changes.push({ file: file2, why });
+    };
+    const name = basename4(file2);
+    if (CI.test(file2) || CI.test(old)) flag("CI configuration changed");
+    else if (TEST_CONFIG.test(name) || TEST_CONFIG.test(basename4(old))) flag("test configuration changed");
+    else if (run.has(file2) || run.has(old)) flag("run by the test or verify command");
+    else if (name === "package.json" && status2 === "M") flag(packageWhy(at(base, file2), at(head, file2)));
+    else if ((name === "pyproject.toml" || name === "setup.cfg") && status2 === "M") flag(pythonWhy(at(base, file2), at(head, file2)));
+    else if (isTest(old) && status2 === "D") flag("test file deleted");
+    else if (isTest(old) && !isTest(file2)) flag(`moved from ${old}, no longer a test file`);
+    else if (isTest(file2) && extname(file2) !== ".snap") {
+      tests.push(file2);
+      testPaths.push(.../* @__PURE__ */ new Set([old, file2]));
+    }
+  }
+  if (tests.length) {
+    const deltas = testDeltas(git2(["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", ...testPaths]));
+    for (const file2 of tests) {
+      const d = deltas.get(file2);
+      if (!d) continue;
+      if (d.skips > 0) changes.push({ file: file2, why: `${d.skips} more skipped or focused test(s)` });
+      else if (d.tests < 0) changes.push({ file: file2, why: `${-d.tests} fewer test(s)` });
+      else if (d.assertions < 0) changes.push({ file: file2, why: `${-d.assertions} fewer assertion(s)` });
+    }
+  }
+  return changes.sort((a, b) => a.file < b.file ? -1 : 1);
+}
+function namesChanges(body, changes) {
+  const from = /^#+[ \t]*checks changed\b.*$/im.exec(body);
+  if (!from) return false;
+  const section = body.slice(from.index + from[0].length).split(/^#+[ \t]/m)[0];
+  return changes.every((c) => section.includes(c.file));
+}
+var CI, TEST_CONFIG, TEST_NAME, SKIPS, TESTS, ASSERTIONS, PACKAGE_KEYS, isTest, listChanges;
+var init_weakened = __esm({
+  "engine/src/weakened.ts"() {
+    "use strict";
+    init_duplicates();
+    init_tasks();
+    init_types();
+    CI = /^(\.github\/(workflows|actions)\/|\.circleci\/|\.buildkite\/|(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|Jenkinsfile)$)/;
+    TEST_CONFIG = /^((vitest|jest|playwright|cypress|karma)\.(config|workspace)\..+|\.mocharc.*|\.coveragerc|pytest\.ini|tox\.ini|conftest\.py|phpunit\.xml.*)$/;
+    TEST_NAME = /(^|\/)(test_[^/]+\.py|[^/]+_(test|spec)\.\w+)$/;
+    SKIPS = /(?<![\w.])(?:test|it|describe|suite)\.(?:skip|only|todo|fixme|skipIf|runIf|fails)\b|(?<![\w.])x(?:it|test|describe)\s*\(|@pytest\.mark\.(?:skip|xfail)|@unittest\.(?:skip|expectedFailure)|\bpytest\.skip\(|\bt\.Skip(?:f|Now)?\(|@(?:Disabled|Ignore)\b|#\[ignore/g;
+    TESTS = /(?<![\w.])(?:test|it)(?:\.\w+)*\s*[(`]|^\s*(?:async )?def test\w*\(|^func Test\w*\(|@Test\b|#\[(?:\w+::)?test\]/gm;
+    ASSERTIONS = /(?<![\w.])expect\s*[(.]|(?<!\w)assert\w*\s*[(.!]|^\s*assert\s/gm;
+    PACKAGE_KEYS = ["jest", "vitest", "mocha", "ava", "c8", "nyc"];
+    isTest = (f) => isTestFile(f) || TEST_NAME.test(f);
+    listChanges = (changes) => changes.map((c) => `- ${c.file}: ${c.why}`).join("\n");
+  }
+});
+
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
 function tx(e, fn) {
@@ -30820,7 +30940,21 @@ function checkEvidence(e, v, step, ev, actor) {
       }
       if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
-      return { payload: { url: ev.url, head_ref: head } };
+      const changed = checkChanges(e, v.task);
+      if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
+      const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
+      let body;
+      try {
+        body = b.code === 0 ? JSON.parse(b.stdout).body : void 0;
+      } catch {
+        body = void 0;
+      }
+      if (typeof body !== "string") bad(`gh returned no description for ${ev.url}`);
+      if (!namesChanges(body, changed)) {
+        bad(`this PR changes how the work is checked and its description does not say so. Add a "## Checks changed" section that names each file and says why (gh pr edit ${ev.url} --body-file <file>), then record pr again:
+${listChanges(changed)}`);
+      }
+      return { payload: { url: ev.url, head_ref: head, checks_changed: changed } };
     }
     case "review": {
       if (actor.session_id === "unknown" && actor.agent_id === void 0) bad("review needs a reviewer identity");
@@ -30895,6 +31029,7 @@ var init_tasks = __esm({
     init_plan();
     init_worktree();
     init_types();
+    init_weakened();
     iso2 = (e) => e.now().toISOString();
     EVIDENCE_TIMEOUT_MS = 3e4;
     HOOK_GIT_TIMEOUT_MS = 5e3;
@@ -30909,7 +31044,7 @@ var init_tasks = __esm({
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename4, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
+import { basename as basename5, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -30979,7 +31114,7 @@ function memberOf(ws, root) {
     real2 = realpathSync3(root);
   } catch {
   }
-  return isMemberRoot(ws.root, real2) ? { name: basename4(real2), root: real2, set_up: setUp(real2) } : null;
+  return isMemberRoot(ws.root, real2) ? { name: basename5(real2), root: real2, set_up: setUp(real2) } : null;
 }
 function resolveRepo(ws, repo) {
   let member = ws.members.find((m) => m.name === repo) ?? null;
@@ -31757,13 +31892,28 @@ function runCheck(e, input2) {
   const head_sha = headOf(e, v.task.cwd);
   const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
   const first = runOnce(e, input2, v, command, head_sha, failedBefore);
-  if (input2.step !== "verify" || first.ok) return first;
+  if (input2.step !== "verify") return first;
+  if (first.ok) return withChanges(e, v, first);
   const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? second : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second) : { ...second, note: TWICE_NOTE };
   }
   return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+}
+function withChanges(e, v, r) {
+  let changed;
+  try {
+    changed = checkChanges(e, v.task);
+  } catch (x) {
+    if (x instanceof EngineError) return r;
+    throw x;
+  }
+  if (changed.length === 0) return r;
+  const note = `this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
+${listChanges(changed)}`;
+  return { ...r, checks_changed: changed, note: r.note ? `${r.note}
+${note}` : note };
 }
 function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
@@ -31800,6 +31950,7 @@ var init_checks3 = __esm({
     init_outcomes();
     init_tasks();
     init_types();
+    init_weakened();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
     FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
@@ -49468,7 +49619,7 @@ __export(mcp_exports, {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync as existsSync14 } from "node:fs";
-import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
+import { basename as basename7, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
 function namedRoot(own2, repo) {
   const t = targetOf(isAbsolute6(repo) ? repo : join12(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
@@ -49518,7 +49669,7 @@ function toolHandlers(cwd, deps = {}) {
         if (hq) e.member = hq.member.name;
         const warning = checkStamped(name, args.actor);
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename6(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename7(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
@@ -49855,7 +50006,7 @@ import { fileURLToPath } from "node:url";
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50368,7 +50519,7 @@ var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace i
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
-  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename5(p).toLowerCase() === WORKSPACE_MARKER);
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename6(p).toLowerCase() === WORKSPACE_MARKER);
 }
 var HOOK_BUSY_MS = 3500;
 var HOOK_RETRY_WAIT_MS = 500;
