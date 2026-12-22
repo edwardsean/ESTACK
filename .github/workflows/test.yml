@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # The code map tests skip themselves without Graphify. Same version range as the README.
+      - run: pipx install "graphifyy>=0.9.121,<0.10"
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
