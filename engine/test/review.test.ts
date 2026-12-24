@@ -379,6 +379,30 @@ describe("a review that asks for changes", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
+  test("isn't settled by another reviewer's late approval of an older commit, and is by one of the commit it named or a later one", () => {
+    const t = setup();
+    const one = t.commit({ "src/f.ts": "1", "src/g.ts": "1" });
+    t.verify();
+    const two = t.commit({ "src/f.ts": "2", "src/g.ts": "1" });
+    t.review("g.ts has a hole", second, "changes", two);
+    t.review("read both", reviewer, "approve", one);
+    expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["src/f.ts", "src/g.ts"]);
+    t.review("read both, the hole is none", reviewer, "approve", two);
+    expect(t.verify().review_needed).toBeUndefined();
+    expect(t.pr().task.status).toBe("done");
+  });
+
+  test("can still be settled after a rebase took the commit it named off the branch", () => {
+    const t = setup();
+    t.commit({ "src/a.ts": "1" });
+    t.verify();
+    t.review("a hole", second, "changes");
+    writeFileSync(join(t.dir, "src/a.ts"), "2");
+    t.git("commit", "-qa", "--amend", "-m", "again");
+    t.review("closed");
+    expect(t.pr().task.status).toBe("done");
+  });
+
   test("needs a review step, and a reviewer like any other", () => {
     const t = setup();
     expect(refusal(() => t.review("early", reviewer, "changes"))).toContain("no open review");
@@ -431,6 +455,20 @@ describe("the review step follows the branch", () => {
     t.commit({ "README.md": "1" });
     t.verify();
     expect(refusal(t.pr)).toContain('the next step is "review"');
+  });
+
+  test("a worker's own review step is never closed for it", () => {
+    const t = setup("feature");
+    const id = planTasks(t.e, { parent_task_id: t.id, tasks: [{ title: "part", type: "feature", goal: "g", done_check: "d", area: ["src/part"] }], actor: main }).tasks[0].task.id;
+    const { task } = startTask(t.e, { task_id: id, worktree: true, actor: main, cwd: t.dir });
+    const commit = (text: string) => { mkdirSync(join(task.cwd, "src/part"), { recursive: true }); writeFileSync(join(task.cwd, "src/part/x.ts"), text); execFileSync("git", ["add", "-A"], { cwd: task.cwd }); execFileSync("git", ["commit", "-q", "-m", text], { cwd: task.cwd }); return execFileSync("git", ["rev-parse", "HEAD"], { cwd: task.cwd, encoding: "utf8" }).trim(); };
+    const one = commit("1");
+    t.e.db.prepare("UPDATE steps SET status = 'done' WHERE task_id = ? AND name NOT IN ('verify','review','merge')").run(id);
+    commit("2");
+    runCheck(t.e, { task_id: id, step: "verify", actor: main });
+    completeStep(t.e, { task_id: id, step: "review", evidence: { kind: "review", verdict: "approve", findings: "read it", commit: one }, actor: reviewer });
+    runCheck(t.e, { task_id: id, step: "verify", actor: main });
+    expect(getTask(t.e, id).steps.find((s) => s.name === "review")?.status).toBe("pending");
   });
 
   test("a type that puts it after the pr step can finish", () => {

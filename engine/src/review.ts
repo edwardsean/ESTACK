@@ -68,8 +68,8 @@ export function changedSince(e: Engine, t: Task, sha: string, changed: CheckChan
 
 /**
  * The code changes no approval covers yet. An approval covers the commit its reviewer read, so only files changed since
- * then need another look. When the newest review asked for changes, an older approval no longer settles anything, or what
- * that reviewer asked for would be lost with the next approval of another file. The owner's skip does.
+ * then need another look. After a review that asked for changes, an approval of an older commit no longer settles
+ * anything, or what that reviewer asked for would be lost with the next approval of another file. The owner's skip does.
  */
 export function reviewNeeded(e: Engine, t: Task, base?: string): CheckChange[] {
   const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id) as { name: string; status: string }[];
@@ -78,7 +78,11 @@ export function reviewNeeded(e: Engine, t: Task, base?: string): CheckChange[] {
   if (changed.length === 0) return [];
   const all = verdicts(e, t), last = all.find((v) => v.ok && v.sha !== null);
   if (!last) return changed;
-  return all[0].ok ? changedSince(e, t, last.sha!, changed) : changed;
+  // Two reviewers can read at once: only an approval of the commit "changes" was said about, or a later one, answers it.
+  const asked = all.findIndex((v) => !v.ok), about = asked < 0 ? null : all[asked].sha;
+  const before = (a: string, b: string) => runBounded(e, t.cwd, "git", ["merge-base", "--is-ancestor", a, b]).code === 0;
+  const answered = asked < 0 || all.slice(0, asked).some((v) => v.ok && v.sha !== null && (about === null || before(about, v.sha) || !before(about, `refs/heads/${t.branch}`)));
+  return answered ? changedSince(e, t, last.sha!, changed) : changed;
 }
 
 /** Give the task an open `review` step before its `pr` step: added when its type has none, opened again when it was done, moved when it comes too late. */
@@ -107,6 +111,8 @@ export function reopenReview(e: Engine, t: Task, actor: Actor): void {
  * step the engine added goes, and a type's own stays: that asks for a review of the task whatever it changes.
  */
 export function settleReview(e: Engine, t: Task, actor: Actor): void {
+  // A worker's task has no pr step, so the engine never asks for its review and reviewNeeded says nothing about it.
+  if (!e.db.prepare("SELECT 1 FROM steps WHERE task_id = ? AND name = 'pr'").get(t.id)) return;
   tx(e, () => {
     const open = "task_id = ? AND name = 'review' AND status NOT IN ('done','skipped')";
     if (e.db.prepare("SELECT 1 FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 LIMIT 1").get(t.id)) {

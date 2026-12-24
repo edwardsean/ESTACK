@@ -1077,6 +1077,20 @@ function withoutOptions(form: string[]): string[][] {
   return out;
 }
 
+/** The same command as a policy would write it: `yarn run deploy` as `yarn deploy`, `npm run-script x` as `npm run x`, `gcloud beta run` as `gcloud run`, a sourced script as one bash runs. */
+function plainForm(form: string[]): string[] | null {
+  const [program = "", first = "", ...rest] = form, name = basename(program);
+  if (name === "source" || program === ".") return first === "" ? null : ["bash", first, ...rest];
+  if (name === "gcloud" && (first === "alpha" || first === "beta")) return [program, ...rest];
+  if (name === "npm" && first === "run-script") return [program, "run", ...rest];
+  if (name === "bun" && first !== "" && !first.startsWith("-") && !BUN_OWN.has(first)) return [program, "run", first, ...rest];
+  if (name !== "yarn") return null;
+  const inner = first === "workspace" ? rest.slice(1) : [first, ...rest], script = inner[0] === "run" || inner[0] === "run-script" ? inner.slice(1) : inner;
+  return script.length > 0 && script.length < form.length - 1 ? [program, ...script] : null;
+}
+/** bun's own commands. Any other word after `bun` is a script or a file it runs. */
+const BUN_OWN = new Set(["run", "test", "install", "i", "add", "remove", "update", "link", "unlink", "pm", "build", "init", "create", "upgrade", "x", "repl", "outdated", "publish", "patch", "exec", "audit", "info", "why"]);
+
 /**
  * The forms of a part a pattern is matched against, as words: first from its program on (past keywords, assignments and
  * wrappers, with git's global options dropped), then its words as written, then from the program a launcher runs
@@ -1174,7 +1188,8 @@ function readOnly(form: string[]): boolean {
 function partsOf(r: Reading): { texts: string[]; acting: string[]; script: string[]; readOnly: boolean }[] {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    const all = [...forms, ...withoutOptions(forms[0]), ...(forms[2] === undefined ? [] : withoutOptions(forms[2]))];
+    const written = [...forms, ...withoutOptions(forms[0]), ...(forms[2] === undefined ? [] : withoutOptions(forms[2]))];
+    const all = [...written, ...written.map(plainForm).filter((f) => f !== null)];
     return {
       texts: [...new Set(all.flatMap(formTexts))], acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))], script: formTexts(forms[0].slice(0, 1)),
       readOnly: readOnly(forms[0]) || (forms[2] !== undefined && readOnly(forms[2])),
@@ -1323,18 +1338,18 @@ function configWrites(args: string[]): boolean {
 const REMOTE_WHY = "the gates compare a branch with what the remote has, so only git fetch and git push may move that";
 /**
  * Whether a git part sets by hand what the remote's branches are: update-ref, symbolic-ref or a fetch from this folder
- * into refs/remotes/, a fetch that puts one branch under the name of another (a pull request's head under `pr/` aside), or
- * `remote set-head` to a named branch.
+ * into refs/remotes/, a fetch or pull that puts one branch under the name of another (a pull request's head under `pr/` or
+ * `pr-` aside), or `remote set-head` to a named branch.
  */
 function movesRemoteRef(git: GitCall): boolean {
   const named = positionals(git.args), remote = (w: string | undefined) => /^\+?refs\/remotes\//.test(w ?? "");
   const renames = (spec: string) => {
     const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
-    return as !== undefined && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?\//.test(as);
+    return as !== undefined && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?[-/]/.test(as);
   };
   if (git.sub === "update-ref") return git.args.includes("--stdin") || named.some(remote);
   if (git.sub === "symbolic-ref") return remote(named[0]) && (named.length > 1 || git.args.some((w) => w === "-d" || w === "--delete"));
-  if (git.sub === "fetch") return named.slice(1).some((w) => (named[0] === "." ? remote(w.split(":")[1]) : renames(w)));
+  if (git.sub === "fetch" || git.sub === "pull") return named.slice(1).some((w) => (named[0] === "." ? remote(w.split(":")[1]) : renames(w)));
   return git.sub === "remote" && named[0] === "set-head" && (named.length > 2 || git.args.some((w) => w === "-d" || w === "--delete"));
 }
 

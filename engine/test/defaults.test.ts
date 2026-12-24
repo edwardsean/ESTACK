@@ -20,6 +20,7 @@ describe("the default policy asks before anything leaves the machine for users",
     "npx wrangler@latest deploy", "npx -y wrangler@4.1.0 --config w.toml deploy", "wrangler pages deploy dist", "npm --prefix web run deploy", "pnpm -C web run deploy", "yarn --cwd web deploy", "make -C infra deploy",
     "docker --context prod push o/i:1", "scripts/deploy.sh prod", "/srv/app/scripts/deploy.sh", "bash -x scripts/deploy.sh", "xargs ./deploy.sh", "sed '1e ./deploy.sh' notes.txt",
     "sed 's/.*/npm run deploy/ge' notes.txt", "./deploy.sh>deploy.log 2>&1", "./deploy.sh&>deploy.log", "bash scripts/deploy.sh>>out.log", "./deploy.sh</dev/null",
+    "yarn run deploy", "yarn workspace web deploy", "yarn workspace web run deploy", "npm run-script deploy", "npm --prefix web run-script deploy", "bun deploy", "gcloud beta run deploy api", "gcloud --project p alpha functions deploy f", "source scripts/deploy.sh", ". ./scripts/deploy.sh prod",
   ])("with options or a path in between: %s", (c) => expect(kind(c)).toBe("ask deploy"));
 
   test.each(["pnpm -r publish", "pnpm --filter a publish", "npm --workspace a publish", "npm -w a publish --access public", "npx npm@10 publish"])("%s", (c) => expect(kind(c)).toBe("ask publish"));
@@ -50,7 +51,7 @@ test("reading, building and trying out are not asked about", () => {
     "sed -n '1,80p' ./scripts/deploy.sh", "chmod +x ./deploy.sh", "cp ./deploy.sh ./old/", "npx vitest run ./src/deploy.shared.test.ts", "pnpm vitest run ./src/deploy.sh.test.ts", "npm test -- ./src/deploy.shared.test.ts", "npx eslint ./scripts/deploy.sh.js", "./build.sh deploy.sh",
     "npm publish --dry-run", "pnpm --filter a publish --dry-run", "npx wrangler deploy --dry-run", "npx -y wrangler@4 deploy --dry-run --outdir x", "ansible-playbook site.yml --check", "ansible-playbook --syntax-check site.yml",
     "aws --profile prod ecs describe-services", "kubectl -n prod get pods", "npm --prefix web run build", "pnpm --filter a test", "npx wrangler@latest dev", "terraform -chdir=infra plan",
-    "pnpm --filter api migrate:status", "npm --prefix api run db:migrate:status", "npm --prefix api run migrate:make add_users", "make -C deploy lint", "yarn --cwd deploy test", "pnpm -C deploy test",
+    "pnpm --filter api migrate:status", "npm --prefix api run db:migrate:status", "npm --prefix api run migrate:make add_users", "make -C deploy lint", "yarn --cwd deploy test", "yarn run build", "yarn workspace deploy test", "npm run-script lint", "gcloud beta run services list", "source .venv/bin/activate", ". ./env.sh", "yarn workspace web run migrate:status", "pnpm -C deploy test",
     "npm pack", "cargo build", "make test", "cat scripts/deploy.sh", "grep -n x deploy.sh", "vim deploy.sh", "npm run build", "git commit -m 'fix npm publish and gh workflow run'",
   ];
   expect(free.filter((c) => kind(c) !== "none")).toEqual([]);
