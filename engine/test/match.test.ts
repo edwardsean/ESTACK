@@ -572,11 +572,13 @@ test("no way of writing estack's own files is read as data", () => {
 test("only fetch and push move what the remote's branches are taken to be", () => {
   for (const c of ["git update-ref refs/remotes/origin/main HEAD", "git -C x update-ref -m note refs/remotes/origin/main abc", "git update-ref -d refs/remotes/origin/main", "git update-ref --stdin < x",
     "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/work", "git remote set-head origin work", "git remote set-head origin -d", "git fetch . +HEAD:refs/remotes/origin/main",
-    "git fetch origin +work:refs/remotes/origin/main", "git fetch origin refs/heads/work:refs/remotes/origin/main main"]) {
+    "git fetch origin +work:refs/remotes/origin/main", "git fetch origin refs/heads/work:refs/remotes/origin/main main",
+    "git pull origin work:refs/remotes/origin/main", "git pull origin main +work:refs/remotes/origin/main"]) {
     expect.soft(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "disable_hooks" });
   }
   for (const c of ["git update-ref refs/heads/x HEAD", "git symbolic-ref --short refs/remotes/origin/HEAD", "git remote set-head origin --auto", "git remote set-head origin -a", "git fetch origin main:refs/remotes/origin/main", "git remote -v",
-    "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch origin work:refs/heads/copy", "git fetch origin pull/5/head:refs/remotes/origin/pr/5"]) {
+    "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch origin work:refs/heads/copy", "git fetch origin pull/5/head:refs/remotes/origin/pr/5",
+    "git fetch origin refs/pull/12/head:refs/remotes/origin/pr-12", "git pull origin main", "git pull --rebase origin main:refs/remotes/origin/main"]) {
     expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
   }
 });

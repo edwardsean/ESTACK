@@ -28687,6 +28687,16 @@ function withoutOptions(form) {
   walk(1, [form[0]], 0);
   return out;
 }
+function plainForm(form) {
+  const [program = "", first = "", ...rest] = form, name = basename(program);
+  if (name === "source" || program === ".") return first === "" ? null : ["bash", first, ...rest];
+  if (name === "gcloud" && (first === "alpha" || first === "beta")) return [program, ...rest];
+  if (name === "npm" && first === "run-script") return [program, "run", ...rest];
+  if (name === "bun" && first !== "" && !first.startsWith("-") && !BUN_OWN.has(first)) return [program, "run", first, ...rest];
+  if (name !== "yarn") return null;
+  const inner = first === "workspace" ? rest.slice(1) : [first, ...rest], script2 = inner[0] === "run" || inner[0] === "run-script" ? inner.slice(1) : inner;
+  return script2.length > 0 && script2.length < form.length - 1 ? [program, ...script2] : null;
+}
 function commandForms(words) {
   const run = programOf(words);
   const git3 = gitCall(words);
@@ -28737,7 +28747,8 @@ function readOnly(form) {
 function partsOf(r) {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    const all = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
+    const written = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
+    const all = [...written, ...written.map(plainForm).filter((f) => f !== null)];
     return {
       texts: [...new Set(all.flatMap(formTexts))],
       acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))],
@@ -28827,11 +28838,11 @@ function movesRemoteRef(git3) {
   const named2 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
   const renames = (spec) => {
     const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
-    return as !== void 0 && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?\//.test(as);
+    return as !== void 0 && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?[-/]/.test(as);
   };
   if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named2.some(remote);
   if (git3.sub === "symbolic-ref") return remote(named2[0]) && (named2.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
-  if (git3.sub === "fetch") return named2.slice(1).some((w) => named2[0] === "." ? remote(w.split(":")[1]) : renames(w));
+  if (git3.sub === "fetch" || git3.sub === "pull") return named2.slice(1).some((w) => named2[0] === "." ? remote(w.split(":")[1]) : renames(w));
   return git3.sub === "remote" && named2[0] === "set-head" && (named2.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
 }
 function gitDeny(git3) {
@@ -28945,7 +28956,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29133,6 +29144,7 @@ var init_match = __esm({
     LAUNCH_SUBS = /* @__PURE__ */ new Map([["npm", ["exec"]], ["pnpm", ["exec", "dlx"]], ["yarn", ["exec", "dlx"]], ["bundle", ["exec"]], ["poetry", ["run"]], ["uv", ["run"]], ["pipenv", ["run"]]]);
     LAUNCHER_VALUES = /* @__PURE__ */ new Set(["-p", "--package", "-c", "--call"]);
     WITH_VALUE = /* @__PURE__ */ new Set(["-C", "--cwd", "--prefix", "--dir", "--directory", "--chdir", "--filter", "--project", "--profile", "--region", "--context", "--namespace", "--config"]);
+    BUN_OWN = /* @__PURE__ */ new Set(["run", "test", "install", "i", "add", "remove", "update", "link", "unlink", "pm", "build", "init", "create", "upgrade", "x", "repl", "outdated", "publish", "patch", "exec", "audit", "info", "why"]);
     formTexts = (form) => form.length > 0 && form[0].includes("/") ? [form[0], basename(form[0]), `./${basename(form[0])}`].map((p) => [p, ...form.slice(1)].join(" ")) : [form.join(" ")];
     READ_ONLY_ACTIONS = /* @__PURE__ */ new Set(["deploy", "publish", "db_migration"]);
     SQL_OPTS = {
@@ -30759,7 +30771,10 @@ function reviewNeeded(e, t, base) {
   if (changed.length === 0) return [];
   const all = verdicts(e, t), last = all.find((v) => v.ok && v.sha !== null);
   if (!last) return changed;
-  return all[0].ok ? changedSince(e, t, last.sha, changed) : changed;
+  const asked = all.findIndex((v) => !v.ok), about = asked < 0 ? null : all[asked].sha;
+  const before = (a, b) => runBounded(e, t.cwd, "git", ["merge-base", "--is-ancestor", a, b]).code === 0;
+  const answered = asked < 0 || all.slice(0, asked).some((v) => v.ok && v.sha !== null && (about === null || before(about, v.sha) || !before(about, `refs/heads/${t.branch}`)));
+  return answered ? changedSince(e, t, last.sha, changed) : changed;
 }
 function requireReview(e, t, files, actor) {
   tx(e, () => {
@@ -30778,6 +30793,7 @@ function reopenReview(e, t, actor) {
   if (r.changes > 0) logEvent(e, actor, "review_required", t.id, { files: [], reopened: true });
 }
 function settleReview(e, t, actor) {
+  if (!e.db.prepare("SELECT 1 FROM steps WHERE task_id = ? AND name = 'pr'").get(t.id)) return;
   tx(e, () => {
     const open2 = "task_id = ? AND name = 'review' AND status NOT IN ('done','skipped')";
     if (e.db.prepare("SELECT 1 FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 LIMIT 1").get(t.id)) {
