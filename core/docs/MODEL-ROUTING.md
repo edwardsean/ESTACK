@@ -34,8 +34,7 @@ estack-judge: sonnet high
 
 The seats survive from the Qoder edition, which needed one agent per model,
 because each one also carries a contract: `Write` and `Edit` denied for a reviewer,
-`disallowedTools: [Agent]` for every
-enterprise seat. Panel width is still three seats, and because the model is a
+`Agent` denied for every seat but `{{estack:ns}}:poteto-agent`. Panel width is still three seats, and because the model is a
 call parameter a dispatcher can also run one seat twice on two models.
 
 ## The seats
@@ -53,7 +52,7 @@ call parameter a dispatcher can also run one seat twice on two models.
 | `{{estack:ns}}:estack-mechanic` | Mechanical bulk edits | `sonnet` | `medium` | yes | workspace |
 | `{{estack:ns}}:comment-sicko` | Comment review | `sonnet` | `high` | no | workspace |
 
-The three read-only seats have no `Write` or `Edit` in their `tools` list, and
+The three read-only seats deny `Write` and `Edit` in `disallowedTools`, and
 the `Agent` tool has no per-call readonly flag, so the restriction lives in the
 agent definition and cannot be relaxed at dispatch time.
 
@@ -62,25 +61,11 @@ cannot build a repro cannot prove much. It works in a worktree (the engine's in 
 otherwise one the dispatcher passes with `isolation: "worktree"`), so the verdict stays attributable.
 Its contract forbids editing the code under review.
 
-### The enterprise roster
+### The reviewer
 
-Eighteen more seats ship for the enterprise extension, grouped in five families.
-The `/{{estack:ns}}:poteto-mode` orchestration loop dispatches them, and
-`/{{estack:ns}}:setup-models` asks one question per family and writes one line per seat.
-
-| Family | Seats | Default `model` | Default `effort` | Write access | Isolation |
-|---|---|---|---|---|---|
-| Product and requirements | `{{estack:ns}}:ent-product-analyst`, `{{estack:ns}}:ent-business-analyst`, `{{estack:ns}}:ent-prd-agent` | `sonnet` | `high` | yes | workspace |
-| Architecture and design | `{{estack:ns}}:ent-system-architect`, `{{estack:ns}}:ent-api-architect`, `{{estack:ns}}:ent-database-architect` | `opus` | `xhigh` | yes | workspace |
-| Engineering | `{{estack:ns}}:ent-backend-engineer`, `{{estack:ns}}:ent-frontend-engineer`, `{{estack:ns}}:ent-mobile-engineer`, `{{estack:ns}}:ent-database-engineer`, `{{estack:ns}}:ent-integration-engineer` | `opus` | `high` | yes | worktree |
-| Quality and governance | `{{estack:ns}}:ent-qa-engineer`, `{{estack:ns}}:ent-security-engineer`, `{{estack:ns}}:ent-code-reviewer`, `{{estack:ns}}:ent-performance-engineer` | `opus` | `xhigh` | two of the four are read-only | worktree for `{{estack:ns}}:ent-performance-engineer`, workspace for the rest |
-| Infra and operations | `{{estack:ns}}:ent-devops-engineer`, `{{estack:ns}}:ent-sre`, `{{estack:ns}}:ent-observability` | `sonnet` | `high` | yes | workspace |
-
-The two read-only seats are `{{estack:ns}}:ent-security-engineer` and
-`{{estack:ns}}:ent-code-reviewer`. All eighteen carry `disallowedTools: [Agent]`, which
-is the frontmatter form of the invariant that an agent never controls the overall
-workflow. Only `{{estack:ns}}:ent-integration-engineer` gets `WebFetch` and `WebSearch`.
-The **enterprise-seats** skill is the catalog the model reads at dispatch time.
+`{{estack:ns}}:estack-code-reviewer` (`opus`, `xhigh`, no write access) reads a diff it did not
+write. Specialist knowledge has no seat of its own: the pages in **specialist-guides** go to
+whichever seat does the work.
 
 ## The model values
 
@@ -128,7 +113,7 @@ Write the line yourself. The seat name is the agent file's name, without the
 ```text
 estack-architect: opus xhigh
 estack-judge: sonnet high
-ent-code-reviewer: opus xhigh
+estack-code-reviewer: opus xhigh
 ```
 
 Delete a line to fall back to the seat's frontmatter. Do not put these lines in
@@ -216,5 +201,5 @@ looks like configuration. `scripts/selftest.py` fails on any of them.
 - [COMPATIBILITY.md](../COMPATIBILITY.md) for the full feature matrix
 - [Setup walkthrough](./guide/01-setup.md) for the guided version of all this
 - [skills/estack-seats/SKILL.md](../skills/estack-seats/SKILL.md) for the seat catalog and the dispatch rule
-- [skills/enterprise-seats/SKILL.md](../skills/enterprise-seats/SKILL.md) for the enterprise roster and its two invariants
-- [ENTERPRISE-ARCHITECTURE.md](./ENTERPRISE-ARCHITECTURE.md) for the six-layer design the roster came from
+- [skills/specialist-guides/SKILL.md](../skills/specialist-guides/SKILL.md) for the specialist guides and the seat each usually goes to
+- [ENTERPRISE-ARCHITECTURE.md](./ENTERPRISE-ARCHITECTURE.md) for the six-layer design the guides came from

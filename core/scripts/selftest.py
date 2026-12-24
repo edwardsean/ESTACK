@@ -2,8 +2,8 @@
 """Static conformance for the Claude Code edition of pstack.
 
 Checks the plugin against the formats Claude Code documents for plugins,
-subagents, skills, and hooks, then traces the workflows and the enterprise
-roster the port was asked to preserve. Needs nothing but Python 3.
+subagents, skills, and hooks, then traces the workflows to their seats and the
+specialist guides to the playbooks that name them. Needs nothing but Python 3.
 
 What it cannot prove is that a live session dispatches a seat or fires a hook.
 `claude plugin validate .` and one real session cover that half; README.md says
@@ -60,11 +60,11 @@ KNOWN_TOOLS = {
     "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TodoWrite", "WebFetch",
     "WebSearch", "Write", "AskUserQuestion", "Skill", "ToolSearch",
 }
-# The skills that stay model-invocable: the three references converted from
+# The skills that stay model-invocable: the two references converted from
 # Qoder model_decision rules, the two enterprise skills the Qoder port wrote,
 # and setup-models, which upstream also leaves model-invocable.
-MODEL_INVOCABLE = {"estack-seats", "enterprise-seats", "enterprise-gates", "prd-rules", "setup", "setup-models"}
-READ_ONLY_SEATS = {"estack-judge", "estack-explorer", "comment-sicko", "ent-code-reviewer", "ent-security-engineer"}
+MODEL_INVOCABLE = {"estack-seats", "enterprise-gates", "prd-rules", "setup", "setup-models"}
+READ_ONLY_SEATS = {"estack-judge", "estack-explorer", "comment-sicko", "estack-code-reviewer"}
 ENTERPRISE_PLAYBOOKS = {
     "api-contract-design", "architecture-design", "architecture-review", "database-migration",
     "enterprise-bug-fix", "enterprise-feature-development", "enterprise-release-management",
@@ -75,7 +75,9 @@ JUNK_NAMES = {".DS_Store", "__MACOSX", "settings.local.json", ".pytest_cache", "
 
 SCOPED_SEAT_RE = re.compile(r"{{estack:ns}}:([a-z0-9-]+)(?![a-z0-9*<-])")
 SUBAGENT_RE = re.compile(r"subagent_type:\s*\"?([A-Za-z0-9_:<>-]+)\"?")
-BARE_SEAT_RE = re.compile(r"(?<![:\w/-])`((?:estack-(?:architect|explorer|judge|mechanic|verifier|panel-[123]))|poteto-agent|comment-sicko|ent-[a-z-]+)`")
+BARE_SEAT_RE = re.compile(r"(?<![:\w/-])`((?:estack-(?:architect|code-reviewer|explorer|judge|mechanic|verifier|panel-[123]))|poteto-agent|comment-sicko)`")
+# The enterprise seats that became specialist guides. Only full-path.md may name one, to say what to use instead.
+REMOVED_SEAT_RE = re.compile(r"(?<![\w-])ent-(?:[a-z][a-z-]*|\*)")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
 FAILURES: list[str] = []
@@ -252,8 +254,8 @@ def check_agents() -> set[str]:
         for tool in tools + denied:
             if tool not in KNOWN_TOOLS and not tool.startswith("mcp__"):
                 fail("agents", f"{rel}: tool {tool!r} is not a known Claude Code tool")
-        if name.startswith("ent-") and "Agent" not in denied:
-            fail("agents", f"{rel}: enterprise seats must deny Agent, so no seat drives the workflow")
+        if name != "poteto-agent" and "Agent" not in denied:
+            fail("agents", f"{rel}: every seat but poteto-agent must deny Agent, so no seat drives the workflow")
         if name in READ_ONLY_SEATS and not ({"Write", "Edit"} <= set(denied)):
             fail("agents", f"{rel}: read-only seat must deny Write and Edit in disallowedTools")
         if "## Qoder" in path.read_text(encoding="utf-8"):
@@ -262,7 +264,7 @@ def check_agents() -> set[str]:
     shared = sorted(c for c, seats in colors.items() if len(seats) > 1)
     if shared:
         warn("agents", f"{len(names)} agents over 8 colors, so {len(shared)} colors are shared ({', '.join(shared)}). Cosmetic.")
-    print(f"agents       {len(names)} ({sum(n.startswith('ent-') for n in names)} enterprise)")
+    print(f"agents       {len(names)}")
     return names
 
 
@@ -303,6 +305,11 @@ def check_seat_references(agent_names: set[str]) -> None:
                 fail("seats", f"{rel}: subagent_type {target!r} is not a scoped estack seat")
         for seat in set(BARE_SEAT_RE.findall(text)):
             fail("seats", f"{rel}: bare `{seat}` would not resolve as a subagent_type; scope it as {{estack:ns}}:{seat}")
+    # A seat that is gone is wrong in the provenance documents too.
+    for path in shipped_markdown():
+        for seat in sorted(set(REMOVED_SEAT_RE.findall(path.read_text(encoding="utf-8")))):
+            if path != FULL_PATH:
+                fail("seats", f"{path.relative_to(PLUGIN_ROOT)}: names {seat}, a seat that is gone; name the specialist guide and the seat that reads it")
 
 
 def kebab(title: str) -> str:
@@ -337,17 +344,33 @@ def check_playbooks() -> None:
 
 
 def check_enterprise(agent_names: set[str]) -> None:
-    ent = {n for n in agent_names if n.startswith("ent-")}
-    if len(ent) != 18:
-        fail("enterprise", f"expected 18 ent- seats, found {len(ent)}")
-    sources = [SKILLS / "poteto-mode" / "SKILL.md", SKILLS / "enterprise-seats" / "SKILL.md"]
+    guide_dir = SKILLS / "specialist-guides" / "guides"
+    guides = {p.name for p in guide_dir.glob("*.md")}
+    catalog = (SKILLS / "specialist-guides" / "SKILL.md").read_text(encoding="utf-8")
+    listed = set(re.findall(r"`guides/([a-z-]+\.md)`", catalog))
+    for name in sorted(guides ^ listed):
+        fail("enterprise", f"specialist-guides lists or ships {name}, but not both")
+    for path in shipped_markdown():
+        for name in re.findall(r"specialist-guides/guides/([a-z-]+\.md)", path.read_text(encoding="utf-8")):
+            if name not in guides:
+                fail("enterprise", f"{path.relative_to(PLUGIN_ROOT)}: names the guide {name}, which does not exist")
+    # Being in the catalog is not enough: an agent reads a guide when its playbook names it, by path or by file name.
+    read = set()
+    for path in (SKILLS / "poteto-mode" / "playbooks").glob("*.md"):
+        text = path.read_text(encoding="utf-8")
+        if "specialist-guides/" in text:
+            read |= guides & set(re.findall(r"`(?:\.\./specialist-guides/guides/)?([a-z-]+\.md)`", text))
+    for name in sorted(guides - read):
+        fail("enterprise", f"specialist-guides/guides/{name} is named by no playbook, so nobody is told to read it")
+    sources = [SKILLS / "poteto-mode" / "SKILL.md", *sorted(SKILLS.glob("*/SKILL.md"))]
     sources += sorted((SKILLS / "poteto-mode" / "references").glob("*.md"))
     sources += sorted((SKILLS / "poteto-mode" / "playbooks").glob("*.md"))
     named = set()
     for path in sources:
-        named |= {s for s in SCOPED_SEAT_RE.findall(path.read_text(encoding="utf-8")) if s.startswith("ent-")}
-    for orphan in sorted(ent - named):
-        fail("enterprise", f"agents/{orphan}.md is named by no playbook and no seat reference, so it ships unreachable")
+        if path.parent.name not in {"estack-seats", "setup-models"}:
+            named |= set(SCOPED_SEAT_RE.findall(path.read_text(encoding="utf-8")))
+    for orphan in sorted(agent_names - named):
+        fail("enterprise", f"agents/{orphan}.md is named by no playbook and no skill, so it ships unreachable")
     text = FULL_PATH.read_text(encoding="utf-8")
     start = text.find("### Composition chains")
     if start < 0:
@@ -359,13 +382,13 @@ def check_enterprise(agent_names: set[str]) -> None:
         for title in re.findall(r"\*\*([^*]+)\*\*", rest[:stop]):
             if kebab(title) not in on_disk:
                 fail("enterprise", f"composition chain names {title!r}, but playbooks/{kebab(title)}.md is missing")
-    for skill in ("enterprise-gates", "enterprise-seats", "estack-seats", "prd-rules", "setup"):
+    for skill in ("enterprise-gates", "specialist-guides", "estack-seats", "prd-rules", "setup"):
         if not (SKILLS / skill / "SKILL.md").is_file():
             fail("enterprise", f"skills/{skill}/SKILL.md is missing")
     for doc in ("docs/ENTERPRISE-ARCHITECTURE.md", "docs/MODEL-ROUTING.md"):
         if not (PLUGIN_ROOT / doc).is_file():
             fail("enterprise", f"{doc} is missing")
-    print(f"enterprise   {len(ent)} seats, {len(ent & named)} reachable")
+    print(f"enterprise   {len(agent_names & named)} of {len(agent_names)} seats and {len(read)} of {len(guides)} guides reachable")
 
 
 def check_workflow(agent_names: set[str]) -> None:

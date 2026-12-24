@@ -3,12 +3,12 @@
 My agentic engineering harness for Claude Code. It starts from
 [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, a
 disciplined workflow system for coding agents, and adds an enterprise SDLC layer
-on top: specialist roles, governance, business-rule cards, and approval gates on
+on top: specialist guides, governance, business-rule cards, and approval gates on
 risky commands.
 
 The short version: you give it a goal and a way to check it's done. One
-orchestrator picks the right playbook, hands pieces of work to specialist
-subagents, makes independent reviewers check the result, and stops for a human
+orchestrator picks the right playbook, hands pieces of work to subagents with one
+job each, makes independent reviewers check the result, and stops for a human
 before anything that touches shared systems (merge, deploy, migration). A branch
 is pushed and its PR opened without a stop only once the engine has verified
 that exact commit.
@@ -62,7 +62,7 @@ test passes and the file opens in Excel.
 
 **One orchestrator.** `/estack:poteto-mode` is the brain. It reads your goal
 and takes the light path for a small, clear change: a `quick` task, focused
-tests while it works, one `run_check verify`, then the push and the PR. Bigger
+tests while it works, one `run_check verify`, then the push, the PR and an independent review. Bigger
 work (more than one area, a new interface, a design decision, parallel work, a
 migration, a release or an incident) takes the full path, which classifies the
 task and matches it to a playbook, a written recipe for that kind
@@ -80,21 +80,18 @@ needs.
 **Seats.** A seat is a subagent with one job, its own tools, and its own model
 and effort. A seat inherits the session's tools, the engine's included, minus
 what its `disallowedTools` denies. Ten come from pstack (architect, three review panels, judge,
-verifier, explorer, mechanic, comment pass, general worker). Eighteen enterprise
-seats sit in five families:
+verifier, explorer, mechanic, comment pass, general worker), and one is estack's: an
+independent, read-only code reviewer.
 
-| Family | Seats |
-|---|---|
-| Product and requirements | product analyst, business analyst, PRD agent |
-| Architecture and design | system architect, API architect, database architect |
-| Engineering | backend, frontend, mobile, database, integration engineer |
-| Quality and governance | QA, security, code reviewer, performance engineer |
-| Infra and operations | DevOps, SRE, observability |
+A separate agent is for work that needs its own context: a read that would flood
+the main one, a check by someone who did not write the code, or a slice that runs
+in parallel. Knowledge is not a reason. What a security, database, API or
+operations specialist would insist on sits in twelve short **specialist guides**,
+and whoever does the work reads the one it needs.
 
 Two rules hold for every seat: a seat never runs the workflow and never approves
 its own work, and the orchestrator alone decides what runs in parallel.
-Reviewing seats can't edit files, and engineering seats work in their own git
-worktree.
+Reviewing seats can't edit files.
 
 **Independent checking.** Nothing is "done" because it compiles. Arena runs three
 independent attempts on different models and a judge scores them. Interrogate
@@ -112,11 +109,12 @@ subagent only gets the slice relevant to its job.
 is written the orchestrator calls `start_task`, and the engine records the task
 and the steps its type requires (for a feature: plan, reuse check, implement,
 test, verify, review, PR; for a `quick` change: verify, PR; the engine supplies `quick` to a policy written before it had one). Each step needs real proof: a commit made after the
-task started, a test run the engine did itself, a review from a different agent.
+task started, a test run the engine did itself, a review by an agent that had no hand
+in the change. A task that changes code gets that review whatever its type.
 Claude Code hooks and git hooks, outside the model, check the engine at every
 edit, risky command, agent commit, push and end of turn: no task means no code
 edit, and a branch is pushed only on the commit its verify passed on. A verified
-push and its PR go ahead without asking; merges, deploys and migrations wait for
+push and its PR go ahead without asking; merges, deploys, publishing and migrations wait for
 your approval, and nothing reaches the default branch without a PR. Workers never
 push. In a repo that didn't opt
 in, the hooks do nothing. See [Engine](#engine) and [Hooks](#hooks).
@@ -235,7 +233,7 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 
 | Hook | What it does |
 |---|---|
-| `PreToolUse` (edit tools, `Bash`, estack MCP tools) | Denies an edit with no open task, an edit to a protected path, any `ask` or push action from a worker, and the hard-coded set (touching `.estack/state.db`, `estack skip`/`cancel`/`override`, `--no-verify` or `git commit -n`, `core.hooksPath` in any case, setting or unsetting `CLAUDECODE`; read by a command's own words, so a mention in data passes). Lets a push or `gh pr create` run without asking when the task on its branch passed `verify` on exactly the commit being pushed, and logs `auto_allowed`. Denies a push with no verify evidence, a push of a commit added after verify, and any push into the default branch, and logs `gate_denied`. Asks the owner when verify was skipped, for a tag push or a remote branch deletion, a force push, a push into a branch other than its own, a verified push in a repository with no default branch to check against, and for merge, deploy and migration. Fails closed if the engine errors |
+| `PreToolUse` (edit tools, `Bash`, estack MCP tools) | Denies an edit with no open task, an edit to a protected path, any `ask` or push action from a worker, and the hard-coded set (writing `.estack/state.db` or the policy, `estack skip`/`cancel`/`override`, `--no-verify` or `git commit -n`, `core.hooksPath` in any case, setting or unsetting `CLAUDECODE`, setting by hand what the remote's branches are; read by a command's own words, so a mention in data passes). Lets a push or `gh pr create` run without asking when the task on its branch passed `verify` on exactly the commit being pushed, and logs `auto_allowed`. Denies a push with no verify evidence, a push of a commit added after verify, and any push into the default branch, and logs `gate_denied`. Asks the owner when verify was skipped, for a tag push or a remote branch deletion, a force push, a push into a branch other than its own, a verified push in a repository with no default branch to check against, and for merge, deploy, publish and migration. Notes who edits or commits in a task's worktree, since that agent can't review the change. Fails closed if the engine errors |
 | `PreToolUse` (`Read`, `Grep`) | With the code map on, "look at the map first": an agent on a task whose `reuse_check` is not done is denied once on its first read of mapped code, until it has run a code-map tool (`context_for`, `find_existing` or `who_uses`) itself. The `reuse_check` step itself still needs a `context_for` or `find_existing` search. Fails open: any error lets the read through |
 | `PostToolUse` (`Bash`) | Records an approved command in the events log. Never blocks |
 | `SessionStart` | Starts with one fixed line, `estack: hooks active in <main checkout path>` (in a workspace, `estack: hooks active in workspace <workspace path>`), on every start including a compaction; a session without it has no working gates and is told to report that and do no gated work. If a task-changing engine tool is called without the hook's stamp it fails with `HOOKS_OFF`, and the read tools answer with a `warning`. Then tells the session the repository is opted in and lists open tasks. On every start that is not a compaction (startup, `/clear`, resume) it hints at waiting handovers; it tells the session to load one on its own only when exactly one is waiting for its own worktree and that handover's session has not been active in the last 10 minutes, and otherwise lists them by id and asks the owner. After a compaction it restores the state saved for that compaction, or shows the session's open tasks as they are now |
@@ -246,17 +244,23 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 
 `estack init` also installs git `pre-commit` and `pre-push` hooks that run the same engine against agents that run git (the owner's own terminal is never checked), unless `core.hooksPath` is set. The `pre-push` hook refuses any agent push into the default branch, and a branch whose commit is not the one its verify passed on, whatever the policy's action lists say. Its four map hooks (`post-commit`, `post-checkout`, `post-merge`, `post-rewrite`) run a background Graphify build on every commit and checkout, the owner's own included, so the code map stays current; they never make git wait or fail, and do nothing with the map off. If the recorded engine path disappears after a plugin update, the hooks fall back to the newest copy in the plugin cache.
 
-`git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. Only a command that sends that one branch, under its own name and without forcing, runs on its own: a second refspec or push, `--tags`, `--follow-tags`, `--all`, `--mirror` or `--prune`, a force (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec) or a remote branch of another name (`feat/x:production`) makes it ask, and so does a repository with no default branch to check against. A code task (one with a `pr` step) does not start in such a repository: set it with `git remote set-head origin --auto`, or create `main`. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one leaves the step done but stops a push of the commit it failed on until a newer run passes there. Verify refuses to run while tracked files have uncommitted changes or git lists an untracked file it does not ignore (files under `.estack/` aside), since it records the commit it tested and a push would leave those out. When the branch changes CI, test configuration, a `package.json` script or a file the policy's commands run, or deletes, skips or thins out tests, a passing verify lists each file, and `complete_step` refuses the `pr` step until the PR has a `## Checks changed` section naming them. A changed expected value is not caught, and the section's reasons are for you to judge. The first failed verify on a commit is run once more, unless it timed out or changed the checkout; a pass after a failure on the same commit is recorded as `flaky`, with both runs kept. The `pre-push` hook checks the commit sent to every branch, whether the push names a branch, `HEAD` or a commit, and refuses an agent push of a local branch into a remote branch of another name, whether a refspec or the branch's upstream config names it. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
+`git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. Only a command that sends that one branch, under its own name and without forcing, runs on its own: a second refspec or push, `--tags`, `--follow-tags`, `--all`, `--mirror` or `--prune`, a force (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec) or a remote branch of another name (`feat/x:production`) makes it ask, and so does a repository with no default branch to check against. A code task (one with a `pr` step) does not start in such a repository: set it with `git remote set-head origin --auto`, or create `main`. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one leaves the step done but stops a push of the commit it failed on until a newer run passes there. Verify refuses to run while tracked files have uncommitted changes or git lists an untracked file it does not ignore (files under `.estack/` aside), since it records the commit it tested and a push would leave those out. The first failed verify on a commit is run once more, unless it timed out or changed the checkout; a pass after a failure on the same commit is recorded as `flaky`, with both runs kept. The `pre-push` hook checks the commit sent to every branch, whether the push names a branch, `HEAD` or a commit, and refuses an agent push of a local branch into a remote branch of another name, whether a refspec or the branch's upstream config names it. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
+
+**Changed checks.** When the branch changes CI, test configuration, a `package.json` script or a file the policy's commands run, or weakens its tests, a passing verify lists each file, and `complete_step` refuses the `pr` step until the PR has a `## Checks changed` section naming them. Weakened means a test file that is deleted or no longer named as one, fewer tests, fewer assertions, or more skipped or focused tests. The engine compares each test file before and after without its comments, so a test that is commented out counts as gone. It knows the usual ways to skip: `.skip`, `.only` or `.todo` on a test or a suite, `xit`, a `{ skip: true }` option, `t.skip()`, `@pytest.mark.skip`, `t.Skip()`, `@Disabled`, `#[ignore]`. A changed expected value is not caught, and the section's reasons are for you to judge.
+
+**Review.** When the branch changes code, a passing verify adds a `review` step to a task whose type has none, and the task does not close without it. The review comes from an agent that had no hand in the change: not the session that runs the task, and not an agent that edited or committed in its worktree, in this task, in an earlier one on the branch, or as a worker on a part of it. The reviewer notes the commit before it starts reading, names it, and says what it checked. An approval covers exactly that commit. When code changed since, the approval is recorded and the step stays open for the rest. `changes` is a normal result, not an error: it is taken for as long as the task is open, and it opens the step again after an approval. Until a reviewer approves after it, every changed file counts as unreviewed, so what was asked for can't get lost. Approvals count for the branch, so follow-up work is reviewed on its own. When code is taken back and nothing is left to review, the step closes again, and one the engine added goes away.
+
+Everything is code except tests, prose, images, PDFs and lockfiles. A test is known by its name (`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`, `test_*.py`) or its folder (`test/`, `tests/`, `__tests__/`), but an `openapi.spec.yaml` is code. Prose is `.md`, `.rst` and `.txt`, but an `.mdx` file, a `requirements.txt`, a `constraints.txt` or a `CMakeLists.txt` is code. An SVG counts as an image only under `docs/`. `review_paths` in the policy narrows the review to some files and folders, a folder with everything below it, and `[]` turns it off. An entry that names nothing in the repository is reported by every passing verify. On a stacked PR, verify also lists what the PR below it changes, since it compares with the default branch; the `pr` step knows the PR's own base and asks only about what this PR changes.
 
 An owner override (`estack override git_push --reason ...`, run in the owner's terminal) lasts 30 minutes and is used up by the git `pre-push` hook when the push actually runs. It turns any of the push denials into a prompt: the `Bash` gate only checks that one exists and then asks, so declining the prompt does not spend it.
 
 What the gates do not catch:
 
-- Shell writes (`echo > file`, `sed -i`, `tee`, a script) are not seen by the edit gate, which only watches the edit tools. The git `pre-commit` hook still checks what an agent commits.
+- Shell writes (`echo > file`, `sed -i`, `tee`, a script) are not seen by the edit gate, which only watches the edit tools. The git `pre-commit` hook still checks what an agent commits. An agent that writes only this way and leaves the commit to another is not noted as having a hand in the change, so its review is not refused.
 - `gh pr create` counts as a push: it is judged like `git push`, on the head of the branch the PR is opened from.
-- The command gate judges each part of a command by its own words: its program and subcommand, past wrappers such as `env`, `sudo` and `timeout`. A mention is data where the program is known to treat its arguments so: readers such as `cat` and `ls`, `echo` and `printf`, searches such as `grep` and `rg`, git's own commands (a commit message included), the title and body `gh pr create`, `gh pr comment`, `gh issue create` and `gh issue comment` post, and a here-document no shell runs. So grepping for `--no-verify`, printing `$CLAUDECODE` or a commit message that names `git push` passes. The arguments of any other program (`setsid`, `find -exec`, `npx`, a shell function) are still matched as text. Reading estack's files (`cat .estack/policy.yaml`, `ls -la .estack/state.db`) passes too; writing, moving or deleting them is denied.
+- The command gate judges each part of a command by its own words: its program and subcommand, past wrappers such as `env`, `sudo` and `timeout`, a launcher and its version (`npx wrangler@latest deploy`) and options in between (`aws --profile prod ecs update-service`). A mention is data where the program is known to treat its arguments so: readers such as `cat` and `ls`, `echo` and `printf`, searches such as `grep` and `rg`, file commands such as `cp`, `mv` and `rm`, test runners and linters such as `vitest` and `eslint`, a `sed` that only prints, git's own commands (a commit message included), the title and body `gh pr create`, `gh pr comment`, `gh issue create` and `gh issue comment` post, and a here-document no shell runs. So grepping for `--no-verify`, printing `$CLAUDECODE` or a commit message that names `git push` passes. The arguments of any other program (`setsid`, `find -exec`, `npx`, a shell function) are still matched as text. Reading estack's files (`cat .estack/policy.yaml`, `ls -la .estack/state.db`) passes too; writing, moving or deleting them is denied.
 - A string a shell runs (`bash -c`, `sh -c`, `eval`, a here-document fed to a shell, `ssh <host> '<command>'`) is read as a command too; a push `ssh` sends (as its command or in a here-document) runs on another machine, so it never runs without asking. What the gate cannot read (a script piped into a shell, code given to `python3 -c` or `node -e`, a command substitution such as `$(...)`) is matched as plain text, so a mention there is still denied or asked about. Run such commands yourself in a terminal.
-- Deploy, publish and migration patterns match command forms (`gh workflow run`, `wrangler deploy`, `npm publish`, `terraform apply`, `prisma migrate deploy`, and so on). A policy written before a default was added keeps its own list, so compare it with the one `estack init` writes in an empty repository. Any other command passes, so a deploy behind a custom script name is not asked about until you add its pattern to `policy.yaml`. Read-only forms (`--help` and `--dry-run` of a deploy tool, though not of an `npm`, `pnpm` or `yarn` script, `rails db:migrate:status`, `kubectl rollout status`, `psql -c` with one `select`) are not asked about.
+- Deploy, publish and migration patterns match the common tools (`gh workflow run`, `gh release create`, `wrangler deploy`, `npm publish`, `terraform apply`, `prisma migrate deploy`, and so on) and deploy scripts (`npm run deploy`, `make deploy`, `./scripts/deploy-prod.sh`). A policy written before a default was added keeps its own list, so compare it with the one `estack init` writes in an empty repository. Any other command passes, so a deploy behind a script with another name is not asked about until you add its pattern to `policy.yaml`. Read-only forms (`--help` and `--dry-run` of a deploy tool or a publish, though not of an `npm`, `pnpm` or `yarn` script, `ansible-playbook --check`, `rails db:migrate:status`, `kubectl rollout status`, `psql -c` with one `select`) are not asked about.
 
 ## Repository layout
 

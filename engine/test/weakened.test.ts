@@ -8,8 +8,8 @@ import { runCheck } from "../src/checks";
 import { initRepo } from "../src/policy";
 import { completeStep, getTask, startTask } from "../src/tasks";
 import { EngineError, type Actor } from "../src/types";
-import { checkChanges } from "../src/weakened";
-import { fakeExec, makeRepo } from "./helpers";
+import { checkChanges, uncommented } from "../src/weakened";
+import { fakeExec, makeRepo, tempDir } from "./helpers";
 
 const A: Actor = { session_id: "s1" };
 const PR = "https://github.com/o/r/pull/7";
@@ -28,16 +28,19 @@ function setup(base: Record<string, string>, verify = "true") {
   const commit = (files: Record<string, string>) => { write(files); git("add", "-A"); git("commit", "-q", "-m", "c"); };
   initRepo(dir);
   const p = join(dir, ".estack", "policy.yaml");
-  writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "${verify}"`));
+  // Only the checks rule is tested here, so the review rule is off.
+  writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "${verify}"`).replace(/^review_paths:.*\n.*\n/m, "review_paths: []\n"));
   commit(base);
   git("checkout", "-q", "-b", "work");
-  const gh: Record<string, Partial<ExecResult>> = { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } };
+  const gh: Record<string, Partial<ExecResult>> = { [`pr view ${PR} --json headRefName,baseRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } };
   const body = (text: string) => { gh[`pr view ${PR} --json body`] = { code: 0, stdout: JSON.stringify({ body: text }) }; };
   const e = openEngine(dir, { exec: fakeExec(gh) });
   const id = startTask(e, { title: "t", type: "quick", goal: "g", done_check: "d", actor: A, cwd: dir }).task.id;
   return {
     e, id, git, commit, body,
     changes: () => checkChanges(e, getTask(e, id).task),
+    whys: () => Object.fromEntries(checkChanges(e, getTask(e, id).task).map((c) => [c.file, c.why])),
+    into: (branch: string) => { gh[`pr view ${PR} --json headRefName,baseRefName`] = { code: 0, stdout: JSON.stringify({ headRefName: "work", baseRefName: branch }) }; },
     verify: () => runCheck(e, { task_id: id, step: "verify", actor: A }),
     pr: () => completeStep(e, { task_id: id, step: "pr", evidence: { kind: "pr", url: PR }, actor: A }),
   };
@@ -67,6 +70,44 @@ describe("checkChanges", () => {
     });
   });
 
+  test("a test or assertion that is commented out is one less, in any comment", () => {
+    const lines = TESTS.split("\n");
+    const go = "func TestA(t *testing.T) {\n\tassert.Equal(t, 1, f())\n}\n", py = "def test_a():\n    assert f() == 1\n\ndef test_b():\n    assert f() == 2\n";
+    const files = { "line.test.ts": TESTS, "block.test.ts": TESTS, "one.test.ts": TESTS, "a_test.go": go, "tests/test_a.py": py, "tests/test_b.py": py };
+    const t = setup(files);
+    t.commit({
+      "line.test.ts": lines.map((l, i) => (i >= 4 && l ? `// ${l}` : l)).join("\n"), "block.test.ts": TESTS.replace('test("b"', '/* test("b"').trimEnd() + " */\n",
+      "one.test.ts": TESTS.replace("  expect(2)", "  // expect(2)"), "a_test.go": `/*\n${go}*/\n`,
+      "tests/test_a.py": py.replace("def test_b():\n    assert", "# def test_b():\n#   assert"), "tests/test_b.py": `${py.slice(0, py.indexOf("def test_b"))}"""\n${py.slice(py.indexOf("def test_b"))}"""\n`,
+    });
+    expect(t.whys()).toEqual({
+      "line.test.ts": "1 fewer test(s)", "block.test.ts": "1 fewer test(s)", "one.test.ts": "1 fewer assertion(s)",
+      "a_test.go": "1 fewer test(s)", "tests/test_a.py": "1 fewer test(s)", "tests/test_b.py": "1 fewer test(s)",
+    });
+  });
+
+  test("a comment added, moved or removed beside the tests changes nothing", () => {
+    const t = setup({ "a.test.ts": TESTS });
+    t.commit({ "a.test.ts": `// expect(9) is not tested: test("z", ...)\n/* it("x") */\n${TESTS.replace("expect(1).toBe(1);", 'expect("http://x/*").toBe(/\\/\\*/); // expect(1)')}` });
+    expect(t.changes()).toEqual([]);
+  });
+
+  test.each([
+    ["a chain", 'test("a"', 'test.concurrent.skip("a"'], ["a describe chain", 'test("a"', 'describe.sequential.skip("x", () => {}); test("a"'], ["Playwright's", 'test("a"', 'test.describe.only("x", () => {}); test("a"'],
+    ["an option", 'test("a", ()', 'test("a", { skip: true }, ()'], ["a reason", 'test("a", ()', 'test("a", { todo: "later" }, ()'],
+    ["the context", "  expect(1)", "  ctx.skip();\n  expect(1)"], ["this", "  expect(1)", "  this.skip();\n  expect(1)"], ["node's t", "  expect(1)", "  t.skip('x');\n  expect(1)"],
+  ])("a skip by %s is seen", (_name, from, to) => {
+    const t = setup({ "a.test.ts": TESTS });
+    t.commit({ "a.test.ts": TESTS.replace(from, to) });
+    expect(t.whys()).toEqual({ "a.test.ts": "1 more skipped or focused test(s)" });
+  });
+
+  test("a setting that is not a skip is none", () => {
+    const t = setup({ "a.test.ts": TESTS });
+    t.commit({ "a.test.ts": TESTS.replace("expect(1)", "list({ skip: 20, only: undefined }); rows.skip(2); expect(1)") });
+    expect(t.changes()).toEqual([]);
+  });
+
   test("CI, test configuration, changed scripts and what the verify command runs are flagged", () => {
     const t = setup({ ".github/workflows/ci.yml": "a", "vitest.config.ts": "a", "scripts/check.sh": "exit 0", "scripts/other.sh": "a", "package.json": '{"scripts":{"test":"vitest","lint":"eslint"}}' },
       "bash ./scripts/check.sh");
@@ -75,6 +116,41 @@ describe("checkChanges", () => {
       ".github/workflows/ci.yml": "CI configuration changed", "vitest.config.ts": "test configuration changed",
       "scripts/check.sh": "run by the test or verify command", "package.json": "script(s) changed: test, lint",
     });
+  });
+
+  test("the settings of other test runners, and what make runs, are flagged too", () => {
+    const pyproject = '[project]\nname = "x"\n\n[tool.pytest.ini_options]\naddopts = "--strict"\n';
+    const t = setup({ Makefile: "check:\n\ttrue\n", "jest.config.js": "a", "pytest.ini": "a", "pyproject.toml": pyproject, "setup.cfg": "[metadata]\nname = x\n", "web/package.json": '{"jest":{"bail":true}}' }, "make -v");
+    t.commit({
+      Makefile: "check:\n\tfalse\n", "jest.config.js": "b", "pytest.ini": "b", "pyproject.toml": pyproject.replace("--strict", ""),
+      "setup.cfg": "[metadata]\nname = y\n", "web/package.json": '{"jest":{"bail":false}}',
+    });
+    expect(t.whys()).toEqual({
+      Makefile: "run by the test or verify command", "jest.config.js": "test configuration changed", "pytest.ini": "test configuration changed",
+      "pyproject.toml": "test configuration changed", "web/package.json": "test settings changed: jest",
+    });
+  });
+
+  test("a description that only looks like a test by its name is none", () => {
+    const t = setup({ "api/openapi.spec.yaml": "a" });
+    t.git("rm", "-q", "api/openapi.spec.yaml");
+    t.commit({ "a.ts": "1" });
+    expect(t.changes()).toEqual([]);
+  });
+
+  test("the branch is compared with the default branch as the remote has it", () => {
+    const t = setup({ "a.ts": "1" });
+    const bare = tempDir("estack-origin-");
+    t.git("init", "-q", "--bare", bare);
+    t.git("remote", "add", "origin", bare);
+    t.git("checkout", "-q", "main");
+    t.commit({ ".github/workflows/ci.yml": "x" });
+    t.git("push", "-q", "origin", "main");
+    t.git("reset", "-q", "--hard", "HEAD~1");
+    t.git("checkout", "-q", "work");
+    t.git("merge", "-q", "--ff-only", "origin/main");
+    t.commit({ "vitest.config.ts": "x" });
+    expect(t.whys()).toEqual({ "vitest.config.ts": "test configuration changed" });
   });
 
   test("a rename keeps its tests, and work merged in from main is not this PR's", () => {
@@ -108,6 +184,41 @@ describe("the pr step", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
+  test("the section must name every file, not only one of them", () => {
+    const t = setup({ "a.test.ts": TESTS, "vitest.config.ts": "a" });
+    t.commit({ "a.test.ts": TESTS.replace('test("a"', 'test.skip("a"'), "vitest.config.ts": "b" });
+    expect(t.verify().checks_changed).toHaveLength(2);
+    for (const one of ["a.test.ts", "vitest.config.ts"]) {
+      t.body(`## Checks changed\n\n- ${one}: why\n\n## Notes\n\na.test.ts and vitest.config.ts\n`);
+      expect(message(t.pr)).toContain("does not say so");
+    }
+    t.body("## Checks changed\n\n- a.test.ts: why\n- vitest.config.ts: why\n");
+    expect(t.pr().task.status).toBe("done");
+  });
+
+  test("a verify that passes only the second time still says what the PR must name", () => {
+    const t = setup({ "vitest.config.ts": "a" }, "[ -f .git/tried ] || { touch .git/tried; false; }");
+    t.commit({ "vitest.config.ts": "b" });
+    const r = t.verify();
+    expect(r).toMatchObject({ ok: true, flaky: true, checks_changed: [{ file: "vitest.config.ts", why: "test configuration changed" }] });
+    expect(r.note).toContain("flaky");
+    expect(r.note).toContain("## Checks changed");
+  });
+
+  test("a stacked PR names its own changes: it is compared with the branch it goes into", () => {
+    const t = setup({ "a.ts": "1" });
+    t.git("checkout", "-q", "-b", "first", "main");
+    t.commit({ ".github/workflows/ci.yml": "x" });
+    t.git("checkout", "-q", "work");
+    t.git("merge", "-q", "--ff-only", "first");
+    t.commit({ "a.ts": "2" });
+    expect(t.verify().checks_changed).toHaveLength(1);
+    t.body("");
+    expect(message(t.pr)).toContain("ci.yml");                 // compared with main while gh names no base
+    t.into("first");
+    expect(t.pr().task.status).toBe("done");
+  });
+
   test("a PR that changes no check needs no section and no second gh call", () => {
     const t = setup({ "a.ts": "1" });
     t.commit({ "a.ts": "2" });
@@ -116,4 +227,16 @@ describe("the pr step", () => {
     expect(r.note).toBeUndefined();
     expect(t.pr().task.status).toBe("done");
   });
+});
+
+test("comments are removed by the language's own rules, and nothing in a string or an escape is one", () => {
+  expect(uncommented('a // b\n"// c" /* d\n e */ f\n', "x.ts")).toBe('a \n"// c"  f\n');
+  expect(uncommented("it's // on\nnext // gone", "x.ts")).toBe("it's // on\nnext ");
+  expect(uncommented('/https?:\\/\\//.test(u); // x', "x.ts")).toBe('/https?:\\/\\//.test(u); ');
+  expect(uncommented("`a\n// b`; // c", "x.ts")).toBe("`a\n// b`; ");
+  expect(uncommented("const r = /[/*]/;\n// test('x')\nf(/a[\"'/]/g, 1); // y", "x.ts")).toBe("const r = /[/*]/;\n\nf(/a[\"'/]/g, 1); ");
+  expect(uncommented("const a = b / 2 /* c */ / d; // e\nreturn /'/; // f", "x.ts")).toBe("const a = b / 2  / d; \nreturn /'/; ");
+  expect(uncommented('a # b\n"# c"\n"""\nd\n"""\ne', "x.py")).toBe('a \n"# c"\n\ne');
+  expect(uncommented("a // b # c", "x.yaml")).toBe("a // b # c");
+  expect(uncommented("/* never closed", "x.go")).toBe("");
 });

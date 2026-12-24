@@ -74,7 +74,7 @@ describe("phase 6 done-when", { timeout: 120_000 }, () => {
     await step(id, actor, "implement", { kind: "commit", sha });
     await check(id, actor, "test");
     await check(id, actor, "verify");
-    await step(id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "looks good" });
+    await step(id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "looks good", commit: sha });
   }
   const mergeInto = async (feature: { cwd: string; branch: string }, worker: { id: number; branch: string }) => {
     git(feature.cwd, "merge", "--no-ff", "-m", `merge ${worker.branch}`, worker.branch);
@@ -145,7 +145,7 @@ describe("phase 6 done-when", { timeout: 120_000 }, () => {
     await step(w1.id, agent("W1"), "implement", { kind: "commit", sha: w1Sha });
     await check(w1.id, agent("W1"), "test");
     await check(w1.id, agent("W1"), "verify");
-    await step(w1.id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "fine" });
+    await step(w1.id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "fine", commit: w1Sha });
     await mergeInto(f1, w1);
 
     // The merge moved W1's hold on the file to its feature.
@@ -184,7 +184,7 @@ describe("phase 6 done-when", { timeout: 120_000 }, () => {
     await step(w2.id, agent("W2"), "implement", { kind: "commit", sha: w2Sha });
     await check(w2.id, agent("W2"), "test");
     await check(w2.id, agent("W2"), "verify");
-    await step(w2.id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "fine" });
+    await step(w2.id, agent("R"), "review", { kind: "review", verdict: "approve", findings: "fine", commit: w2Sha });
     await mergeInto(f1, w2);
   });
 
@@ -243,12 +243,12 @@ describe("phase 6 done-when", { timeout: 120_000 }, () => {
     await mergeInto(f2, w3);
     const f2Sha = git(f2.cwd, "rev-parse", "HEAD");
     await steps(f2.id, S1, f2Sha);
-    gh[`pr view ${URL2} --json headRefName`] = { code: 0, stdout: JSON.stringify({ headRefName: f2.branch }) };
+    gh[`pr view ${URL2} --json headRefName,baseRefName`] = { code: 0, stdout: JSON.stringify({ headRefName: f2.branch }) };
     await step(f2.id, S1, "pr", { kind: "pr", url: URL2 });
 
     const f1Sha = git(f1.cwd, "rev-parse", "HEAD");
     await steps(f1.id, S1, f1Sha);
-    gh[`pr view ${URL1} --json headRefName`] = { code: 0, stdout: JSON.stringify({ headRefName: f1.branch }) };
+    gh[`pr view ${URL1} --json headRefName,baseRefName`] = { code: 0, stdout: JSON.stringify({ headRefName: f1.branch }) };
     await step(f1.id, S1, "pr", { kind: "pr", url: URL1 });
 
     const log = git(main_, "log", "--format=%H", f1.branch).split("\n");

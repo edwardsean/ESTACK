@@ -6,7 +6,7 @@ Read this before planning when `SKILL.md` sends you down the full path. Paths in
 
 This is the Claude Code edition of pstack. Roles are seats, each seat is a plugin subagent dispatched as `estack:<seat>`, and the model and effort for each dispatch come from the seat's line in `~/.claude/rules/estack-models.md`. The differences from upstream are listed in `../../COMPATIBILITY.md` from this file. Read that before you tell a user an upstream feature works here.
 
-Every estack skill except `setup-models`, `setup`, `prd-rules`, and the three seat and gate references is manual-only, so the `Skill` tool refuses it. When a step here names another estack skill, read `../<name>/SKILL.md` from this file and follow it.
+Every estack skill except `setup-models`, `setup`, `prd-rules`, `estack-seats` and `enterprise-gates` is manual-only, so the `Skill` tool refuses it. When a step here names another estack skill, read `../<name>/SKILL.md` from this file and follow it.
 
 ## Non-negotiables
 
@@ -25,7 +25,7 @@ The remaining triggers live only here:
 - PR status → the **Babysit** playbook. Landing a green stack → the **Shipping** playbook.
 - Bot review comments → judge each on its merits, per `references/bot-triage.md`.
 - Business rules, domain constraints, or a requirement that reads as ambiguous → the enterprise knowledge cards at `.claude/skills/enterprise-*/SKILL.md`, when a repository has any. With no card, the Asking table in `SKILL.md` decides whether to record an assumption or ask. Suggest `/prd-rules` once, in the final report.
-- A command that pushes, deploys, or migrates → name the gate in one line before running it, per the **enterprise-gates** skill.
+- A command that pushes, deploys, publishes, or migrates → name the gate in one line before running it, per the **enterprise-gates** skill.
 - Long or unattended work → **show-me-your-work**.
 
 ## Autonomy
@@ -40,7 +40,7 @@ Start the task with `start_task` and the type the work needs, and pass `area`, t
 
 ## Subagents
 
-On the full path, keep your own context small by delegating reading and implementation to worker subagents, and take back short reports.
+On the full path, keep your own context small. Give a subagent the work that needs its own context: a read that would flood yours, an independent review or check, or a slice that runs in parallel. Take back short reports.
 
 Each role is a **seat**, and each seat is one plugin subagent with its own brief, the tools it denies (`disallowedTools`; it inherits the rest), default model, and default effort. You pick a seat by the job, and the seat's line in `~/.claude/rules/estack-models.md` picks its model and effort for this call. The seat catalog lives in the `estack-seats` skill, and the same table is at `skills/estack-seats/SKILL.md` under the plugin root.
 
@@ -55,6 +55,7 @@ Each role is a **seat**, and each seat is one plugin subagent with its own brief
 | Proving a slice, a PR, or a claimed fix | `estack:estack-verifier` |
 | Read-only walkthrough or history read | `estack:estack-explorer` |
 | Renames and codemod sweeps | `estack:estack-mechanic` |
+| Reviewing a diff nobody on it wrote | `estack:estack-code-reviewer` |
 | The comment pass | `estack:comment-sicko` |
 
 The chat that receives `/poteto-mode` runs the playbook itself. Do not dispatch `estack:poteto-agent` to run the playbook. Routed workflow skills (`interrogate`, `swarm`, `arena`) name their own seats. Respect them.
@@ -79,16 +80,16 @@ You own every subagent's work. Review the diff and write your own summary. A sec
 
 ## Enterprise orchestration
 
-In an enterprise repository this chat owns the whole workflow. The extension adds task classification, scoped knowledge retrieval, governance resolution, and a specialist roster, and it runs no loop of its own. The loop below is the only loop, and every enterprise step is a branch inside it.
+In an enterprise repository this chat owns the whole workflow. The extension adds task classification, scoped knowledge retrieval, governance resolution, and the specialist guides, and it runs no loop of its own. The loop below is the only loop, and every enterprise step is a branch inside it.
 
 Work the steps in order. Most tasks leave the loop early, and naming the step you stopped at is part of the reply.
 
 1. **Understand the request.** Restate the goal and the smallest change that meets it.
 2. **Classify the task.** Investigation, bug fix, feature, refactor, schema change, release, or incident. The class picks the chain.
 3. **Retrieve knowledge.** Derive a query from the class plus the touched services and read only the matching entries in `.claude/enterprise/knowledge/index.md`. Scoped retrieval, not bulk loading. A repository with no index has no knowledge store, and inferring one from the file tree is a guess wearing a context window.
-4. **Load rules and principles.** The enterprise cards at `.claude/skills/enterprise-*/SKILL.md` for this domain, plus the principles in `references/principles.md` that the task triggers, plus `.claude/enterprise/governance.json` resolved into named gates on the plan. Resolve governance here, before anything is delegated, because a review discovered afterwards is a review that gets skipped.
+4. **Load rules and principles.** The enterprise cards at `.claude/skills/enterprise-*/SKILL.md` for this domain, plus the principles in `references/principles.md` that the task triggers, plus `.claude/enterprise/governance.json` resolved into named gates on the plan. Resolve governance here, before anything is delegated, because a review discovered afterwards is a review that gets skipped. A file that names seats starting with `ent-` is older than this edition. Read it as "Older governance policies" below says.
 5. **Select playbooks.** Match the class to a chain below, then open each playbook the chain names.
-6. **Pick specialist agents.** One seat per step, chosen from the roster in the **enterprise-seats** skill, with the estack seats above still available for the work they already own.
+6. **Pick the guide, then the seat.** Knowledge comes from the one specialist guide the step needs, listed in `../specialist-guides/SKILL.md`. A separate seat is for work that needs its own context: a read that would flood yours, an independent review or check, or a slice that runs in parallel.
 7. **Decide sequential versus parallel.** Parallel only when the tasks are independent, meaning different services, contracts already fixed, and no shared migration. Anything sharing a schema, a deployable, or a branch runs in order.
 8. **Decide the shape of the fan-out.** Orchestrator alone for most work, **swarm** for many independent slices of one large job, **arena** for a contested design that needs competing attempts.
 9. **Delegate.** Every brief carries a context packet per the rule below, the goal, the done predicate, and the seat.
@@ -96,6 +97,18 @@ Work the steps in order. Most tasks leave the loop early, and naming the step yo
 11. **Evaluate results.** Read what came back against the done predicate. A seat reporting success is a claim, not a proof.
 12. **Enforce verification and gates.** Run the verification the playbook names, then stop at every gate the governance policy put on the plan. Gates are in the **enterprise-gates** skill.
 13. **Decide the next step.** Loop back to an earlier step, advance the chain, or stop and report. A failure loops back to implementation or investigation. It is not retried in place.
+
+### Older governance policies
+
+A repository set up earlier can have a `.claude/enterprise/governance.json` whose reviews name seats that no longer exist. Dispatch `estack:estack-code-reviewer` in their place, and name in its brief the specialist guide that holds what the old seat knew:
+
+| `seat` in the file | Guide to name |
+|---|---|
+| "ent-system-architect" | `../specialist-guides/guides/system-design.md` |
+| "ent-security-engineer" | `../specialist-guides/guides/security.md` |
+| "ent-database-architect" | `../specialist-guides/guides/database.md` |
+
+Any other seat starting with `ent-` is the same reviewer with the guide for its field, from `../specialist-guides/SKILL.md`. The rest of the file still holds. Say once, in the final report, that `/estack:setup` can write it in the current form.
 
 ### Delegation modes
 
@@ -114,7 +127,7 @@ Concurrency is your decision and never a seat's. An agent does not control the o
 
 ### Composition chains
 
-Workflow length matches the task. A chain is the longest one the task needs, not the longest one available, and a review step joins only when the governance policy requires it for that change type.
+Workflow length matches the task. A chain is the longest one the task needs, not the longest one available, and a governance review joins only when the policy requires it for that change type. The engine's own `review` step is separate: every code change gets it.
 
 | Task | Chain |
 |---|---|

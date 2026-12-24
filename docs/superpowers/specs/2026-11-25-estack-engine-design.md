@@ -881,9 +881,9 @@ Each phase is usable on its own and ends in a check.
 
 The owner works on microservices. They start Claude Code in a folder that holds several
 service repositories and isn't one itself, so Claude sees how the services fit together.
-The example is `SATELLITE_KNI`, with `sfa-django`, `Dashboard-KNI`,
-`service-kni-nd6sync`, `kni-ocr` (real ID data), and `sfa-django-taking-order` (a
-linked worktree of `sfa-django`). Some work changes one service and only reads the others
+The example is `shop-workspace`, with `shop-api`, `shop-dashboard`,
+`stock-sync`, `id-scans` (real ID data), and `shop-api-orders` (a
+linked worktree of `shop-api`). Some work changes one service and only reads the others
 (case A). Some changes several together (case B).
 
 Today estack doesn't cover either. A session started in the workspace folder gets no
@@ -916,7 +916,7 @@ orchestrator) waits on this phase.
 - **Anti-goals:**
   - a workspace session that quietly gets fewer checks than a repository session;
   - estack touching a repository that isn't set up: no code map, no index, no reads of
-    its contents. That matters most for `kni-ocr`;
+    its contents. That matters most for `id-scans`;
   - surprise denials in a folder the owner never marked as a workspace.
 
 ### Approaches considered
@@ -945,7 +945,7 @@ orchestrator) waits on this phase.
 - **Members.**
   - Each folder one level down that is a git main checkout is a member, named by its
     folder name.
-  - A folder that is a linked worktree of a member, such as `sfa-django-taking-order`,
+  - A folder that is a linked worktree of a member, such as `shop-api-orders`,
     belongs to that member, grouped by git common directory.
   - Other folders (`Documents/`, `reports/`) are not members.
   - A member is set up when its main checkout has `.estack/policy.yaml`.
@@ -956,7 +956,7 @@ orchestrator) waits on this phase.
     marker, as the outermost, would take over (follow-up, 2026-11-30).
   - It writes the marker and lists the members, set up or not.
   - It prints, without writing them, Claude Code `permissions.deny` rules the owner can
-    add to keep members without estack unreadable, for example `Read(./kni-ocr/**)`.
+    add to keep members without estack unreadable, for example `Read(./id-scans/**)`.
   - It says each repository opts in by running `/estack:setup` there, and that this is
     the owner's call per repository. Opting in also builds that repository's local code
     map.
@@ -1022,7 +1022,7 @@ Risks for why.
     session's own is denied, inside a workspace or not. An agent's
     `estack workspace init` is allowed only for its own start folder, which is how
     `/estack:setup` run in a workspace folder makes the marker. Opting in builds a code map of the
-    whole repository, so this keeps `kni-ocr` from being mapped by an agent. The owner
+    whole repository, so this keeps `id-scans` from being mapped by an agent. The owner
     sets a repository up from a session started in it (`/estack:setup`, as today), or
     in a terminal.
   - **A `git init` in the workspace folder or a folder above it** is denied in every
@@ -1543,3 +1543,29 @@ Not caught: a changed expected value, a weakened helper outside a test file, and
 ### One rule for asking
 
 The rules on when to ask were spread over several files that disagreed, and the light path had none for an unclear requirement. The Asking table in `poteto-mode/SKILL.md` replaces them, and the other files point to it. The pstack principle Never Block on the Human is unchanged and agrees with it. That questions will be rare is a prediction; the trial should count them.
+
+## 21. Eleven seats, and a review for every change (amendment 8)
+
+*Added 2026-12-22, at the owner's request.*
+
+### Seats
+
+Seventeen specialist agents are gone. Their knowledge is twelve pages in `skills/specialist-guides`, read by whoever does the work. A seat is for work that needs its own context: a read that would flood the main one, a check by someone who did not write the code, or a parallel slice. A session with the plugin starts 1,400 tokens over a plain one, down from 3,102. `run_check` and `complete_step` no longer repeat the output of earlier runs. Delegation and the three-way bakeoff in the feature playbook are now a choice.
+
+### Every change is reviewed
+
+`quick`, `bugfix` and `refactor` had no review step, and nothing tied a `feature`'s review to a commit. A large change could close as `quick` with nobody having read it.
+
+- The engine reads the branch's diff, so the task's type does not matter. Any code change needs a review. One that touches only tests, prose or lockfiles does not.
+- A passing `verify` adds or reopens a `review` step. The `pr` step checks again, for a commit made after it. The push and the PR do not wait, since the merge is the owner's.
+- Only an agent that had no hand in the change completes it: not the session that runs the task, nor anyone who started it, edited or committed in its worktree, or worked on a part of it. Blank findings do not count.
+- An approval covers the commit its reviewer names as read. Code changed later is reviewed again; an unchanged file is not. Approvals count for the branch, so follow-up work is reviewed on its own.
+- A review that asks for changes is a normal result and opens the step again. Until a reviewer approves after it, every changed file counts as unreviewed. Otherwise the next approval, of another file, would lose what was asked for.
+- When code is taken back and nothing is left to review, the step closes again.
+- The policy's `review_paths` narrows this to some folders, and `[]` turns it off. A policy without the key reviews everything. Verify names an entry that matches nothing, since a wrong path would turn the review off unnoticed.
+
+A first version reviewed only a list of risky folders, to save cost. The owner chose every change: a list has to be right in advance, and an agent does not tire of reviewing as a person does. The trial should watch what it costs on small tasks and what it finds.
+
+An independent review before the merge found ways round the first version: an author could approve its own change, an approval counted for commits nobody had read, and a folder in `review_paths` turned the review off. The rules above are the repaired ones.
+
+Not covered: a reviewer that approves without care, or names a commit it did not read. It runs on the same vendor's models as the author.

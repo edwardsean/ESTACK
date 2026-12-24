@@ -5,40 +5,61 @@ import type { Policy } from "./policy";
 const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 
 /**
- * Compile a glob to an anchored RegExp.
- * command mode: `*` is any characters (including `/` and spaces), `?` is one character.
- * path mode: `**` spans segments, `*` stays in one segment, `?` is one non-slash character.
- * A run of stars is one `*` (in path mode, one `**`): `.*.*` backtracks in quadratic time on a long command.
+ * Compile a path glob to an anchored RegExp: `**` spans segments, `*` stays in one segment, `?` is one non-slash
+ * character. A longer run of stars is one `**`: `.*.*` backtracks in quadratic time on a long path.
  */
-export function globToRegExp(glob: string, mode: "command" | "path", ignoreCase = false): RegExp {
+function pathGlob(glob: string, ignoreCase = false): RegExp {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
       const start = i;
       while (glob[i + 1] === "*") i++;
-      if (mode === "path" && i > start) {
-        if (glob[i + 1] === "/") {
-          out += "(?:.*/)?";
-          i += 1;
-        } else {
-          out += ".*";
-        }
-      } else {
-        out += mode === "path" ? "[^/]*" : ".*";
-      }
-    } else if (c === "?") {
-      out += mode === "path" ? "[^/]" : ".";
-    } else {
-      out += escapeRe(c);
-    }
+      if (i === start) out += "[^/]*";
+      else if (glob[i + 1] === "/") {
+        out += "(?:.*/)?";
+        i += 1;
+      } else out += ".*";
+    } else out += c === "?" ? "[^/]" : escapeRe(c);
   }
   return new RegExp(`^${out}$`, ignoreCase ? "si" : "s");
 }
 
+/**
+ * A command glob as a test: `*` is any characters (`/` and spaces too), `?` is one. Its time grows only with the text,
+ * since each piece between two stars is looked for from where the last one ended; several `.*` in a regular expression
+ * would try every combination.
+ */
+export function commandGlob(glob: string, ignoreCase = false): (text: string) => boolean {
+  const pieces = (ignoreCase ? glob.toLowerCase() : glob).split("*");
+  const at = (text: string, piece: string, from: number) => {
+    if (from < 0 || from + piece.length > text.length) return false;
+    for (let i = 0; i < piece.length; i++) if (piece[i] !== "?" && piece[i] !== text[from + i]) return false;
+    return true;
+  };
+  const find = (text: string, piece: string, from: number) => {
+    if (!piece.includes("?")) return text.indexOf(piece, from);
+    for (let i = from; i + piece.length <= text.length; i++) if (at(text, piece, i)) return i;
+    return -1;
+  };
+  return (raw) => {
+    const text = ignoreCase ? raw.toLowerCase() : raw;
+    if (pieces.length === 1) return text.length === pieces[0].length && at(text, pieces[0], 0);
+    if (!at(text, pieces[0], 0)) return false;
+    let i = pieces[0].length;
+    for (const piece of pieces.slice(1, -1)) {
+      const k = find(text, piece, i);
+      if (k < 0) return false;
+      i = k + piece.length;
+    }
+    const last = pieces[pieces.length - 1];
+    return text.length - last.length >= i && at(text, last, text.length - last.length);
+  };
+}
+
 /** Whole-command match, or the whole command with `*` prepended (catches `cd x && ...`). */
 export function commandMatches(command: string, pattern: string, ignoreCase = false): boolean {
-  return globToRegExp(pattern, "command", ignoreCase).test(command) || globToRegExp(`*${pattern}`, "command", ignoreCase).test(command);
+  return commandGlob(`*${pattern}`, ignoreCase)(command);
 }
 
 // An option value: quoted or unquoted pieces, so `-C "a b"` and `-c k="A B"` are one value.
@@ -73,6 +94,7 @@ type Deny = Extract<CommandVerdict, { kind: "deny" }>;
 export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
+  { action: "engine_state", pattern: "*.estack/policy.yaml*" },
   // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
   { action: "workspace_marker", pattern: "*.estack-w*" },
   { action: "owner_only", pattern: "estack skip*" },
@@ -94,11 +116,11 @@ export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> 
 ];
 
 /** HARDCODED_DENY and the `git commit -n` text, on a text and its normalised form; either matching counts. */
-const HARDCODED_RE = HARDCODED_DENY.map((h) => ({ ...h, re: globToRegExp(`*${h.pattern}`, "command", true) }));
+const HARDCODED_TESTS = HARDCODED_DENY.map((h) => ({ ...h, test: commandGlob(`*${h.pattern}`, true) }));
 function builtinTextDeny(text: string): Deny | null {
   const forms = [text, normaliseCommand(text)];
-  for (const h of HARDCODED_RE) {
-    if (forms.some((c) => h.re.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+  for (const h of HARDCODED_TESTS) {
+    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
@@ -338,6 +360,11 @@ function wordsOf(part: string, here: string): string[] {
       w = null;
       i++;
       continue;
+    }
+    // A redirect ends the word before it, as in `./deploy.sh>log`; only a file descriptor or `&` belongs to it (`2>`, `&>`).
+    if (w !== null && (ch === "<" || ch === ">" || (ch === "&" && part[i + 1] === ">")) && !/^(?:\d+|&)?[<>]*$/.test(w)) {
+      out.push(w);
+      w = null;
     }
     const first = w === null;
     w ??= "";
@@ -797,7 +824,11 @@ function runString(s: Segment): { string: string; remote?: boolean } | "followed
 
 /** Programs known to treat their arguments as data: readers, echo and printf, and searches (ruling R8). */
 const DATA_PROGRAMS = new Set(["cat", "ls", "head", "tail", "less", "more", "stat", "file", "wc", "test", "[", "[[", "echo", "printf",
-  "grep", "egrep", "fgrep", "rg", "ag", "ack"]);
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "chmod", "chown", "touch", "mkdir", "cp", "mv", "ln", "rm", "diff"]);
+/** Test runners and linters: the files they are given are read or tested, never run as a command of their own. */
+const CHECKERS = new Set(["vitest", "jest", "mocha", "ava", "playwright", "cypress", "pytest", "eslint", "prettier", "biome", "tsc", "shellcheck"]);
+/** A sed script that does more than print: an `e` command or flag runs what it is given, a `w` one writes a file. */
+const SED_ACTS = /(?:^|[\d$,;{}/|#!:@%\s])[gpiImM\d]*[ewW][gpiImM\d]*(?:[\s;}]|$)/;
 /** git subcommands that run no command given to them (rebase only without -x or --exec). */
 const GIT_DATA = new Set(["add", "am", "apply", "archive", "blame", "branch", "cat-file", "check-attr", "check-ignore", "checkout", "cherry",
   "cherry-pick", "clean", "clone", "commit", "config", "count-objects", "describe", "diff", "fetch", "for-each-ref", "format-patch", "fsck", "gc",
@@ -806,11 +837,15 @@ const GIT_DATA = new Set(["add", "am", "apply", "archive", "blame", "branch", "c
   "switch", "symbolic-ref", "tag", "var", "version", "worktree"]);
 
 /**
- * Whether a part's arguments are data (ruling R8): its program is in DATA_PROGRAMS, or it is git with a GIT_DATA
- * subcommand (or none) and no `-c`/`--config-env` (a config value can name a command), and not `rebase -x|--exec`.
+ * Whether a part's arguments are data (ruling R8): its program is in DATA_PROGRAMS, a checker (CHECKERS, also run by a
+ * launcher or a package manager) or a sed that only prints, or it is git with a GIT_DATA subcommand (or none) and no
+ * `-c`/`--config-env` (a config value can name a command), and not `rebase -x|--exec`.
  */
 function dataPart(words: string[], run: number): boolean {
-  if (DATA_PROGRAMS.has(basename(words[run] ?? ""))) return true;
+  const program = basename(words[run] ?? "");
+  if (DATA_PROGRAMS.has(program) || CHECKERS.has(program)) return true;
+  if (program === "sed" || program === "gsed") return !words.slice(run + 1).some((w) => SED_ACTS.test(w));
+  if (CHECKERS.has(basename((SCRIPT_RUNNERS.has(program) ? words[run + 1] : undefined) ?? launched(words)?.[0] ?? ""))) return true;
   const git = gitCall(words);
   if (git === null || git.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
   return git.sub === undefined || GIT_DATA.has(git.sub);
@@ -961,9 +996,10 @@ function substitutionsRead(parsed: ParsedCommand, depth: number): boolean {
  * text, as before spec 17.7, so what the gate can't read fails closed (ruling R8): each part's words other than its
  * program (only those before it when its arguments are data, dataPart, or a string it runs is read); the text of a
  * command (or string) with an unterminated quote, a command or process substitution, or a runner whose string it can't
- * read; and a string past MAX_DEPTH.
+ * read; and a string past MAX_DEPTH. `dry` holds those texts that only a launcher's read-only form gave (`npx wrangler
+ * deploy --dry-run`).
  */
-export interface Reading { segments: Segment[]; texts: string[] }
+export interface Reading { segments: Segment[]; texts: string[]; dry?: Set<string> }
 
 export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { segments: [], texts: [] }, remote = false): Reading {
   let unfollowed = parsed.opaque === "an unterminated quote" || (shellText(parsed.text).substitution && !substitutionsRead(parsed, depth));
@@ -983,7 +1019,12 @@ export function readCommand(parsed: ParsedCommand, depth = 0, into: Reading = { 
     }
     const data = !optionRuns(s.words, run) && (r === "followed" || (r !== null && r !== "unfollowed") || dataPart(s.words, run));
     const text = [...s.words.slice(0, run), ...(data ? [] : argsAsText(s.words, run))].join(" ");
-    if (text !== "") into.texts.push(text);
+    if (text !== "") {
+      const launch = launched(s.words);
+      if (launch !== null && readOnly(launch) && !into.texts.includes(text)) for (const t of textForms([text])) (into.dry ??= new Set()).add(t);
+      else into.dry?.delete(text);
+      into.texts.push(text);
+    }
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {
       if (depth >= MAX_DEPTH) into.texts.push(r.string);
@@ -1006,7 +1047,34 @@ function launched(words: string[]): string[] | null {
   let k = LAUNCHERS.has(program) ? run + 1 : LAUNCH_SUBS.get(program)?.includes(words[run + 1]) ? run + 2 : -1;
   if (k < 0) return null;
   for (; k < words.length && words[k].startsWith("-"); k++) if (LAUNCHER_VALUES.has(words[k])) k++;
-  return words.slice(k);
+  // `wrangler@latest` is wrangler.
+  return words.slice(k).map((w, i) => (i === 0 ? w.replace(/^(@?[^@]+)@[^@/]*$/, "$1") : w));
+}
+
+/** Options that take the next word as their value in every tool that has them in front of its subcommand. */
+const WITH_VALUE = new Set(["-C", "--cwd", "--prefix", "--dir", "--directory", "--chdir", "--filter", "--project", "--profile", "--region", "--context", "--namespace", "--config"]);
+
+/**
+ * A form without the options between its program and what it is told to do: `aws --profile prod ecs update-service` as
+ * `aws ecs update-service`. Whether an option takes the next word as its value is known for a few (WITH_VALUE); any other
+ * is read both ways. An option past the third plain word belongs to the command itself and stays, as do git's (gitCall
+ * drops its global ones).
+ */
+function withoutOptions(form: string[]): string[][] {
+  if (form.length === 0 || basename(form[0]) === "git") return [];
+  const out: string[][] = [];
+  const walk = (i: number, kept: string[], dropped: number) => {
+    let n = i;
+    const words = [...kept];
+    while (n < form.length && words.length < 4 && !form[n].startsWith("-")) words.push(form[n++]);
+    if (dropped > 0) out.push([...words, ...form.slice(n)]);
+    if (n >= form.length || words.length >= 4 || dropped >= 4) return;
+    const value = !form[n].includes("=") && n + 1 < form.length && !form[n + 1].startsWith("-");
+    if (!value || !WITH_VALUE.has(form[n])) walk(n + 1, words, dropped + 1);
+    if (value) walk(n + 2, words, dropped + 1);
+  };
+  walk(1, [form[0]], 0);
+  return out;
 }
 
 /**
@@ -1022,9 +1090,9 @@ function commandForms(words: string[]): string[][] {
   return launch === null ? [own, words] : [own, words, launch];
 }
 
-/** A form as text, and again with its program named by its file name (`bin/rails` as `rails`). */
+/** A form as text, and again with its program named by its file name (`bin/rails` as `rails`), also as one in this folder (`./rails`). */
 const formTexts = (form: string[]): string[] =>
-  form.length > 0 && form[0].includes("/") ? [form.join(" "), [basename(form[0]), ...form.slice(1)].join(" ")] : [form.join(" ")];
+  form.length > 0 && form[0].includes("/") ? [form[0], basename(form[0]), `./${basename(form[0])}`].map((p) => [p, ...form.slice(1)].join(" ")) : [form.join(" ")];
 
 /** The actions whose patterns have read-only forms (spec 17.7, ruling R9). */
 const READ_ONLY_ACTIONS = new Set(["deploy", "publish", "db_migration"]);
@@ -1051,7 +1119,8 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 /**
  * Whether a form is a read-only one of what a deploy or migration pattern names (spec 17.7, rulings R9 and R11). An
  * option counts only where it can't be the value of the option before it (that word is no option, or is `--`), and
- * never for a package manager (SCRIPT_RUNNERS): `--help`, `--dry-run` (not `--dry-run=none`), alembic's `--sql`. The task
+ * never for a package manager (SCRIPT_RUNNERS) unless it publishes: `--help`, `--dry-run` (not one switched off, as by
+ * `--dry-run=none`, `--dry-run false` or `--no-dry-run`), alembic's `--sql`, ansible-playbook's `--check`. The task
  * words (past `run`) are all `...:status`, or the first is a migration maker (`migrate:make` and the like) whose name
  * follows. `kubectl rollout status|history`. psql given only select, show, `\d...` or `\l` (never a file), mysql given
  * only select, show or describe.
@@ -1059,9 +1128,13 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 function readOnly(form: string[]): boolean {
   const program = basename(form[0] ?? "");
   const args = form.slice(1);
-  const flag = (test: (w: string) => boolean) => args.some((w, i) => test(w) && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
-  if (!SCRIPT_RUNNERS.has(program) && flag((w) => w === "--help" || w === "--dry-run" || (w.startsWith("--dry-run=") && w !== "--dry-run=none"))) return true;
+  const flag = (test: (w: string, next: string) => boolean) => args.some((w, i) => test(w, args[i + 1] ?? "") && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
+  const off = /^(?:false|no|none|off|0|)$/i;
+  const dry = (w: string, next: string) => (w === "--dry-run" ? next === "" || !off.test(next) : w.startsWith("--dry-run=") && !off.test(w.slice(10))) && !args.includes("--no-dry-run");
+  const publishes = [form, ...withoutOptions(form)].some((f) => f[1] === "publish" || (program === "yarn" && f[1] === "npm" && f[2] === "publish"));   // no script of the package
+  if ((!SCRIPT_RUNNERS.has(program) || publishes) && flag((w, next) => w === "--help" || dry(w, next))) return true;
   if (program === "alembic" && flag((w) => w === "--sql")) return true;
+  if (program === "ansible-playbook" && flag((w) => ["--check", "-C", "--syntax-check", "--list-tasks", "--list-hosts"].includes(w))) return true;
   const rollout = args.indexOf("rollout");
   if (program === "kubectl" && rollout >= 0 && ["status", "history"].includes(args[rollout + 1])) return true;
   const tasks = args.filter((w) => !w.startsWith("-"));
@@ -1095,12 +1168,17 @@ function readOnly(form: string[]): boolean {
 
 /**
  * Each part of a reading that isn't a cd, as the texts patterns are matched against and whether it is read-only (its own
- * form, or the program its launcher runs).
+ * form, or the program its launcher runs). `acting` leaves out the forms that are read-only once their options are gone:
+ * `npm --prefix api run migrate:status`.
  */
-function partsOf(r: Reading): { texts: string[]; readOnly: boolean }[] {
+function partsOf(r: Reading): { texts: string[]; acting: string[]; script: string[]; readOnly: boolean }[] {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    return { texts: forms.flatMap(formTexts), readOnly: readOnly(forms[0]) || (forms[2] !== undefined && readOnly(forms[2])) };
+    const all = [...forms, ...withoutOptions(forms[0]), ...(forms[2] === undefined ? [] : withoutOptions(forms[2]))];
+    return {
+      texts: [...new Set(all.flatMap(formTexts))], acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))], script: formTexts(forms[0].slice(0, 1)),
+      readOnly: readOnly(forms[0]) || (forms[2] !== undefined && readOnly(forms[2])),
+    };
   });
 }
 
@@ -1110,21 +1188,23 @@ const textForms = (texts: string[]): string[] => [...new Set(texts.flatMap((t) =
 /**
  * Whether a pattern (case-sensitive) names a part of the command: its words from the program on, or as written, match the
  * pattern whole, so `git push*` names `git -C x push` but not `git stash push` or `grep "git push"`; or one of the texts
- * (Reading.texts, through textForms) holds it anywhere, as before spec 17.7. With `readOnlyPasses`, a read-only part
- * (readOnly) is not named.
+ * (Reading.texts, through textForms) holds it anywhere, as before spec 17.7. A pattern for a script (`./...`) must find
+ * its script in the program, not only among its arguments. With `readOnlyPasses`, a read-only part (readOnly) is not named,
+ * nor is what its launcher was given (Reading.dry).
  */
-function named(parts: ReturnType<typeof partsOf>, texts: string[], pattern: string, readOnlyPasses: boolean): boolean {
-  const re = globToRegExp(pattern, "command");
-  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && p.texts.some((t) => re.test(t)))) return true;
-  const anywhere = globToRegExp(`*${pattern}`, "command");
-  return texts.some((t) => anywhere.test(t));
+function named(parts: ReturnType<typeof partsOf>, r: Reading, texts: string[], pattern: string, readOnlyPasses: boolean): boolean {
+  const whole = commandGlob(pattern);
+  const script = pattern.startsWith("./") ? commandGlob(pattern.split(" ")[0]) : null;
+  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && (script === null || p.script.some(script)) && (readOnlyPasses ? p.acting : p.texts).some(whole))) return true;
+  const anywhere = commandGlob(`*${pattern}`);
+  return texts.some((t) => anywhere(t) && !(readOnlyPasses && r.dry?.has(t)));
 }
 
 /** Whether any of the patterns names a part of the command (see named; read-only forms count). */
 export function readingMatches(r: Reading, patterns: readonly string[]): boolean {
   const parts = partsOf(r);
   const texts = textForms(r.texts);
-  return patterns.some((p) => named(parts, texts, p, false));
+  return patterns.some((p) => named(parts, r, texts, p, false));
 }
 
 /**
@@ -1143,7 +1223,7 @@ export function classifyParsed(parsed: ParsedCommand, raw: string, policy: Polic
   const find = (actions: string[], exempt: boolean) => {
     for (const action of actions) {
       const readOnlyPasses = exempt && READ_ONLY_ACTIONS.has(action);
-      for (const pattern of policy.patterns[action] ?? []) if (named(parts, texts, pattern, readOnlyPasses)) return { action, pattern };
+      for (const pattern of policy.patterns[action] ?? []) if (named(parts, r, texts, pattern, readOnlyPasses)) return { action, pattern };
     }
     return null;
   };
@@ -1240,6 +1320,24 @@ function configWrites(args: string[]): boolean {
   return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named[0]) || named.length >= 2;
 }
 
+const REMOTE_WHY = "the gates compare a branch with what the remote has, so only git fetch and git push may move that";
+/**
+ * Whether a git part sets by hand what the remote's branches are: update-ref, symbolic-ref or a fetch from this folder
+ * into refs/remotes/, a fetch that puts one branch under the name of another (a pull request's head under `pr/` aside), or
+ * `remote set-head` to a named branch.
+ */
+function movesRemoteRef(git: GitCall): boolean {
+  const named = positionals(git.args), remote = (w: string | undefined) => /^\+?refs\/remotes\//.test(w ?? "");
+  const renames = (spec: string) => {
+    const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
+    return as !== undefined && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?\//.test(as);
+  };
+  if (git.sub === "update-ref") return git.args.includes("--stdin") || named.some(remote);
+  if (git.sub === "symbolic-ref") return remote(named[0]) && (named.length > 1 || git.args.some((w) => w === "-d" || w === "--delete"));
+  if (git.sub === "fetch") return named.slice(1).some((w) => (named[0] === "." ? remote(w.split(":")[1]) : renames(w)));
+  return git.sub === "remote" && named[0] === "set-head" && (named.length > 2 || git.args.some((w) => w === "-d" || w === "--delete"));
+}
+
 /** The word rules for a git part: core.hooksPath and --no-verify aliases set for it or in config, --no-verify, commit -n, git clean -x. */
 function gitDeny(git: GitCall): Deny | null {
   for (let i = 0; i < git.globals.length; i++) {
@@ -1275,6 +1373,7 @@ function gitDeny(git: GitCall): Deny | null {
       }
     }
   }
+  if (movesRemoteRef(git)) return hard("disable_hooks", "git refs/remotes", REMOTE_WHY);
   if (git.sub === "clean") {
     let x = false;
     let dry = false;
@@ -1321,7 +1420,7 @@ function engineFile(dir: string, word: string): "state" | "policy" | "marker" | 
   if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob: string, ...names: string[]) => {
-    const re = globToRegExp(glob, "path", true);
+    const re = pathGlob(glob, true);
     return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
   };
   if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
@@ -1364,7 +1463,7 @@ function engineFilesDeny(s: Segment, run: number, git: GitCall | null): Deny | n
 
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */
 export function pathMatches(relPath: string, pattern: string): boolean {
-  const re = globToRegExp(pattern, "path");
+  const re = pathGlob(pattern);
   if (pattern.includes("/")) return re.test(relPath);
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }

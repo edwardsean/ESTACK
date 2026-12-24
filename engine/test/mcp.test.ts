@@ -41,6 +41,25 @@ function initedRepo(): string {
   return dir;
 }
 
+describe("results the agent reads", () => {
+  test("a check's output comes once, and later results do not replay earlier runs", async () => {
+    const dir = makeRepo("work");
+    initRepo(dir);
+    const p = join(dir, ".estack", "policy.yaml");
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "printf 'MARK%s-' ER"`));
+    const { call } = await connect(dir);
+    const id = JSON.parse((await call("start_task", { title: "t", type: "quick", goal: "g", done_check: "d", cwd: dir, actor: O })).text).task.id;
+    const text = async (tool: string, a: object) => (await call(tool, { task_id: id, actor: O, ...a })).text;
+    const count = (s: string) => s.split("MARKER-").length - 1;
+    const first = await text("run_check", { step: "verify" });
+    expect(count(first)).toBe(1);
+    expect(JSON.parse(first).task).toMatchObject({ task: { id }, steps: [{ name: "verify", status: "done" }, { name: "pr", status: "pending" }], next: { name: "pr" } });
+    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "more"], { cwd: dir });
+    expect(count(await text("run_check", { step: "verify" }))).toBe(1);
+    expect(count(await text("status", {}))).toBe(2);   // the full record is still there to ask for
+  });
+});
+
 describe("mcp server", () => {
   test("lists exactly the sixteen tools", async () => {
     const { client } = await connect(initedRepo());
@@ -175,7 +194,7 @@ describe("mcp server", () => {
 
   test("drives a feature task end to end", async () => {
     const dir = initedRepo();
-    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } });
+    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName,baseRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } });
     const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O });
     expect(started.isError).toBe(false);
     const id = JSON.parse(started.text).task.id;
@@ -193,7 +212,7 @@ describe("mcp server", () => {
       expect(r.isError, r.text).toBe(false);
       expect(JSON.parse(r.text).check.ok).toBe(true);
     }
-    await step("review", { kind: "review", verdict: "approve", findings: "fine" }, B);
+    await step("review", { kind: "review", verdict: "approve", findings: "fine", commit: sha }, B);
     await step("pr", { kind: "pr", url: PR });
     const final = JSON.parse((await call("status", { task_id: id })).text);
     expect(final.task.status).toBe("done");

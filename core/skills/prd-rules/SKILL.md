@@ -64,7 +64,7 @@ Skip questions whose answer cannot change what gets built. A rule nobody will ev
 
 ## 5. Write the card
 
-Write `.claude/skills/enterprise-<domain>/SKILL.md`, with the domain in kebab case. Claude Code loads project skills from `.claude/skills/` by their `description`, which is what makes the card load only for tasks that need it rather than on every message. Do not write it to `.claude/rules/`, because Claude Code loads every file there into every session. Avoid a domain named `gates` or `seats`, which would collide with this plugin's own `enterprise-gates` and `enterprise-seats` skills in the listing.
+Write `.claude/skills/enterprise-<domain>/SKILL.md`, with the domain in kebab case. Claude Code loads project skills from `.claude/skills/` by their `description`, which is what makes the card load only for tasks that need it rather than on every message. Do not write it to `.claude/rules/`, because Claude Code loads every file there into every session. Avoid a domain named `gates`, which would collide with this plugin's own `enterprise-gates` skill in the listing.
 
 ```markdown
 ---

@@ -2,7 +2,7 @@
 
 **You own the surface other teams build against.** A contract is fixed so parallel work can start. Until it is fixed, every consumer is guessing and every guess becomes a change request later.
 
-1. Name the consumers before writing a field. Dispatch `{{estack:ns}}:ent-api-architect` with the list of services and clients that will call this, plus the one who will operate it. A contract designed against a single imagined caller is a private interface with a public URL.
+1. Name the consumers before writing a field. Dispatch `{{estack:ns}}:estack-architect`, its brief naming the specialist guide `../specialist-guides/guides/api-contract.md`, with the list of services and clients that will call this, plus the one who will operate it. A contract designed against a single imagined caller is a private interface with a public URL.
 2. Write it in whatever form the repository already uses, an IDL or schema file where one exists, prose with examples where one does not. Match the existing convention rather than introducing a second one, and put the file where the service's other contracts live.
 3. Version from the first line. Decide what a breaking change means for this surface and write the compatibility rule down per field: which fields are additive-safe, which are frozen, which carry a deprecation window, and what happens to a client that ignores the window.
 4. Cover the failure shapes, not just the success shape. Error codes, retry semantics, idempotency keys, pagination behavior past the last page, and what a timeout means about whether the write landed. Consumers integrate against the error path more often than the happy one.

@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { openDb } from "./db";
 import { findRepo, type Repo } from "./repo";
+import { DEFAULT_REVIEW_PATHS } from "./review-paths";
 import { EngineError, STEP_EVIDENCE } from "./types";
 
 export interface Policy {
@@ -13,6 +14,8 @@ export interface Policy {
   task_types: Record<string, string[]>;
   protected_paths: string[];
   exempt_paths: string[];
+  /** Files whose change needs a review by another agent before the task closes (spec 21); all of them by default. */
+  review_paths: string[];
   commands: { test?: string; verify?: string; worktree_setup?: string };
   handover: { threshold: number; window_tokens: number };
   code_map: { enabled: boolean; exclude: string[] };
@@ -33,6 +36,7 @@ const PolicySchema = z.object({
   })),
   protected_paths: strings.default([]),
   exempt_paths: strings.default([]),
+  review_paths: strings.default(DEFAULT_REVIEW_PATHS),
   commands: z.object({ test: z.string().optional(), verify: z.string().optional(), worktree_setup: z.string().optional() }).default({}),
   handover: z.object({
     threshold: z.number().gt(0).max(1).default(0.5),
@@ -76,7 +80,7 @@ actions:
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
   merge:         ["gh pr merge*", "gh api *pulls/*/merge*"]
-  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*", "gh workflow run*", "gh release create*", "gh api *dispatches*", "docker push*", "wrangler deploy*", "wrangler publish*", "netlify deploy*", "firebase deploy*", "gcloud run deploy*", "gcloud app deploy*", "gcloud functions deploy*", "aws ecs update-service*", "aws lambda update-function-code*", "aws cloudformation deploy*", "cdk deploy*", "sam deploy*", "pulumi up*", "serverless deploy*", "sls deploy*", "railway up*", "tofu apply*", "tofu destroy*", "ansible-playbook*", "make deploy*", "bun run deploy*", "./*deploy*.sh*", "bash *deploy*.sh*", "sh *deploy*.sh*"]
+  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*", "gh workflow run*", "gh release create*", "gh api *dispatches*", "docker push*", "wrangler deploy*", "wrangler publish*", "wrangler pages deploy*", "netlify deploy*", "netlify-cli deploy*", "firebase deploy*", "firebase-tools deploy*", "gcloud run deploy*", "gcloud app deploy*", "gcloud functions deploy*", "aws ecs update-service*", "aws lambda update-function-code*", "aws cloudformation deploy*", "cdk deploy*", "sam deploy*", "pulumi up*", "serverless deploy*", "sls deploy*", "railway up*", "tofu apply*", "tofu destroy*", "ansible-playbook*", "make deploy*", "bun run deploy*", "./*deploy*.sh", "./*deploy*.sh *", "bash *deploy*.sh", "bash *deploy*.sh *", "sh *deploy*.sh", "sh *deploy*.sh *"]
   publish:       ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*", "cargo publish*", "twine upload*", "uv publish*", "poetry publish*", "gem push*"]
   db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql *-c *", "mysql *-e *"]
   force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
@@ -88,6 +92,8 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
+review_paths:             # code an agent other than the author must review; list folders to narrow it, [] turns it off
+  ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"

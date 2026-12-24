@@ -1127,7 +1127,7 @@ describe("workers and the push check", () => {
       expect(runCheck(e, { task_id: id, step: "verify", actor: { session_id: S } }).ok).toBe(true);
       e.db.close();
       expect(rows(dir, `SELECT name, status FROM steps WHERE task_id=${id} ORDER BY ordinal`)).toEqual([
-        { name: "verify", status: "done" }, { name: "pr", status: "pending" }]);
+        { name: "verify", status: "done" }, { name: "review", status: "pending" }, { name: "pr", status: "pending" }]);   // the push does not wait for the review
       expect(rows(dir, `SELECT step, kind, ok FROM evidence WHERE task_id=${id}`)).toEqual([{ step: "verify", kind: "command", ok: 1 }]);
       expect(decision(bash(dir, "git push -u origin feat/x", { tool_use_id: "q1" }))).toBe("allow");
       expect(payloads(dir, "auto_allowed")).toEqual([

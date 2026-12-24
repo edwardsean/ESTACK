@@ -8,7 +8,7 @@
     {
       "name": "estack",
       "source": "./adapters/claude-code",
-      "description": "Rigorous agent workflows built on pstack by Lauren Tan, with an opt-in enterprise layer of specialist seats, playbooks, and approval-gate hooks.",
+      "description": "Rigorous agent workflows built on pstack by Lauren Tan, with an opt-in enterprise layer of specialist guides, playbooks, and approval-gate hooks.",
       "version": "0.1.0",
       "author": {
         "name": "Lauren Tan"

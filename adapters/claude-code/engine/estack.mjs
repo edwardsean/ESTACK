@@ -27946,46 +27946,63 @@ var init_zod = __esm({
 // engine/src/match.ts
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-function globToRegExp(glob, mode, ignoreCase = false) {
+function pathGlob(glob, ignoreCase = false) {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
       const start = i;
       while (glob[i + 1] === "*") i++;
-      if (mode === "path" && i > start) {
-        if (glob[i + 1] === "/") {
-          out += "(?:.*/)?";
-          i += 1;
-        } else {
-          out += ".*";
-        }
-      } else {
-        out += mode === "path" ? "[^/]*" : ".*";
-      }
-    } else if (c === "?") {
-      out += mode === "path" ? "[^/]" : ".";
-    } else {
-      out += escapeRe(c);
-    }
+      if (i === start) out += "[^/]*";
+      else if (glob[i + 1] === "/") {
+        out += "(?:.*/)?";
+        i += 1;
+      } else out += ".*";
+    } else out += c === "?" ? "[^/]" : escapeRe(c);
   }
   return new RegExp(`^${out}$`, ignoreCase ? "si" : "s");
+}
+function commandGlob(glob, ignoreCase = false) {
+  const pieces = (ignoreCase ? glob.toLowerCase() : glob).split("*");
+  const at = (text2, piece, from) => {
+    if (from < 0 || from + piece.length > text2.length) return false;
+    for (let i = 0; i < piece.length; i++) if (piece[i] !== "?" && piece[i] !== text2[from + i]) return false;
+    return true;
+  };
+  const find = (text2, piece, from) => {
+    if (!piece.includes("?")) return text2.indexOf(piece, from);
+    for (let i = from; i + piece.length <= text2.length; i++) if (at(text2, piece, i)) return i;
+    return -1;
+  };
+  return (raw) => {
+    const text2 = ignoreCase ? raw.toLowerCase() : raw;
+    if (pieces.length === 1) return text2.length === pieces[0].length && at(text2, pieces[0], 0);
+    if (!at(text2, pieces[0], 0)) return false;
+    let i = pieces[0].length;
+    for (const piece of pieces.slice(1, -1)) {
+      const k = find(text2, piece, i);
+      if (k < 0) return false;
+      i = k + piece.length;
+    }
+    const last = pieces[pieces.length - 1];
+    return text2.length - last.length >= i && at(text2, last, text2.length - last.length);
+  };
 }
 function normaliseCommand(command) {
   return command.replace(/\s+/g, " ").replace(GIT_GLOBAL_RE, "git");
 }
 function builtinTextDeny(text2) {
   const forms = [text2, normaliseCommand(text2)];
-  for (const h of HARDCODED_RE) {
-    if (forms.some((c) => h.re.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+  for (const h of HARDCODED_TESTS) {
+    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
   return null;
 }
-function strictest(verdicts) {
-  return verdicts.find((v) => v.kind === "deny") ?? verdicts.find((v) => v.kind === "ask") ?? verdicts.find((v) => v.kind === "verified") ?? { kind: "none" };
+function strictest(verdicts2) {
+  return verdicts2.find((v) => v.kind === "deny") ?? verdicts2.find((v) => v.kind === "ask") ?? verdicts2.find((v) => v.kind === "verified") ?? { kind: "none" };
 }
 function shellText(command) {
   const stack = [{ kind: "top", depth: 0 }];
@@ -28171,6 +28188,10 @@ function wordsOf(part, here) {
       w = null;
       i++;
       continue;
+    }
+    if (w !== null && (ch === "<" || ch === ">" || ch === "&" && part[i + 1] === ">") && !/^(?:\d+|&)?[<>]*$/.test(w)) {
+      out.push(w);
+      w = null;
     }
     const first = w === null;
     w ??= "";
@@ -28376,13 +28397,13 @@ function parseCommand(cwd, command, bodies = false) {
       note("env -C");
       dir = folder(here, named2, "env -C");
     }
-    let git2 = dir;
+    let git3 = dir;
     const g = words.findIndex((w) => /(^|\/)git$/.test(w));
     for (let i = g + 1; g >= 0 && i < words.length && words[i].startsWith("-"); i++) {
-      if (words[i] === "-C" && words[i + 1] !== void 0) git2 = folder(git2, words[i + 1], "git -C");
+      if (words[i] === "-C" && words[i + 1] !== void 0) git3 = folder(git3, words[i + 1], "git -C");
       if (GIT_VALUE_OPTS.has(words[i])) i++;
     }
-    segments.push({ words, dir, git: git2, cd: false, unfollowed: opaque, ...runs === void 0 ? {} : { runner: runs } });
+    segments.push({ words, dir, git: git3, cd: false, unfollowed: opaque, ...runs === void 0 ? {} : { runner: runs } });
   }
   if (shell && !bodies && text2 !== command) return parseCommand(cwd, command, true);
   return { segments, opaque, text: text2 };
@@ -28487,10 +28508,13 @@ function runString(s) {
   return "unfollowed";
 }
 function dataPart(words, run) {
-  if (DATA_PROGRAMS.has(basename(words[run] ?? ""))) return true;
-  const git2 = gitCall(words);
-  if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  return git2.sub === void 0 || GIT_DATA.has(git2.sub);
+  const program = basename(words[run] ?? "");
+  if (DATA_PROGRAMS.has(program) || CHECKERS.has(program)) return true;
+  if (program === "sed" || program === "gsed") return !words.slice(run + 1).some((w) => SED_ACTS.test(w));
+  if (CHECKERS.has(basename((SCRIPT_RUNNERS.has(program) ? words[run + 1] : void 0) ?? launched(words)?.[0] ?? ""))) return true;
+  const git3 = gitCall(words);
+  if (git3 === null || git3.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  return git3.sub === void 0 || GIT_DATA.has(git3.sub);
 }
 function argsAsText(words, run) {
   const args = words.slice(run + 1);
@@ -28512,9 +28536,9 @@ function optionRuns(words, run) {
   const program = basename(words[run] ?? "");
   if (program === "printf") return /^-v/.test(words[run + 1] ?? "");
   if (program === "ssh") return sshCall(words, run).options.some((w) => /proxycommand|localcommand/i.test(w));
-  const git2 = gitCall(words);
-  const args = git2?.args ?? [];
-  switch (git2?.sub) {
+  const git3 = gitCall(words);
+  const args = git3?.args ?? [];
+  switch (git3?.sub) {
     case "rebase":
       return args.some((w) => /^-[a-wyzA-Z]*x/.test(w) || /^--ex/.test(w));
     case "fetch":
@@ -28524,7 +28548,7 @@ function optionRuns(words, run) {
     case "push":
     case "archive":
     case "submodule":
-      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || git2.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w));
+      return args.some((w) => /^--(?:up|rec|exe)/.test(w)) || git3.sub === "clone" && args.some((w) => /^-[a-zA-Z]*u/.test(w));
     case "grep":
       return args.some((w) => /^-[a-zA-Z]*O/.test(w) || /^--op/.test(w));
     case "config":
@@ -28539,13 +28563,13 @@ function readsOnly(s) {
   if (s.cd) return true;
   if (run > 0 || s.runner !== void 0 || words.some((w) => WRITE_REDIRECT.test(w)) || optionRuns(words, run)) return false;
   if (SUB_READERS.has(basename(words[run] ?? ""))) return true;
-  const git2 = gitCall(words);
-  if (git2 === null || git2.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
-  const a = git2.args;
-  if (git2.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
-  if (git2.sub === "config") return a.some((w) => CONFIG_READS.has(w));
-  if (git2.sub === "remote") return a[0] === "get-url";
-  return GIT_SUB_READS.has(git2.sub ?? "");
+  const git3 = gitCall(words);
+  if (git3 === null || git3.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
+  const a = git3.args;
+  if (git3.sub === "branch") return a.every((w) => ["--show-current", "--list", "-a", "-r", "-v", "-vv"].includes(w));
+  if (git3.sub === "config") return a.some((w) => CONFIG_READS.has(w));
+  if (git3.sub === "remote") return a[0] === "get-url";
+  return GIT_SUB_READS.has(git3.sub ?? "");
 }
 function closeParen(text2, from) {
   let depth = 0;
@@ -28624,7 +28648,12 @@ function readCommand(parsed, depth = 0, into = { segments: [], texts: [] }, remo
     }
     const data = !optionRuns(s.words, run) && (r === "followed" || r !== null && r !== "unfollowed" || dataPart(s.words, run));
     const text2 = [...s.words.slice(0, run), ...data ? [] : argsAsText(s.words, run)].join(" ");
-    if (text2 !== "") into.texts.push(text2);
+    if (text2 !== "") {
+      const launch = launched(s.words);
+      if (launch !== null && readOnly(launch) && !into.texts.includes(text2)) for (const t of textForms([text2])) (into.dry ??= /* @__PURE__ */ new Set()).add(t);
+      else into.dry?.delete(text2);
+      into.texts.push(text2);
+    }
     if (r === "unfollowed") unfollowed = true;
     else if (r !== null && r !== "followed") {
       if (depth >= MAX_DEPTH) into.texts.push(r.string);
@@ -28640,21 +28669,41 @@ function launched(words) {
   let k = LAUNCHERS.has(program) ? run + 1 : LAUNCH_SUBS.get(program)?.includes(words[run + 1]) ? run + 2 : -1;
   if (k < 0) return null;
   for (; k < words.length && words[k].startsWith("-"); k++) if (LAUNCHER_VALUES.has(words[k])) k++;
-  return words.slice(k);
+  return words.slice(k).map((w, i) => i === 0 ? w.replace(/^(@?[^@]+)@[^@/]*$/, "$1") : w);
+}
+function withoutOptions(form) {
+  if (form.length === 0 || basename(form[0]) === "git") return [];
+  const out = [];
+  const walk = (i, kept, dropped) => {
+    let n = i;
+    const words = [...kept];
+    while (n < form.length && words.length < 4 && !form[n].startsWith("-")) words.push(form[n++]);
+    if (dropped > 0) out.push([...words, ...form.slice(n)]);
+    if (n >= form.length || words.length >= 4 || dropped >= 4) return;
+    const value = !form[n].includes("=") && n + 1 < form.length && !form[n + 1].startsWith("-");
+    if (!value || !WITH_VALUE.has(form[n])) walk(n + 1, words, dropped + 1);
+    if (value) walk(n + 2, words, dropped + 1);
+  };
+  walk(1, [form[0]], 0);
+  return out;
 }
 function commandForms(words) {
   const run = programOf(words);
-  const git2 = gitCall(words);
-  const own2 = git2 === null ? words.slice(run) : [words[run], ...git2.sub === void 0 ? [] : [git2.sub], ...git2.args];
+  const git3 = gitCall(words);
+  const own2 = git3 === null ? words.slice(run) : [words[run], ...git3.sub === void 0 ? [] : [git3.sub], ...git3.args];
   const launch = launched(words);
   return launch === null ? [own2, words] : [own2, words, launch];
 }
 function readOnly(form) {
   const program = basename(form[0] ?? "");
   const args = form.slice(1);
-  const flag = (test) => args.some((w, i) => test(w) && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
-  if (!SCRIPT_RUNNERS.has(program) && flag((w) => w === "--help" || w === "--dry-run" || w.startsWith("--dry-run=") && w !== "--dry-run=none")) return true;
+  const flag = (test) => args.some((w, i) => test(w, args[i + 1] ?? "") && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
+  const off = /^(?:false|no|none|off|0|)$/i;
+  const dry = (w, next) => (w === "--dry-run" ? next === "" || !off.test(next) : w.startsWith("--dry-run=") && !off.test(w.slice(10))) && !args.includes("--no-dry-run");
+  const publishes = [form, ...withoutOptions(form)].some((f) => f[1] === "publish" || program === "yarn" && f[1] === "npm" && f[2] === "publish");
+  if ((!SCRIPT_RUNNERS.has(program) || publishes) && flag((w, next) => w === "--help" || dry(w, next))) return true;
   if (program === "alembic" && flag((w) => w === "--sql")) return true;
+  if (program === "ansible-playbook" && flag((w) => ["--check", "-C", "--syntax-check", "--list-tasks", "--list-hosts"].includes(w))) return true;
   const rollout = args.indexOf("rollout");
   if (program === "kubectl" && rollout >= 0 && ["status", "history"].includes(args[rollout + 1])) return true;
   const tasks = args.filter((w) => !w.startsWith("-"));
@@ -28688,19 +28737,26 @@ function readOnly(form) {
 function partsOf(r) {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    return { texts: forms.flatMap(formTexts), readOnly: readOnly(forms[0]) || forms[2] !== void 0 && readOnly(forms[2]) };
+    const all = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
+    return {
+      texts: [...new Set(all.flatMap(formTexts))],
+      acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))],
+      script: formTexts(forms[0].slice(0, 1)),
+      readOnly: readOnly(forms[0]) || forms[2] !== void 0 && readOnly(forms[2])
+    };
   });
 }
-function named(parts, texts, pattern, readOnlyPasses) {
-  const re = globToRegExp(pattern, "command");
-  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && p.texts.some((t) => re.test(t)))) return true;
-  const anywhere = globToRegExp(`*${pattern}`, "command");
-  return texts.some((t) => anywhere.test(t));
+function named(parts, r, texts, pattern, readOnlyPasses) {
+  const whole = commandGlob(pattern);
+  const script2 = pattern.startsWith("./") ? commandGlob(pattern.split(" ")[0]) : null;
+  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && (script2 === null || p.script.some(script2)) && (readOnlyPasses ? p.acting : p.texts).some(whole))) return true;
+  const anywhere = commandGlob(`*${pattern}`);
+  return texts.some((t) => anywhere(t) && !(readOnlyPasses && r.dry?.has(t)));
 }
 function readingMatches(r, patterns) {
   const parts = partsOf(r);
   const texts = textForms(r.texts);
-  return patterns.some((p) => named(parts, texts, p, false));
+  return patterns.some((p) => named(parts, r, texts, p, false));
 }
 function classifyParsed(parsed, raw, policy) {
   const r = readCommand(parsed);
@@ -28711,7 +28767,7 @@ function classifyParsed(parsed, raw, policy) {
   const find = (actions, exempt) => {
     for (const action of actions) {
       const readOnlyPasses = exempt && READ_ONLY_ACTIONS.has(action);
-      for (const pattern of policy.patterns[action] ?? []) if (named(parts, texts, pattern, readOnlyPasses)) return { action, pattern };
+      for (const pattern of policy.patterns[action] ?? []) if (named(parts, r, texts, pattern, readOnlyPasses)) return { action, pattern };
     }
     return null;
   };
@@ -28753,8 +28809,8 @@ function builtinWordDeny(s) {
   if (lead.some((w) => ASSIGNMENT.test(w) && /core\.hookspath/i.test(w)) || VAR_BUILTINS.has(program) && words.slice(run + 1).some((w) => /core\.hookspath/i.test(w))) {
     return hard("disable_hooks", "core.hooksPath");
   }
-  const git2 = gitCall(words);
-  return (git2 && gitDeny(git2)) ?? engineFilesDeny(s, run, git2);
+  const git3 = gitCall(words);
+  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3);
 }
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
@@ -28767,10 +28823,21 @@ function configWrites(args) {
   if (named2[0] === "get" || named2[0] === "list") return false;
   return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named2[0]) || named2.length >= 2;
 }
-function gitDeny(git2) {
-  for (let i = 0; i < git2.globals.length; i++) {
-    const w = git2.globals[i];
-    const value = w === "-c" ? git2.globals[++i] ?? "" : /^--config-env=(.*)$/.exec(w)?.[1];
+function movesRemoteRef(git3) {
+  const named2 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
+  const renames = (spec) => {
+    const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
+    return as !== void 0 && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?\//.test(as);
+  };
+  if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named2.some(remote);
+  if (git3.sub === "symbolic-ref") return remote(named2[0]) && (named2.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
+  if (git3.sub === "fetch") return named2.slice(1).some((w) => named2[0] === "." ? remote(w.split(":")[1]) : renames(w));
+  return git3.sub === "remote" && named2[0] === "set-head" && (named2.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
+}
+function gitDeny(git3) {
+  for (let i = 0; i < git3.globals.length; i++) {
+    const w = git3.globals[i];
+    const value = w === "-c" ? git3.globals[++i] ?? "" : /^--config-env=(.*)$/.exec(w)?.[1];
     if (value === void 0) {
       if (GIT_VALUE_OPTS.has(w)) i++;
       continue;
@@ -28778,16 +28845,16 @@ function gitDeny(git2) {
     if (/^core\.hookspath(=|$)/i.test(value)) return hard("disable_hooks", "core.hooksPath");
     if (value.includes("--no-veri")) return hard("disable_hooks", "--no-verify");
   }
-  if (git2.sub === "config" && configWrites(git2.args)) {
-    if (git2.args.some((w) => /^core\.hookspath$/i.test(w))) return hard("disable_hooks", "core.hooksPath");
-    if (git2.args.some((w) => w.includes("--no-veri"))) return hard("disable_hooks", "--no-verify");
+  if (git3.sub === "config" && configWrites(git3.args)) {
+    if (git3.args.some((w) => /^core\.hookspath$/i.test(w))) return hard("disable_hooks", "core.hooksPath");
+    if (git3.args.some((w) => w.includes("--no-veri"))) return hard("disable_hooks", "--no-verify");
   }
-  if (git2.sub === "commit" || git2.sub === "push") {
-    for (let i = 0; i < git2.args.length; i++) {
-      const w = git2.args[i];
+  if (git3.sub === "commit" || git3.sub === "push") {
+    for (let i = 0; i < git3.args.length; i++) {
+      const w = git3.args[i];
       if (w === "--") break;
-      if (NO_VERIFY.test(w)) return hard("disable_hooks", `git ${git2.sub} --no-verify`);
-      if (git2.sub !== "commit") continue;
+      if (NO_VERIFY.test(w)) return hard("disable_hooks", `git ${git3.sub} --no-verify`);
+      if (git3.sub !== "commit") continue;
       if (COMMIT_LONG_VALUES.has(w)) i++;
       else if (/^-[^-]/.test(w)) {
         for (let j = 1; j < w.length; j++) {
@@ -28801,22 +28868,23 @@ function gitDeny(git2) {
       }
     }
   }
-  if (git2.sub === "clean") {
+  if (movesRemoteRef(git3)) return hard("disable_hooks", "git refs/remotes", REMOTE_WHY);
+  if (git3.sub === "clean") {
     let x = false;
     let dry = false;
     const excludes = [];
-    for (let i = 0; i < git2.args.length; i++) {
-      const w = git2.args[i];
+    for (let i = 0; i < git3.args.length; i++) {
+      const w = git3.args[i];
       if (w === "--") break;
       if (w === "--dry-run") dry = true;
-      else if (w === "--exclude") excludes.push(git2.args[++i] ?? "");
+      else if (w === "--exclude") excludes.push(git3.args[++i] ?? "");
       else if (w.startsWith("--exclude=")) excludes.push(w.slice("--exclude=".length));
       else if (/^-[^-]/.test(w)) {
         for (let j = 1; j < w.length; j++) {
           if (w[j] === "x" || w[j] === "X") x = true;
           else if (w[j] === "n") dry = true;
           else if (w[j] === "e") {
-            excludes.push(j < w.length - 1 ? w.slice(j + 1) : git2.args[++i] ?? "");
+            excludes.push(j < w.length - 1 ? w.slice(j + 1) : git3.args[++i] ?? "");
             break;
           }
         }
@@ -28832,7 +28900,7 @@ function engineFile(dir, word) {
   if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob, ...names) => {
-    const re = globToRegExp(glob, "path", true);
+    const re = pathGlob(glob, true);
     return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
   };
   if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
@@ -28842,10 +28910,10 @@ function engineFile(dir, word) {
   if (base.toLowerCase().startsWith("state.db") || reaches(base, ...DB_FILES)) return "state";
   return reaches(base, "policy.yaml") ? "policy" : null;
 }
-function engineFilesDeny(s, run, git2) {
+function engineFilesDeny(s, run, git3) {
   const { words, dir } = s;
   const program = basename(words[run] ?? "").toLowerCase();
-  const reads = READERS.has(program) || git2 !== null && GIT_READERS.has(git2.sub ?? "");
+  const reads = READERS.has(program) || git3 !== null && GIT_READERS.has(git3.sub ?? "");
   for (let k = 0; k < words.length; k++) {
     const w = words[k];
     const redirect = WRITE_REDIRECT.exec(w);
@@ -28867,7 +28935,7 @@ function engineFilesDeny(s, run, git2) {
   return null;
 }
 function pathMatches(relPath, pattern) {
-  const re = globToRegExp(pattern, "path");
+  const re = pathGlob(pattern);
   if (pattern.includes("/")) return re.test(relPath);
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
@@ -28877,7 +28945,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_RE, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -28889,6 +28957,7 @@ var init_match = __esm({
     HARDCODED_DENY = [
       { action: "engine_state", pattern: "*.estack/state.db*" },
       { action: "engine_state", pattern: "*sqlite3*state.db*" },
+      { action: "engine_state", pattern: "*.estack/policy.yaml*" },
       // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
       { action: "workspace_marker", pattern: "*.estack-w*" },
       { action: "owner_only", pattern: "estack skip*" },
@@ -28908,7 +28977,7 @@ var init_match = __esm({
       { action: "disable_hooks", pattern: "git config*hooks*" },
       { action: "disable_hooks", pattern: "*CLAUDECODE*" }
     ];
-    HARDCODED_RE = HARDCODED_DENY.map((h) => ({ ...h, re: globToRegExp(`*${h.pattern}`, "command", true) }));
+    HARDCODED_TESTS = HARDCODED_DENY.map((h) => ({ ...h, test: commandGlob(`*${h.pattern}`, true) }));
     NO_FOLDER = "/";
     GIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree"]);
     SHELL = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
@@ -28967,8 +29036,19 @@ var init_match = __esm({
       "fgrep",
       "rg",
       "ag",
-      "ack"
+      "ack",
+      "chmod",
+      "chown",
+      "touch",
+      "mkdir",
+      "cp",
+      "mv",
+      "ln",
+      "rm",
+      "diff"
     ]);
+    CHECKERS = /* @__PURE__ */ new Set(["vitest", "jest", "mocha", "ava", "playwright", "cypress", "pytest", "eslint", "prettier", "biome", "tsc", "shellcheck"]);
+    SED_ACTS = /(?:^|[\d$,;{}/|#!:@%\s])[gpiImM\d]*[ewW][gpiImM\d]*(?:[\s;}]|$)/;
     GIT_DATA = /* @__PURE__ */ new Set([
       "add",
       "am",
@@ -29052,7 +29132,8 @@ var init_match = __esm({
     LAUNCHERS = /* @__PURE__ */ new Set(["npx", "bunx", "pnpx"]);
     LAUNCH_SUBS = /* @__PURE__ */ new Map([["npm", ["exec"]], ["pnpm", ["exec", "dlx"]], ["yarn", ["exec", "dlx"]], ["bundle", ["exec"]], ["poetry", ["run"]], ["uv", ["run"]], ["pipenv", ["run"]]]);
     LAUNCHER_VALUES = /* @__PURE__ */ new Set(["-p", "--package", "-c", "--call"]);
-    formTexts = (form) => form.length > 0 && form[0].includes("/") ? [form.join(" "), [basename(form[0]), ...form.slice(1)].join(" ")] : [form.join(" ")];
+    WITH_VALUE = /* @__PURE__ */ new Set(["-C", "--cwd", "--prefix", "--dir", "--directory", "--chdir", "--filter", "--project", "--profile", "--region", "--context", "--namespace", "--config"]);
+    formTexts = (form) => form.length > 0 && form[0].includes("/") ? [form[0], basename(form[0]), `./${basename(form[0])}`].map((p) => [p, ...form.slice(1)].join(" ")) : [form.join(" ")];
     READ_ONLY_ACTIONS = /* @__PURE__ */ new Set(["deploy", "publish", "db_migration"]);
     SQL_OPTS = {
       psql: {
@@ -29098,6 +29179,7 @@ var init_match = __esm({
     CONFIG_WRITES = /* @__PURE__ */ new Set(["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "-e", "--edit"]);
     CONFIG_VALUES = /* @__PURE__ */ new Set(["-f", "--file", "--blob", "--type", "--default", "--comment", "--value"]);
     CLEAN_WHY = "it deletes ignored files, and .estack/state.db is one; add -e .estack to keep it";
+    REMOTE_WHY = "the gates compare a branch with what the remote has, so only git fetch and git push may move that";
     READERS = /* @__PURE__ */ new Set(["cat", "ls", "stat", "test", "[", "[[", "head", "tail", "less", "grep", "rg", "file", "wc"]);
     GIT_READERS = /* @__PURE__ */ new Set(["status", "log", "diff", "show", "ls-files", "check-ignore", "check-attr", "blame", "grep"]);
     WRITE_REDIRECT = /^(?:\d*|&)(?:>>?|>\||<>)(.*)$/;
@@ -30468,15 +30550,15 @@ var init_outcomes = __esm({
 
 // engine/src/weakened.ts
 import { basename as basename4, extname } from "node:path";
-function prBase(e, t, head) {
-  let main2 = null;
+function prBase(e, t, head, into) {
+  const branches = into === void 0 ? [] : [into];
   try {
-    main2 = defaultBranch(e, t.cwd);
+    branches.push(defaultBranch(e, t.cwd));
   } catch (x) {
     if (!(x instanceof EngineError)) throw x;
   }
-  if (main2 !== null) {
-    for (const ref of [`refs/remotes/origin/${main2}`, `refs/heads/${main2}`]) {
+  for (const name of branches) {
+    for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
       const r = runBounded(e, t.cwd, "git", ["merge-base", ref, head]);
       if (r.code === 0) return r.stdout.trim();
     }
@@ -30500,6 +30582,48 @@ function pythonWhy(before, after) {
   const sections = (s) => s.split(/^(?=\[)/m).filter((x) => /^\[(tool[.:])?(pytest|coverage|tox)/.test(x)).map((x) => x.trim()).join("\n");
   return sections(before) === sections(after) ? null : "test configuration changed";
 }
+function uncommented(text2, file2) {
+  const ext = extname(file2).slice(1).toLowerCase(), slash = SLASH.has(ext), hash2 = HASH.has(ext);
+  if (!slash && !hash2) return text2;
+  let out = "";
+  let i = 0;
+  const to = (at) => at < 0 ? text2.length : at;
+  const expression = () => /(?:^|[=(,:[!&|?{};+*%~^<>-]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|yield|await))\s*$/.test(out.slice(-24));
+  const closing = (at) => {
+    for (let k = at + 1, set2 = false; k < text2.length && text2[k] !== "\n"; k++) {
+      if (text2[k] === "\\") k++;
+      else if (text2[k] === "/" && !set2) return k;
+      else if (text2[k] === "[" || text2[k] === "]") set2 = text2[k] === "[";
+    }
+    return -1;
+  };
+  while (i < text2.length) {
+    const c = text2[i];
+    if (c === "\\") {
+      out += text2.slice(i, i + 2);
+      i += 2;
+    } else if (ext === "py" && (text2.startsWith('"""', i) || text2.startsWith("'''", i))) {
+      i = to(text2.indexOf(text2.slice(i, i + 3), i + 3)) + 3;
+    } else if (slash && text2.startsWith("//", i) || hash2 && c === "#") {
+      i = to(text2.indexOf("\n", i));
+    } else if (slash && text2.startsWith("/*", i)) {
+      i = to(text2.indexOf("*/", i + 2)) + 2;
+    } else if (slash && c === "/" && expression() && closing(i) > 0) {
+      const end = closing(i);
+      out += text2.slice(i, end + 1);
+      i = end + 1;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let end = i + 1;
+      while (end < text2.length && text2[end] !== c && (c === "`" || text2[end] !== "\n")) end += text2[end] === "\\" ? 2 : 1;
+      out += text2.slice(i, end + 1);
+      i = end + 1;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
 function testDeltas(diff) {
   const out = /* @__PURE__ */ new Map();
   for (const section of diff.split(/^(?=diff --git )/m)) {
@@ -30507,27 +30631,28 @@ function testDeltas(diff) {
     if (at < 0) continue;
     const file2 = /^\+\+\+ b\/(.*?)\t?$/m.exec(section.slice(0, at))?.[1];
     if (!file2) continue;
-    const side = (sign) => section.slice(at).split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join("\n");
-    const plus = side("+"), minus = side("-");
-    const delta = (p) => (plus.match(p)?.length ?? 0) - (minus.match(p)?.length ?? 0);
+    const lines2 = section.slice(at).split("\n");
+    const side = (sign) => uncommented(lines2.filter((l) => l[0] === sign || l[0] === " ").map((l) => l.slice(1)).join("\n"), file2);
+    const after = side("+"), before = side("-");
+    const delta = (p) => (after.match(p)?.length ?? 0) - (before.match(p)?.length ?? 0);
     out.set(file2, { skips: delta(SKIPS), tests: delta(TESTS), assertions: delta(ASSERTIONS) });
   }
   return out;
 }
-function checkChanges(e, t) {
+function checkChanges(e, t, into) {
   const head = `refs/heads/${t.branch}`;
-  const base = prBase(e, t, head);
-  const git2 = (args) => {
+  const base = prBase(e, t, head, into);
+  const git3 = (args) => {
     const r = runBounded(e, t.cwd, "git", args);
     if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git could not compare ${t.branch} with ${base}: ${r.stderr.trim()}`);
     return r.stdout;
   };
-  const at = (ref, f) => git2(["show", `${ref}:${f}`]);
+  const at = (ref, f) => git3(["show", `${ref}:${f}`]);
   const commands = Object.values(e.policy.commands).join(" ");
   const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
   if (run.has("make")) run.add("Makefile");
   if (run.has("just")) run.add("justfile");
-  const fields = git2(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
+  const fields = git3(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
   const changes = [], tests = [], testPaths = [];
   for (let i = 0; i < fields.length; ) {
     const status2 = fields[i++][0];
@@ -30550,7 +30675,7 @@ function checkChanges(e, t) {
     }
   }
   if (tests.length) {
-    const deltas = testDeltas(git2(["-c", "core.quotePath=false", "diff", "-M", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", ...testPaths]));
+    const deltas = testDeltas(git3(["-c", "core.quotePath=false", "diff", "-M", "-U1000000", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", ...testPaths]));
     for (const file2 of tests) {
       const d = deltas.get(file2);
       if (!d) continue;
@@ -30567,7 +30692,7 @@ function namesChanges(body, changes) {
   const section = body.slice(from.index + from[0].length).split(/^#+[ \t]/m)[0];
   return changes.every((c) => section.includes(c.file));
 }
-var CI, TEST_CONFIG, TEST_NAME, SKIPS, TESTS, ASSERTIONS, PACKAGE_KEYS, isTest, listChanges;
+var CI, TEST_CONFIG, TEST_NAME, SKIPS, TESTS, ASSERTIONS, PACKAGE_KEYS, SPEC_DATA, isTest, SLASH, HASH, listChanges;
 var init_weakened = __esm({
   "engine/src/weakened.ts"() {
     "use strict";
@@ -30577,12 +30702,133 @@ var init_weakened = __esm({
     CI = /^(\.github\/(workflows|actions)\/|\.circleci\/|\.buildkite\/|(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|Jenkinsfile)$)/;
     TEST_CONFIG = /^((vitest|jest|playwright|cypress|karma)\.(config|workspace)\..+|\.mocharc.*|\.coveragerc|pytest\.ini|tox\.ini|conftest\.py|phpunit\.xml.*)$/;
     TEST_NAME = /(^|\/)(test_[^/]+\.py|[^/]+_(test|spec)\.\w+)$/;
-    SKIPS = /(?<![\w.])(?:test|it|describe|suite)\.(?:skip|only|todo|fixme|skipIf|runIf|fails)\b|(?<![\w.])x(?:it|test|describe)\s*\(|@pytest\.mark\.(?:skip|xfail)|@unittest\.(?:skip|expectedFailure)|\bpytest\.skip\(|\bt\.Skip(?:f|Now)?\(|@(?:Disabled|Ignore)\b|#\[ignore/g;
+    SKIPS = /(?<![\w.])(?:test|it|describe|suite)(?:\.\w+)*\.(?:skip|only|todo|fixme|skipIf|runIf|fails)\b|(?<![\w.])x(?:it|test|describe)\s*\(|(?<![\w.])(?:skip|todo|only)\s*:\s*(?:true\b|["'`])|(?<![\w.])(?:ctx|context|testContext|this|t)\.(?:skip|todo)\s*\(|@pytest\.mark\.(?:skip|xfail)|@unittest\.(?:skip|expectedFailure)|\bpytest\.skip\(|\bt\.Skip(?:f|Now)?\(|@(?:Disabled|Ignore)\b|#\[ignore/g;
     TESTS = /(?<![\w.])(?:test|it)(?:\.\w+)*\s*[(`]|^\s*(?:async )?def test\w*\(|^func Test\w*\(|@Test\b|#\[(?:\w+::)?test\]/gm;
     ASSERTIONS = /(?<![\w.])expect\s*[(.]|(?<!\w)assert\w*\s*[(.!]|^\s*assert\s/gm;
     PACKAGE_KEYS = ["jest", "vitest", "mocha", "ava", "c8", "nyc"];
-    isTest = (f) => isTestFile(f) || TEST_NAME.test(f);
+    SPEC_DATA = /\.spec\.(ya?ml|json)$/i;
+    isTest = (f) => isTestFile(f) && !SPEC_DATA.test(f) || TEST_NAME.test(f);
+    SLASH = /* @__PURE__ */ new Set(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "go", "java", "kt", "kts", "scala", "groovy", "swift", "rs", "c", "cc", "cpp", "h", "hpp", "cs", "php", "dart"]);
+    HASH = /* @__PURE__ */ new Set(["py", "rb", "sh", "bash", "ex", "exs", "pl", "r"]);
     listChanges = (changes) => changes.map((c) => `- ${c.file}: ${c.why}`).join("\n");
+  }
+});
+
+// engine/src/review.ts
+import { basename as basename5 } from "node:path";
+function inReview(file2, entry2) {
+  const f = file2.toLowerCase(), p = entry2.toLowerCase().replace(/^(\.?\/)+|\/+$/g, "");
+  return p === "" || p === "." || (/[*?]/.test(p) ? pathMatches(f, p) : f === p || f.startsWith(`${p}/`));
+}
+function idleReviewPaths(e, t) {
+  const entries = e.policy.review_paths.filter((x) => x !== "**");
+  if (entries.length === 0) return [];
+  const files = git(e, t, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `refs/heads/${t.branch}`]).split("\0").filter(Boolean);
+  return entries.filter((x) => !files.some((f) => inReview(f, x)));
+}
+function codeChanges(e, t, base) {
+  const entries = e.policy.review_paths;
+  if (entries.length === 0) return [];
+  const head = `refs/heads/${t.branch}`;
+  const out = [];
+  for (const f of filesBetween(e, t, prBase(e, t, head, base), head)) {
+    if (isTest(f) || isProse(f)) continue;
+    const p = entries.find((x) => inReview(f, x));
+    if (p !== void 0) out.push({ file: f, why: p === "**" ? "changed" : `changed, matches ${p} in review_paths` });
+  }
+  return out;
+}
+function verdicts(e, t) {
+  const rows = e.db.prepare(
+    "SELECT v.ok, v.payload_json FROM evidence v JOIN tasks t ON t.id = v.task_id WHERE v.step = 'review' AND (t.id = ? OR (t.branch = ? AND t.branch <> '')) ORDER BY v.id DESC"
+  ).all(t.id, t.branch);
+  return rows.map((r) => {
+    const p = JSON.parse(r.payload_json);
+    return { ok: r.ok === 1, sha: typeof p.head_sha === "string" && typeof p.findings === "string" && p.findings.trim() !== "" ? p.head_sha : null };
+  });
+}
+function changedSince(e, t, sha, changed) {
+  if (!exists(e, t, sha)) return changed;
+  const since2 = new Set(filesBetween(e, t, sha, `refs/heads/${t.branch}`));
+  return changed.filter((c) => since2.has(c.file));
+}
+function reviewNeeded(e, t, base) {
+  const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id);
+  if (!steps.some((s) => s.name === "pr") || steps.some((s) => s.name === "review" && s.status === "skipped")) return [];
+  const changed = codeChanges(e, t, base);
+  if (changed.length === 0) return [];
+  const all = verdicts(e, t), last = all.find((v) => v.ok && v.sha !== null);
+  if (!last) return changed;
+  return all[0].ok ? changedSince(e, t, last.sha, changed) : changed;
+}
+function requireReview(e, t, files, actor) {
+  tx(e, () => {
+    const step = e.db.prepare("SELECT status, ordinal FROM steps WHERE task_id = ? AND name = 'review'").get(t.id);
+    const pr = e.db.prepare("SELECT ordinal FROM steps WHERE task_id = ? AND name = 'pr'").get(t.id);
+    const late2 = step !== void 0 && step.ordinal > pr.ordinal;
+    if (step && !late2 && step.status !== "done") return;
+    if (!step || late2) e.db.prepare("UPDATE steps SET ordinal = ordinal + 1 WHERE task_id = ? AND ordinal >= ? AND name <> 'review'").run(t.id, pr.ordinal);
+    if (step) e.db.prepare("UPDATE steps SET status = 'pending', done_at = NULL, ordinal = ? WHERE task_id = ? AND name = 'review'").run(late2 ? pr.ordinal : step.ordinal, t.id);
+    else e.db.prepare("INSERT INTO steps (task_id, name, ordinal, status) VALUES (?, 'review', ?, 'pending')").run(t.id, pr.ordinal);
+    logEvent(e, actor, "review_required", t.id, { files: files.map((f) => f.file).slice(0, 50), reopened: step?.status === "done" });
+  });
+}
+function reopenReview(e, t, actor) {
+  const r = e.db.prepare("UPDATE steps SET status = 'pending', done_at = NULL WHERE task_id = ? AND name = 'review' AND status = 'done'").run(t.id);
+  if (r.changes > 0) logEvent(e, actor, "review_required", t.id, { files: [], reopened: true });
+}
+function settleReview(e, t, actor) {
+  tx(e, () => {
+    const open2 = "task_id = ? AND name = 'review' AND status NOT IN ('done','skipped')";
+    if (e.db.prepare("SELECT 1 FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 LIMIT 1").get(t.id)) {
+      const done = e.db.prepare(`UPDATE steps SET status = 'done', done_at = ? WHERE ${open2}`).run(iso2(e), t.id);
+      if (done.changes > 0) logEvent(e, actor, "step_done", t.id, { step: "review", kind: "review", closed: false });
+    } else if (!e.policy.task_types[t.type]?.includes("review")) {
+      const gone = e.db.prepare(`DELETE FROM steps WHERE ${open2}`).run(t.id);
+      if (gone.changes > 0) logEvent(e, actor, "review_dropped", t.id, {});
+    }
+  });
+}
+function noteAuthor(e, task_id, actor) {
+  const known = e.db.prepare("SELECT 1 FROM events WHERE kind = 'wrote_code' AND task_id = ? AND actor = ? LIMIT 1").get(task_id, actorId(actor));
+  if (!known) logEvent(e, actor, "wrote_code", task_id, {});
+}
+function notAReviewer(e, t, actor) {
+  if (actor.session_id === "unknown" && actor.agent_id === void 0) return "review needs a reviewer identity";
+  if (actor.agent_id === void 0 && ownsTask(e, actor.session_id, t.id)) {
+    return `a review must come from a different agent than the author, and this session runs task #${t.id}: dispatch ${REVIEWER}`;
+  }
+  const wrote = e.db.prepare(
+    `WITH RECURSIVE part(id) AS (SELECT id FROM tasks WHERE id = ?1 OR (branch = ?2 AND branch <> '')
+       UNION SELECT c.id FROM tasks c JOIN part p ON c.parent_id = p.id)
+     SELECT 1 FROM tasks t WHERE t.id IN (SELECT id FROM part) AND (t.created_by = ?3
+       OR EXISTS (SELECT 1 FROM evidence v WHERE v.task_id = t.id AND v.kind = 'commit' AND v.recorded_by = ?3)
+       OR EXISTS (SELECT 1 FROM events x WHERE x.kind = 'wrote_code' AND x.task_id = t.id AND x.actor = ?3)) LIMIT 1`
+  ).get(t.id, t.branch, actorId(actor));
+  return wrote ? "a review must come from a different agent than the author, and this one worked on the change" : null;
+}
+var git, filesBetween, exists, NO_REVIEW, TXT_CODE, isProse, REVIEWER, reviewNote;
+var init_review = __esm({
+  "engine/src/review.ts"() {
+    "use strict";
+    init_match();
+    init_tasks();
+    init_types();
+    init_weakened();
+    git = (e, t, args) => {
+      const r = runBounded(e, t.cwd, "git", args);
+      if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git could not read what ${t.branch} changes: ${r.stderr.trim()}`);
+      return r.stdout;
+    };
+    filesBetween = (e, t, from, to) => git(e, t, ["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean);
+    exists = (e, t, sha) => runBounded(e, t.cwd, "git", ["cat-file", "-e", `${sha}^{commit}`]).code === 0;
+    NO_REVIEW = /\.(md|rst|lock|png|jpe?g|gif|webp|ico|pdf)$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|bun\.lockb|go\.sum)$|^docs\/.*\.svg$/i;
+    TXT_CODE = /(^|\/)(((requirements|constraints)([-_.][^/]*)?|CMakeLists)\.txt|requirements\/[^/]+\.txt)$/i;
+    isProse = (f) => NO_REVIEW.test(f) || /\.txt$/i.test(f) && !TXT_CODE.test(f);
+    REVIEWER = "estack:estack-code-reviewer";
+    reviewNote = (e, t, files) => `an agent that did not write this must review it before the task closes. Dispatch ${REVIEWER} with the task id (#${t.id}${e.repo ? `, repo ${basename5(e.repo.root)}` : ""}), the worktree path and these files; it records step review with complete_step, names the commit it read and says in its findings what it checked. The push and the PR need not wait for it:
+${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? `
+- and ${files.length - 15} more` : ""}`;
   }
 });
 
@@ -30900,6 +31146,22 @@ function assertNext(v, step) {
     throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
   }
 }
+function prBranches(e, t, url2) {
+  if (!PR_URL.test(url2 ?? "")) return { found: false };
+  const r = runBounded(e, t.cwd, "gh", ["pr", "view", url2, "--json", "headRefName,baseRefName"]);
+  if (r.code !== 0) return { found: false };
+  try {
+    const { headRefName: head, baseRefName: into } = JSON.parse(r.stdout);
+    return { found: true, ...typeof head === "string" ? { head } : {}, ...typeof into === "string" && into !== "" ? { into } : {} };
+  } catch {
+    return { found: true };
+  }
+}
+function assertReviewable(v) {
+  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
+  const step = v.steps.find((s) => s.name === "review");
+  if (!step || step.status === "skipped") throw new EngineError("OUT_OF_ORDER", `task #${v.task.id} has no open review; the next step is "${v.next?.name}"`);
+}
 function checkEvidence(e, v, step, ev, actor) {
   const run = (file2, args) => runBounded(e, v.task.cwd, file2, args);
   switch (ev.kind) {
@@ -30929,18 +31191,19 @@ function checkEvidence(e, v, step, ev, actor) {
       return { payload: { sha } };
     }
     case "pr": {
-      if (!/^https:\/\/\S+\/pull\/\d+$/.test(ev.url ?? "")) bad(`not a pull request url: ${ev.url}`);
-      const r = run("gh", ["pr", "view", ev.url, "--json", "headRefName"]);
-      if (r.code !== 0) bad(`gh could not find the pull request ${ev.url}`);
-      let head;
-      try {
-        head = JSON.parse(r.stdout).headRefName;
-      } catch {
-        head = void 0;
-      }
-      if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
+      if (!PR_URL.test(ev.url ?? "")) bad(`not a pull request url: ${ev.url}`);
+      const { found, head, into } = prBranches(e, v.task, ev.url);
+      if (!found) bad(`gh could not find the pull request ${ev.url}`);
+      if (head === void 0) bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
-      const changed = checkChanges(e, v.task);
+      const base = into;
+      const unreviewed = reviewNeeded(e, v.task, base);
+      if (unreviewed.length > 0) {
+        requireReview(e, v.task, unreviewed, actor);
+        bad(`this PR is not finished: ${reviewNote(e, v.task, unreviewed)}
+Then record pr again`);
+      }
+      const changed = checkChanges(e, v.task, base);
       if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
       const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
       let body;
@@ -30957,12 +31220,24 @@ ${listChanges(changed)}`);
       return { payload: { url: ev.url, head_ref: head, checks_changed: changed } };
     }
     case "review": {
-      if (actor.session_id === "unknown" && actor.agent_id === void 0) bad("review needs a reviewer identity");
-      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by;
-      if (author === actorId(actor)) bad("a review must come from a different agent than the author");
-      const payload = { verdict: ev.verdict, findings: ev.findings };
-      if (ev.verdict !== "approve") return { payload, rejected: "changes requested" };
-      return { payload };
+      const refused = notAReviewer(e, v.task, actor);
+      if (refused !== null) bad(refused);
+      if (!ev.findings.trim()) bad("say in findings what you checked and what you found");
+      if (ev.commit === void 0 && ev.verdict === "approve") {
+        bad(`name the commit you read in commit: the one git -C ${v.task.cwd} rev-parse HEAD gave when you started reading`);
+      }
+      if (ev.commit !== void 0 && !/^[0-9a-fA-F]{4,64}$/.test(ev.commit)) bad(`not a valid commit sha: ${ev.commit}`);
+      const read = run("git", ["rev-parse", "--verify", "--quiet", `${ev.commit ?? `refs/heads/${v.task.branch}`}^{commit}`]);
+      if (read.code !== 0 && ev.commit !== void 0) bad(`commit ${ev.commit} does not exist`);
+      const sha = read.code === 0 ? read.stdout.trim() : null;
+      const payload = { verdict: ev.verdict, findings: ev.findings, ...sha !== null ? { head_sha: sha } : {} };
+      if (ev.verdict !== "approve") {
+        return { payload, open: { ok: false, note: "changes requested: recorded, and the review step stays open. The author fixes them, then a reviewer reads the new commit." } };
+      }
+      const left = changedSince(e, v.task, sha, codeChanges(e, v.task));
+      if (left.length === 0) return { payload };
+      return { payload, open: { ok: true, note: `your approval covers ${sha}, but the branch has moved on, so the review step stays open. Read these files as they are now and record review again with the new commit:
+${listChanges(left)}` } };
     }
     case "merged": {
       const parent = v.task.parent_id === null ? void 0 : e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(v.task.parent_id);
@@ -30984,22 +31259,29 @@ ${listChanges(changed)}`);
   }
 }
 function completeStep(e, input2) {
-  const v = view(e, input2.task_id);
-  assertNext(v, input2.step);
+  let v = view(e, input2.task_id);
+  if (input2.step === "pr" && input2.evidence.kind === "pr" && v.next?.name === "review" && v.task.status === "open" && reviewNeeded(e, v.task, prBranches(e, v.task, input2.evidence.url).into).length === 0) {
+    settleReview(e, v.task, input2.actor);
+    v = view(e, input2.task_id);
+  }
+  const wantsChanges = input2.step === "review" && input2.evidence.kind === "review" && input2.evidence.verdict === "changes";
+  const assertTurn = (now) => wantsChanges ? assertReviewable(now) : assertNext(now, input2.step);
+  assertTurn(v);
   const required2 = STEP_EVIDENCE[input2.step];
   if (required2 === "command") {
     bad(`step "${input2.step}" needs a command result; use run_check, not hand-written evidence`);
   }
   if (input2.evidence.kind !== required2) bad(`step "${input2.step}" needs ${required2} evidence, got ${input2.evidence.kind}`);
-  const { payload, rejected } = checkEvidence(e, v, input2.step, input2.evidence, input2.actor);
-  const mergeFeature = input2.step === "merge" && !rejected && v.task.parent_id !== null ? e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(v.task.parent_id) : void 0;
+  const { payload, open: open2 } = checkEvidence(e, v, input2.step, input2.evidence, input2.actor);
+  const mergeFeature = input2.step === "merge" && !open2 && v.task.parent_id !== null ? e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(v.task.parent_id) : void 0;
   const conflicts = mergeFeature && typeof payload.head === "string" ? mergeConflictGrants(e, v.task, mergeFeature, payload.head) : [];
   const result = tx(e, () => {
-    assertNext(view(e, input2.task_id), input2.step);
-    insertEvidence(e, v.task.id, input2.step, required2, !rejected, payload, input2.actor);
-    if (rejected) {
-      logEvent(e, input2.actor, "evidence", v.task.id, { step: input2.step, kind: required2, ok: false });
-      return null;
+    assertTurn(view(e, input2.task_id));
+    insertEvidence(e, v.task.id, input2.step, required2, open2?.ok ?? true, payload, input2.actor);
+    if (open2) {
+      logEvent(e, input2.actor, "evidence", v.task.id, { step: input2.step, kind: required2, ok: open2.ok });
+      if (!open2.ok) reopenReview(e, v.task, input2.actor);
+      return view(e, v.task.id);
     }
     const closed = finishStep(e, v.task.id, input2.step, input2.actor);
     logEvent(e, input2.actor, "step_done", v.task.id, { step: input2.step, kind: required2, closed });
@@ -31011,7 +31293,7 @@ function completeStep(e, input2) {
     }
     return view(e, v.task.id);
   });
-  if (!result) return bad(rejected ?? "evidence rejected");
+  if (open2) return { ...result, note: open2.note };
   if (input2.step === "merge") {
     removeWorktreeLogged(e, v.task);
     logEvent(e, input2.actor, "task_merged", v.task.id, { into: payload.into });
@@ -31020,7 +31302,7 @@ function completeStep(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
-var iso2, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting;
+var iso2, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting, PR_URL;
 var init_tasks = __esm({
   "engine/src/tasks.ts"() {
     "use strict";
@@ -31029,6 +31311,7 @@ var init_tasks = __esm({
     init_plan();
     init_worktree();
     init_types();
+    init_review();
     init_weakened();
     iso2 = (e) => e.now().toISOString();
     EVIDENCE_TIMEOUT_MS = 3e4;
@@ -31038,13 +31321,14 @@ var init_tasks = __esm({
     HOOK_FETCH_TIMEOUT_MS = 2e4;
     STALE_CLAIM_MS = WORKTREE_ADD_TIMEOUT_MS + WORKTREE_SETUP_TIMEOUT_MS + 3e5;
     alreadyStarting = (id) => new EngineError("TASK_CLOSED", `task #${id} is already being started`);
+    PR_URL = /^https:\/\/\S+\/pull\/\d+$/;
   }
 });
 
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename5, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
+import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -31114,7 +31398,7 @@ function memberOf(ws, root) {
     real2 = realpathSync3(root);
   } catch {
   }
-  return isMemberRoot(ws.root, real2) ? { name: basename5(real2), root: real2, set_up: setUp(real2) } : null;
+  return isMemberRoot(ws.root, real2) ? { name: basename6(real2), root: real2, set_up: setUp(real2) } : null;
 }
 function resolveRepo(ws, repo) {
   let member = ws.members.find((m) => m.name === repo) ?? null;
@@ -31240,6 +31524,15 @@ var init_repo = __esm({
   }
 });
 
+// engine/src/review-paths.ts
+var DEFAULT_REVIEW_PATHS;
+var init_review_paths = __esm({
+  "engine/src/review-paths.ts"() {
+    "use strict";
+    DEFAULT_REVIEW_PATHS = ["**"];
+  }
+});
+
 // engine/src/policy.ts
 import { existsSync as existsSync8, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join7 } from "node:path";
@@ -31274,7 +31567,7 @@ actions:
 patterns:                 # how shell commands map to actions
   git_push:      ["git push*", "gh pr create*"]
   merge:         ["gh pr merge*", "gh api *pulls/*/merge*"]
-  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*", "gh workflow run*", "gh release create*", "gh api *dispatches*", "docker push*", "wrangler deploy*", "wrangler publish*", "netlify deploy*", "firebase deploy*", "gcloud run deploy*", "gcloud app deploy*", "gcloud functions deploy*", "aws ecs update-service*", "aws lambda update-function-code*", "aws cloudformation deploy*", "cdk deploy*", "sam deploy*", "pulumi up*", "serverless deploy*", "sls deploy*", "railway up*", "tofu apply*", "tofu destroy*", "ansible-playbook*", "make deploy*", "bun run deploy*", "./*deploy*.sh*", "bash *deploy*.sh*", "sh *deploy*.sh*"]
+  deploy:        ["npm run deploy*", "pnpm run deploy*", "yarn deploy*", "vercel --prod*", "vercel deploy*", "fly deploy*", "flyctl deploy*", "kubectl apply*", "kubectl delete*", "kubectl rollout*", "terraform apply*", "terraform destroy*", "helm install*", "helm upgrade*", "helm uninstall*", "gh workflow run*", "gh release create*", "gh api *dispatches*", "docker push*", "wrangler deploy*", "wrangler publish*", "wrangler pages deploy*", "netlify deploy*", "netlify-cli deploy*", "firebase deploy*", "firebase-tools deploy*", "gcloud run deploy*", "gcloud app deploy*", "gcloud functions deploy*", "aws ecs update-service*", "aws lambda update-function-code*", "aws cloudformation deploy*", "cdk deploy*", "sam deploy*", "pulumi up*", "serverless deploy*", "sls deploy*", "railway up*", "tofu apply*", "tofu destroy*", "ansible-playbook*", "make deploy*", "bun run deploy*", "./*deploy*.sh", "./*deploy*.sh *", "bash *deploy*.sh", "bash *deploy*.sh *", "sh *deploy*.sh", "sh *deploy*.sh *"]
   publish:       ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*", "cargo publish*", "twine upload*", "uv publish*", "poetry publish*", "gem push*"]
   db_migration:  ["prisma migrate deploy*", "prisma migrate reset*", "prisma db push*", "alembic upgrade*", "alembic downgrade*", "flyway migrate*", "rails db:migrate*", "npm run migrate*", "npm run *:migrate*", "pnpm run migrate*", "pnpm run *:migrate*", "pnpm migrate*", "pnpm *:migrate*", "yarn migrate*", "yarn *:migrate*", "psql *-c *", "mysql *-e *"]
   force_push_protected: ["git push --force* origin main", "git push -f* origin main", "git push --force* origin master", "git push -f* origin master", "git push* origin main* --force*", "git push* origin main* -f*", "git push* origin +main*", "git push* origin master* --force*", "git push* origin master* -f*", "git push* origin +master*"]
@@ -31286,6 +31579,8 @@ task_types:
   quick:    [verify, pr]               # a small, clear change: verify once, then the PR
 protected_paths: [".env*", "**/secrets/**", ".estack/policy.yaml", ".estack/state.db"]
 exempt_paths: ["**/*.md", ".estack/brief.md", "docs/**", ".claude/enterprise/**"]   # editable with no task
+review_paths:             # code an agent other than the author must review; list folders to narrow it, [] turns it off
+  ${JSON.stringify(DEFAULT_REVIEW_PATHS)}
 commands:                 # the engine runs these itself for test and verify (section 7, Evidence)
   test:   "npm test"
   verify: "npm run build && npm run test:e2e"
@@ -31326,6 +31621,7 @@ var init_policy = __esm({
     init_zod();
     init_db();
     init_repo();
+    init_review_paths();
     init_types();
     DEFAULT_CLAIMS_EXEMPT = [
       "package.json",
@@ -31351,6 +31647,7 @@ var init_policy = __esm({
       })),
       protected_paths: strings.default([]),
       exempt_paths: strings.default([]),
+      review_paths: strings.default(DEFAULT_REVIEW_PATHS),
       commands: external_exports.object({ test: external_exports.string().optional(), verify: external_exports.string().optional(), worktree_setup: external_exports.string().optional() }).default({}),
       handover: external_exports.object({
         threshold: external_exports.number().gt(0).max(1).default(0.5),
@@ -31502,7 +31799,7 @@ function summarize(ev) {
       return String(p.text ?? "").replace(/\s+/g, " ").slice(0, 120);
   }
 }
-function git(e, cwd, args) {
+function git2(e, cwd, args) {
   const r = runBounded(e, cwd, "git", args, HOOK_GIT_TIMEOUT_MS);
   if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
   return r.stdout;
@@ -31514,9 +31811,9 @@ function buildTaskBody(e, v, input2, actor, auto) {
   let git_error;
   try {
     const range = `${t.base_sha}..refs/heads/${t.branch}`;
-    commits = lines(git(e, t.cwd, ["log", "--format=%h %s", range]));
-    const changed = lines(git(e, t.cwd, ["diff", "--name-only", range]));
-    const dirty = lines(git(e, t.cwd, ["status", "--porcelain"])).map((l) => l.slice(3).split(" -> ").pop());
+    commits = lines(git2(e, t.cwd, ["log", "--format=%h %s", range]));
+    const changed = lines(git2(e, t.cwd, ["diff", "--name-only", range]));
+    const dirty = lines(git2(e, t.cwd, ["status", "--porcelain"])).map((l) => l.slice(3).split(" -> ").pop());
     files = [...changed, ...dirty];
   } catch (err) {
     commits = [];
@@ -31894,27 +32191,34 @@ function runCheck(e, input2) {
   const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
   const first = runOnce(e, input2, v, command, head_sha, failedBefore);
   if (input2.step !== "verify") return first;
-  if (first.ok) return withChanges(e, v, first);
+  if (first.ok) return withChanges(e, v, first, input2.actor);
   const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second) : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second, input2.actor) : { ...second, note: TWICE_NOTE };
   }
   return failedBefore ? { ...first, note: TWICE_NOTE } : first;
 }
-function withChanges(e, v, r) {
-  let changed;
+function withChanges(e, v, r, actor) {
+  let changed, unreviewed, idle;
   try {
     changed = checkChanges(e, v.task);
+    unreviewed = reviewNeeded(e, v.task);
+    idle = idleReviewPaths(e, v.task);
   } catch (x) {
     if (x instanceof EngineError) return r;
     throw x;
   }
-  if (changed.length === 0) return r;
-  const note = `this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
-${listChanges(changed)}`;
-  return { ...r, checks_changed: changed, note: r.note ? `${r.note}
-${note}` : note };
+  if (unreviewed.length > 0) requireReview(e, v.task, unreviewed, actor);
+  else settleReview(e, v.task, actor);
+  const notes = [
+    ...r.note ? [r.note] : [],
+    ...changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:
+${listChanges(changed)}`] : [],
+    ...unreviewed.length ? [reviewNote(e, v.task, unreviewed)] : [],
+    ...idle.length ? [`these review_paths in .estack/policy.yaml name nothing in this repository, so no code is reviewed for them: ${idle.join(", ")}. Tell the owner`] : []
+  ];
+  return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...unreviewed.length ? { review_needed: unreviewed } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
 function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
@@ -31951,6 +32255,7 @@ var init_checks3 = __esm({
     init_outcomes();
     init_tasks();
     init_types();
+    init_review();
     init_weakened();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
     FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
@@ -49620,7 +49925,7 @@ __export(mcp_exports, {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync as existsSync14 } from "node:fs";
-import { basename as basename7, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
+import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
 function namedRoot(own2, repo) {
   const t = targetOf(isAbsolute6(repo) ? repo : join12(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
@@ -49670,7 +49975,7 @@ function toolHandlers(cwd, deps = {}) {
         if (hq) e.member = hq.member.name;
         const warning = checkStamped(name, args.actor);
         const own2 = mine?.(args);
-        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename7(e.repo.root));
+        if (own2 !== void 0) assertMayChange(e, actor.session_id, own2, hq ? hq.member.name : basename8(e.repo.root));
         const out = fn(e, args, actor, hq);
         const task_id = args.task_id;
         if (typeof task_id === "number" && actor.agent_id) {
@@ -49750,7 +50055,7 @@ function toolHandlers(cwd, deps = {}) {
       return { allowed: { task_id: a.task_id, path: a.path } };
     }),
     claim_symbol: tool("claim_symbol", (e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id),
-    complete_step: tool("complete_step", (e, a, actor) => completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor }), void 0, (a) => a.task_id),
+    complete_step: tool("complete_step", (e, a, actor) => withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), void 0, (a) => a.task_id),
     run_check: tool("run_check", (e, a, actor) => {
       const check2 = runCheck(e, {
         task_id: a.task_id,
@@ -49758,7 +50063,7 @@ function toolHandlers(cwd, deps = {}) {
         actor,
         timeout_ms: a.timeout_sec !== void 0 ? a.timeout_sec * 1e3 : void 0
       });
-      return { check: check2, task: getTask(e, a.task_id) };
+      return { check: check2, task: withoutOutput(getTask(e, a.task_id)) };
     }, void 0, (a) => a.task_id),
     handover: tool("handover", (e, a, actor) => {
       const { task_id, actor: _actor, cwd: cwd2, repo: _repo, ...input2 } = a;
@@ -49845,7 +50150,7 @@ function createServer(cwd, deps = {}) {
 async function serveStdio(cwd) {
   await createServer(cwd).connect(new StdioServerTransport());
 }
-var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, IN_CHILD;
+var actorSchema, evidenceSchema, repoSchema, text, HANDOVER_SAVED, withRepo, withoutOutput, TASK_CHANGING, HOOKS_OFF_MESSAGE, codeToolDef, CODE_ARG, ORCHESTRATOR_ONLY, TOOLS, IN_CHILD;
 var init_mcp2 = __esm({
   "engine/src/mcp.ts"() {
     "use strict";
@@ -49870,13 +50175,22 @@ var init_mcp2 = __esm({
       external_exports.object({ kind: external_exports.literal("note"), text: external_exports.string() }),
       external_exports.object({ kind: external_exports.literal("commit"), sha: external_exports.string() }),
       external_exports.object({ kind: external_exports.literal("pr"), url: external_exports.string() }),
-      external_exports.object({ kind: external_exports.literal("review"), verdict: external_exports.enum(["approve", "changes"]), findings: external_exports.string() }),
+      external_exports.object({
+        kind: external_exports.literal("review"),
+        verdict: external_exports.enum(["approve", "changes"]),
+        findings: external_exports.string().describe("what you checked and what you found"),
+        commit: external_exports.string().optional().describe("the commit you read (git rev-parse HEAD in the worktree when you started); an approval needs it and covers only that commit")
+      }),
       external_exports.object({ kind: external_exports.literal("merged") })
     ]);
     repoSchema = external_exports.string().optional().describe("the repository: a workspace member's folder name or a path inside it. A workspace session must pass it (status, a session handover and a resume without task_id excepted); a repository session leaves it out or names its own");
     text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError: true } : {} });
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
+    withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
+      const { output_tail: _tail, ...payload } = x.payload;
+      return { ...x, payload };
+    }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
     HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
     codeToolDef = (argName, description, argHelp) => ({
@@ -49961,7 +50275,7 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), name: external_exports.string(), file: external_exports.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema }
       },
       complete_step: {
-        description: "Complete the task's next step with evidence of the kind that step requires.",
+        description: "Complete the task's next step with evidence of the kind that step requires. A review that asks for changes is taken at any time while the task is open.",
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
@@ -50007,7 +50321,7 @@ import { fileURLToPath } from "node:url";
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50251,6 +50565,7 @@ function preRead(e, ev) {
 // engine/src/hooks.ts
 init_match();
 init_place();
+init_review();
 init_tasks();
 init_types();
 init_workspace();
@@ -50342,7 +50657,9 @@ function preEdit(e, ev, noTask) {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id));
     const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
-    return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
+    if (!verdict.ok) return deny(heldMessage(rel, verdict.holder));
+    for (const t of e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ?").all(worktree)) noteAuthor(e, Number(t.id), actorOf(ev));
+    return null;
   }
   return deny(noTask(worktree, rel));
 }
@@ -50405,8 +50722,8 @@ function forces(w) {
 function pushPart(words) {
   const at = programOf(words);
   if (/(^|\/)gh$/.test(words[at] ?? "") && words[at + 1] === "pr" && words[at + 2] === "create") return { pr: true, args: words.slice(at + 3) };
-  const git2 = gitCall(words);
-  return git2?.sub === "push" ? { pr: false, args: git2.args } : null;
+  const git3 = gitCall(words);
+  return git3?.sub === "push" ? { pr: false, args: git3.args } : null;
 }
 var bashCommand = (ev) => typeof ev.tool_input?.command === "string" ? ev.tool_input.command : "";
 var blocked = (v) => `${v.action}: blocked by ${v.hardcoded ? "estack" : ".estack/policy.yaml"} (pattern ${v.pattern})${v.why ? `: ${v.why}` : ""}`;
@@ -50520,7 +50837,7 @@ var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace i
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
-  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename6(p).toLowerCase() === WORKSPACE_MARKER);
+  return [raw, resolveReal(ev.cwd, raw)].some((p) => basename7(p).toLowerCase() === WORKSPACE_MARKER);
 }
 var HOOK_BUSY_MS = 3500;
 var HOOK_RETRY_WAIT_MS = 500;
@@ -50593,20 +50910,37 @@ function bashTarget(place, ev) {
 }
 function preBashMembers(ws, ev, deps, parsed, read) {
   const command = bashCommand(ev);
-  const verdicts = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
+  const verdicts2 = ws.members.filter((m) => m.set_up).map((m) => withMember(m, deps, (e) => ({
     member: m,
     v: classifyParsed(parsed, command, e.policy),
     push: readingMatches(read, e.policy.patterns.git_push ?? [])
   })));
-  const v = strictest(verdicts.map((x) => x.v));
+  const v = strictest(verdicts2.map((x) => x.v));
   if (v.kind === "deny") return deny(blocked(v));
-  if (readingMatches(read, ["git push*"]) || verdicts.some((x) => x.push)) return deny(NAME_THE_REPO);
+  if (readingMatches(read, ["git push*"]) || verdicts2.some((x) => x.push)) return deny(NAME_THE_REPO);
   if (v.kind === "none") return null;
   if (ev.agent_id) return deny(mainSessionOnly(v.action));
-  for (const { member, v: own2 } of verdicts) {
+  for (const { member, v: own2 } of verdicts2) {
     if ((own2.kind === "ask" || own2.kind === "verified") && own2.action === v.action) withMember(member, deps, (e) => recordAsk(e, ev, null, v.action, command));
   }
   return pre("ask", `${v.action} needs the owner's approval (pattern ${v.pattern})`);
+}
+var COMMITS = /* @__PURE__ */ new Set(["commit", "am", "apply", "cherry-pick", "revert"]);
+var COMMIT_TRIES = /* @__PURE__ */ new Set(["--dry-run", "--check", "--stat", "--numstat", "--summary"]);
+function noteCommits(ev, segments, deps) {
+  for (const s of segments) {
+    const git3 = s.cd || s.remote ? null : gitCall(s.words);
+    if (git3?.sub === void 0 || !COMMITS.has(git3.sub) || git3.args.some((w) => COMMIT_TRIES.has(w))) continue;
+    const dir = resolveReal(ev.cwd, s.git);
+    const t = targetOf(dir);
+    if (t.kind !== "repo" || !t.set_up) continue;
+    withRoot(t.root, deps, (e) => {
+      const open2 = e.db.prepare("SELECT id, cwd FROM tasks WHERE status = 'open' AND cwd <> ''").all();
+      const around = open2.filter((x) => dir === x.cwd || dir.startsWith(x.cwd + sep3)), nearest = Math.max(0, ...around.map((x) => x.cwd.length));
+      for (const x of around) if (x.cwd.length === nearest) noteAuthor(e, Number(x.id), actorOf(ev));
+      return null;
+    });
+  }
 }
 function routeBash(place, ev, deps) {
   const command = bashCommand(ev);
@@ -50620,6 +50954,7 @@ function routeBash(place, ev, deps) {
   const read = readCommand(parsed);
   const bare = bareMemberChanged(place, read.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
+  noteCommits(ev, read.segments, deps);
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") {
@@ -51086,16 +51421,16 @@ function preCommit(e, cwd) {
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
   if (mergeHead.code === 0 && existsSync12(resolve5(toplevel, mergeHead.stdout.trim()))) return null;
-  const git2 = { session_id: "git" };
+  const git3 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
-    const verdict = checkEdit(e, open2, p, git2, false);
+    const verdict = checkEdit(e, open2, p, git3, false);
     if (!verdict.ok) refused.push(heldMessage(p, verdict.holder));
   }
   if (refused.length > 0) return refused.join("\n");
   const lost = [];
   for (const p of paths) {
-    const verdict = checkEdit(e, open2, p, git2);
+    const verdict = checkEdit(e, open2, p, git3);
     if (!verdict.ok) lost.push(heldMessage(p, verdict.holder));
   }
   return lost.length > 0 ? lost.join("\n") : null;

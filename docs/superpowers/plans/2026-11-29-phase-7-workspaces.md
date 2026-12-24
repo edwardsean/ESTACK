@@ -33,9 +33,9 @@
 
 1. **Symlinked temp paths** (macOS `/var` and `/private/var`). A workspace reached through a symlink must find the same members and route the same way. Owner: Task 1 (`a workspace reached through a symlinked path finds the same members`).
 2. **A Write that creates a new folder inside a member.** The file and its folder don't exist yet; it must still route to that member. Owner: Task 3 (`a Write creating a new folder in a member is routed to that member`).
-3. **An HQ session after a persistent `cd sfa-django`.** The hook's `cwd` is now inside a member, but the start folder is still the workspace. A bare `git push` is checked against that member; the session stays HQ. Owner: Task 4 (`after a cd into a member, a bare git push is that member's push`).
+3. **An HQ session after a persistent `cd shop-api`.** The hook's `cwd` is now inside a member, but the start folder is still the workspace. A bare `git push` is checked against that member; the session stays HQ. Owner: Task 4 (`after a cd into a member, a bare git push is that member's push`).
 4. **Two HQ sessions' handovers waiting at once.** A fresh HQ session is shown both and never resumes one by itself. Owner: Task 7 (`two HQ sessions' handovers are listed, never auto-resumed`).
-5. **A marked workspace with no set-up member yet**, which is SATELLITE_KNI today. HQ tools give the not-set-up error naming the member, edits to members are denied with the prefix, and nothing crashes. Owner: Task 5 (`an HQ session with no set-up member gets NOT_SET_UP from start_task`).
+5. **A marked workspace with no set-up member yet**, which is shop-workspace today. HQ tools give the not-set-up error naming the member, edits to members are denied with the prefix, and nothing crashes. Owner: Task 5 (`an HQ session with no set-up member gets NOT_SET_UP from start_task`).
 
 ---
 
@@ -69,7 +69,7 @@
   export function initWorkspace(folder: string): { workspace: string; created: boolean; members: Member[] };
   export function notSetUpReason(root: string): string;
   export function needsTaskReason(root: string): string;
-  export function suggestedDenyRules(ws: Workspace): string[];        // e.g. Read(./kni-ocr/**), one per member not set up
+  export function suggestedDenyRules(ws: Workspace): string[];        // e.g. Read(./id-scans/**), one per member not set up
   ```
 
 Behaviour to pin:
@@ -427,7 +427,7 @@ Behaviour to pin:
 ## Controller live check (after the final review)
 
 1. Install the branch's plugin.
-2. Make a fixture workspace in the scratchpad, never in SATELLITE_KNI: two repositories set up with `estack init` (code map off), one without, and `estack workspace init`.
+2. Make a fixture workspace in the scratchpad, never in shop-workspace: two repositories set up with `estack init` (code map off), one without, and `estack workspace init`.
 3. Confirm in a real Claude Code hook that `CLAUDE_PROJECT_DIR` is the start folder and stays so after a `cd` (section 15).
 4. Run one headless `claude -p` HQ session in the workspace folder that:
    - starts a feature in both set-up repositories with one key;
