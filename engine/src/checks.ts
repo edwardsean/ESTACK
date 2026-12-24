@@ -4,7 +4,7 @@ import { removeOnClose } from "./claims";
 import { recordOutcomes } from "./outcomes";
 import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
-import { codeChanges, dropReview, requireReview, reviewNeeded, reviewNote } from "./review";
+import { idleReviewPaths, requireReview, reviewNeeded, reviewNote, settleReview } from "./review";
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
@@ -108,21 +108,23 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
 
 /**
  * A passing verify with what its branch still owes: a section naming the checks it changed, and a review of its code, for
- * which the task gets a review step (taken back when the branch no longer changes any code). A diff that can't be read is
- * left to the pr step, which refuses it.
+ * which the task gets a review step (closed again when nothing is left to review). A diff that can't be read is left to
+ * the pr step, which refuses it.
  */
 function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): CheckResult {
-  let changed: CheckChange[], unreviewed: CheckChange[];
+  let changed: CheckChange[], unreviewed: CheckChange[], idle: string[];
   try {
     changed = checkChanges(e, v.task);
     unreviewed = reviewNeeded(e, v.task);
+    idle = idleReviewPaths(e, v.task);
   } catch (x) { if (x instanceof EngineError) return r; throw x; }
   if (unreviewed.length > 0) requireReview(e, v.task, unreviewed, actor);
-  else if (codeChanges(e, v.task).length === 0) dropReview(e, v.task, actor);
+  else settleReview(e, v.task, actor);
   const notes = [
     ...(r.note ? [r.note] : []),
     ...(changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:\n${listChanges(changed)}`] : []),
     ...(unreviewed.length ? [reviewNote(e, v.task, unreviewed)] : []),
+    ...(idle.length ? [`these review_paths in .estack/policy.yaml name nothing in this repository, so no code is reviewed for them: ${idle.join(", ")}. Tell the owner`] : []),
   ];
   return { ...r, ...(changed.length ? { checks_changed: changed } : {}), ...(unreviewed.length ? { review_needed: unreviewed } : {}), ...(notes.length ? { note: notes.join("\n") } : {}) };
 }

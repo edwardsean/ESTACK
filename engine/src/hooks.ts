@@ -141,7 +141,8 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id)) as unknown as Task;
     const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
     if (!verdict.ok) return deny(heldMessage(rel, verdict.holder));
-    noteAuthor(e, task.id, actorOf(ev));
+    // Several open tasks can share a checkout, each on its own branch: the edit is on whichever is checked out.
+    for (const t of e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ?").all(worktree)) noteAuthor(e, Number(t.id), actorOf(ev));
     return null;
   }
   return deny(noTask(worktree, rel));
@@ -553,8 +554,8 @@ function noteCommits(ev: HookEvent, segments: Segment[], deps: HookDeps): void {
     if (t.kind !== "repo" || !t.set_up) continue;
     withRoot(t.root, deps, (e) => {
       const open = e.db.prepare("SELECT id, cwd FROM tasks WHERE status = 'open' AND cwd <> ''").all() as { id: number; cwd: string }[];
-      const task = open.filter((x) => dir === x.cwd || dir.startsWith(x.cwd + sep)).sort((a, b) => b.cwd.length - a.cwd.length || b.id - a.id)[0];
-      if (task) noteAuthor(e, Number(task.id), actorOf(ev));
+      const around = open.filter((x) => dir === x.cwd || dir.startsWith(x.cwd + sep)), nearest = Math.max(0, ...around.map((x) => x.cwd.length));
+      for (const x of around) if (x.cwd.length === nearest) noteAuthor(e, Number(x.id), actorOf(ev));
       return null;
     });
   }

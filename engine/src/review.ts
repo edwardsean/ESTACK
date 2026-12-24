@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { Engine } from "./engine";
 import { pathMatches } from "./match";
-import { logEvent, ownsTask, runBounded, tx } from "./tasks";
+import { iso, logEvent, ownsTask, runBounded, tx } from "./tasks";
 import { EngineError, actorId, type Actor, type Task } from "./types";
 import { isTest, prBase, type CheckChange } from "./weakened";
 
@@ -16,13 +16,21 @@ const exists = (e: Engine, t: Task, sha: string): boolean => runBounded(e, t.cwd
 
 const NO_REVIEW = /\.(md|rst|lock|png|jpe?g|gif|webp|ico|pdf)$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|bun\.lockb|go\.sum)$|^docs\/.*\.svg$/i;
 /** Text files that decide what is installed or built. Every other .txt is prose. */
-const TXT_CODE = /^(requirements|constraints)([-_.].*)?\.txt$|^CMakeLists\.txt$/i;
-const isProse = (f: string): boolean => NO_REVIEW.test(f) || (/\.txt$/i.test(f) && !TXT_CODE.test(basename(f)));
+const TXT_CODE = /(^|\/)(((requirements|constraints)([-_.][^/]*)?|CMakeLists)\.txt|requirements\/[^/]+\.txt)$/i;
+const isProse = (f: string): boolean => NO_REVIEW.test(f) || (/\.txt$/i.test(f) && !TXT_CODE.test(f));
 
-/** Whether an entry of `review_paths` names a file: a pattern, or without a wildcard the file or folder itself and all that is in it. */
+/** Whether an entry of `review_paths` names a file: a pattern, or without a wildcard the file or folder itself and all that is in it. `.` and `/` are all of it. */
 function inReview(file: string, entry: string): boolean {
-  const f = file.toLowerCase(), p = entry.toLowerCase().replace(/^\.\//, "").replace(/\/+$/, "");
-  return /[*?]/.test(p) ? pathMatches(f, p) : f === p || f.startsWith(`${p}/`);
+  const f = file.toLowerCase(), p = entry.toLowerCase().replace(/^(\.?\/)+|\/+$/g, "");
+  return p === "" || p === "." || (/[*?]/.test(p) ? pathMatches(f, p) : f === p || f.startsWith(`${p}/`));
+}
+
+/** The entries of `review_paths` that name no file of the branch: a wrong path would turn the review off with nobody noticing. */
+export function idleReviewPaths(e: Engine, t: Task): string[] {
+  const entries = e.policy.review_paths.filter((x) => x !== "**");
+  if (entries.length === 0) return [];
+  const files = git(e, t, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `refs/heads/${t.branch}`]).split("\0").filter(Boolean);
+  return entries.filter((x) => !files.some((f) => inReview(f, x)));
 }
 
 /** The files of the branch's PR that need a review: those in the policy's `review_paths`. Changes only to tests, prose or lockfiles don't; a weakened test is named in the PR (spec 20). */
@@ -60,8 +68,8 @@ export function changedSince(e: Engine, t: Task, sha: string, changed: CheckChan
 
 /**
  * The code changes no approval covers yet. An approval covers the commit its reviewer read, so only files changed since
- * then need another look. When the newest review asked for changes, an older approval no longer settles it. The owner's
- * skip does.
+ * then need another look. When the newest review asked for changes, an older approval no longer settles anything, or what
+ * that reviewer asked for would be lost with the next approval of another file. The owner's skip does.
  */
 export function reviewNeeded(e: Engine, t: Task, base?: string): CheckChange[] {
   const steps = e.db.prepare("SELECT name, status FROM steps WHERE task_id = ?").all(t.id) as { name: string; status: string }[];
@@ -70,8 +78,7 @@ export function reviewNeeded(e: Engine, t: Task, base?: string): CheckChange[] {
   if (changed.length === 0) return [];
   const all = verdicts(e, t), last = all.find((v) => v.ok && v.sha !== null);
   if (!last) return changed;
-  const open = changedSince(e, t, last.sha!, changed);
-  return open.length === 0 && !all[0].ok ? changed : open;
+  return all[0].ok ? changedSince(e, t, last.sha!, changed) : changed;
 }
 
 /** Give the task an open `review` step before its `pr` step: added when its type has none, opened again when it was done, moved when it comes too late. */
@@ -94,12 +101,21 @@ export function reopenReview(e: Engine, t: Task, actor: Actor): void {
   if (r.changes > 0) logEvent(e, actor, "review_required", t.id, { files: [], reopened: true });
 }
 
-/** Take back an open `review` step the engine added, when the branch no longer changes anything that needs one. A type's own review step stays. */
-export function dropReview(e: Engine, t: Task, actor: Actor): void {
-  if (e.policy.task_types[t.type]?.includes("review")) return;
+/**
+ * Close an open `review` step when nothing is left to review (reviewNeeded is empty): the branch changes no such code any
+ * more, or what no approval covered was taken back. With an approval in this task it is done, as before. Without one, a
+ * step the engine added goes, and a type's own stays: that asks for a review of the task whatever it changes.
+ */
+export function settleReview(e: Engine, t: Task, actor: Actor): void {
   tx(e, () => {
-    const gone = e.db.prepare("DELETE FROM steps WHERE task_id = ? AND name = 'review' AND status NOT IN ('done','skipped')").run(t.id);
-    if (gone.changes > 0) logEvent(e, actor, "review_dropped", t.id, {});
+    const open = "task_id = ? AND name = 'review' AND status NOT IN ('done','skipped')";
+    if (e.db.prepare("SELECT 1 FROM evidence WHERE task_id = ? AND step = 'review' AND ok = 1 LIMIT 1").get(t.id)) {
+      const done = e.db.prepare(`UPDATE steps SET status = 'done', done_at = ? WHERE ${open}`).run(iso(e), t.id);
+      if (done.changes > 0) logEvent(e, actor, "step_done", t.id, { step: "review", kind: "review", closed: false });
+    } else if (!e.policy.task_types[t.type]?.includes("review")) {
+      const gone = e.db.prepare(`DELETE FROM steps WHERE ${open}`).run(t.id);
+      if (gone.changes > 0) logEvent(e, actor, "review_dropped", t.id, {});
+    }
   });
 }
 
@@ -112,8 +128,8 @@ export function noteAuthor(e: Engine, task_id: number, actor: Actor): void {
 /**
  * Why this actor may not review the task, or null. A reviewer had no hand in the change: not the session that runs the
  * task, which plans and steers it, nor any agent that started it, edited or committed in its worktree or recorded a
- * commit for it: in this task, in an earlier one on the same branch, or as a worker on a part of it. A withdrawn part
- * is not in the change, so whoever wrote that may review.
+ * commit for it: in this task, in an earlier one on the same branch, or as a worker on a part of either. A withdrawn part
+ * counts too, since its commits can be picked into the change all the same.
  */
 export function notAReviewer(e: Engine, t: Task, actor: Actor): string | null {
   if (actor.session_id === "unknown" && actor.agent_id === undefined) return "review needs a reviewer identity";
@@ -121,8 +137,9 @@ export function notAReviewer(e: Engine, t: Task, actor: Actor): string | null {
     return `a review must come from a different agent than the author, and this session runs task #${t.id}: dispatch ${REVIEWER}`;
   }
   const wrote = e.db.prepare(
-    `WITH own AS (SELECT id FROM tasks WHERE id = ?1 OR (branch = ?2 AND branch <> ''))
-     SELECT 1 FROM tasks t WHERE (t.id IN own OR (t.parent_id IN own AND t.status <> 'cancelled')) AND (t.created_by = ?3
+    `WITH RECURSIVE part(id) AS (SELECT id FROM tasks WHERE id = ?1 OR (branch = ?2 AND branch <> '')
+       UNION SELECT c.id FROM tasks c JOIN part p ON c.parent_id = p.id)
+     SELECT 1 FROM tasks t WHERE t.id IN (SELECT id FROM part) AND (t.created_by = ?3
        OR EXISTS (SELECT 1 FROM evidence v WHERE v.task_id = t.id AND v.kind = 'commit' AND v.recorded_by = ?3)
        OR EXISTS (SELECT 1 FROM events x WHERE x.kind = 'wrote_code' AND x.task_id = t.id AND x.actor = ?3)) LIMIT 1`,
   ).get(t.id, t.branch, actorId(actor));

@@ -145,6 +145,23 @@ describe("every code change needs a review", () => {
     expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["src/auth/a.ts", "src/auth/deep/b.ts"]);
   });
 
+  test.each([".", "./", "/"])("review_paths of %s is all of it", (all) => {
+    const t = setup("quick", paths(JSON.stringify([all])));
+    t.commit({ "src/a.ts": "1", "b.ts": "1" });
+    expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["b.ts", "src/a.ts"]);
+  });
+
+  test("verify says so when an entry of review_paths names nothing, so nobody believes that code is reviewed", () => {
+    const t = setup("quick", paths('["auth", "/src/orders", "**/pay/**"]'));
+    t.commit({ "src/auth/a.ts": "1", "src/orders/b.ts": "1" });
+    const r = t.verify();
+    expect(r.review_needed?.map((c) => c.file)).toEqual(["src/orders/b.ts"]);
+    expect(r.note).toContain("name nothing in this repository, so no code is reviewed for them: auth, **/pay/**");
+    const fine = setup("quick", paths('["src"]'));
+    fine.commit({ "README.md": "1", "src/a.test.ts": "1" });
+    expect(fine.verify().note).toBeUndefined();
+  });
+
   test("review_paths takes a single file too", () => {
     const t = setup("quick", paths('["src/pay.ts"]'));
     t.commit({ "src/pay.ts": "1", "src/pay.tsx": "1" });
@@ -177,23 +194,34 @@ describe("nobody approves their own work", () => {
     expect(t.pr().task.status).toBe("done");
   });
 
-  test("nor can a worker whose part is in the feature; one whose part was withdrawn can", () => {
-    const t = setup();
-    const part = (title: string, by: Actor) => {
-      const id = planTasks(t.e, { parent_task_id: t.id, tasks: [{ title, type: "quick", goal: "g", done_check: "d", area: [`src/${title}`] }], actor: main }).tasks[0].task.id;
+  test("nor can a worker who wrote a part of it: a part of a part and a withdrawn one count too", () => {
+    const t = setup(), third: Actor = { session_id: "s1", agent_id: "w3" };
+    const part = (title: string, by: Actor, parent = t.id) => {
+      const id = planTasks(t.e, { parent_task_id: parent, tasks: [{ title, type: "quick", goal: "g", done_check: "d", area: [`src/${title}`] }], actor: main }).tasks[0].task.id;
       const { task } = startTask(t.e, { task_id: id, worktree: true, actor: main, cwd: t.dir });
       expect(t.uses(by, "Edit", { file_path: join(task.cwd, `src/${title}/x.ts`) }, task.cwd)).toBeNull();
       return task;
     };
     const built = part("built", worker), dropped = part("dropped", second);
+    part("inner", third, built.id);
     mkdirSync(join(built.cwd, "src/built"), { recursive: true }); writeFileSync(join(built.cwd, "src/built/x.ts"), "1");
     execFileSync("git", ["add", "-A"], { cwd: built.cwd }); execFileSync("git", ["commit", "-q", "-m", "part"], { cwd: built.cwd });
     withdrawTask(t.e, dropped.id, main);
     t.git("merge", "-q", "--no-ff", "-m", "merge", built.branch);
     t.verify();
-    expect(refusal(() => t.review("looks fine", worker))).toContain("this one worked on the change");
-    t.review("read src/built", second);
+    for (const a of [worker, second, third]) expect.soft(refusal(() => t.review("looks fine", a)), a.agent_id).toContain("this one worked on the change");
+    t.review("read src/built");
     expect(t.steps()).toContain("review:done");
+  });
+
+  test("an edit or commit counts for every open task in the checkout, whichever branch it is on", () => {
+    const t = setup();
+    t.git("checkout", "-q", "-b", "next");
+    t.again();
+    expect(t.uses(worker, "Edit", { file_path: join(t.dir, "src/a.ts") })).toBeNull();
+    t.uses(second, "Bash", { command: "git commit -qam x" });
+    code(t);
+    for (const a of [worker, second]) expect.soft(refusal(() => t.review("looks fine", a)), a.agent_id).toContain("this one worked on the change");
   });
 
   test("an edit that was refused makes nobody an author", () => {
@@ -339,6 +367,18 @@ describe("a review that asks for changes", () => {
     expect(refusal(() => t.review("too late", second, "changes"))).toContain("is done");
   });
 
+  test("stays asked for until a reviewer approves after it, whatever the author changed", () => {
+    const t = setup();
+    const sha = t.commit({ "src/f.ts": "1", "src/g.ts": "1" });
+    t.verify();
+    t.review();
+    t.review("g.ts has a hole", second, "changes", sha);
+    t.commit({ "src/f.ts": "2" });
+    expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["src/f.ts", "src/g.ts"]);
+    t.review("read both, the hole is closed");
+    expect(t.pr().task.status).toBe("done");
+  });
+
   test("needs a review step, and a reviewer like any other", () => {
     const t = setup();
     expect(refusal(() => t.review("early", reviewer, "changes"))).toContain("no open review");
@@ -364,6 +404,25 @@ describe("the review step follows the branch", () => {
       expect(t.pr().task.status).toBe("done");
       expect(t.events("review_dropped")).toHaveLength(1);
     }
+  });
+
+  test("it closes again when the change no approval covered is taken back, at verify and at the pr step", () => {
+    const t = setup();
+    t.commit({ "src/a.ts": "1" });
+    t.verify();
+    t.review();
+    t.commit({ "src/a.ts": "2" });
+    expect(t.verify().review_needed).toHaveLength(1);
+    t.commit({ "src/a.ts": "1" });
+    expect(t.verify().review_needed).toBeUndefined();
+    expect(t.steps()).toEqual(["verify:done", "review:done", "pr:pending"]);
+    expect(t.pr().task.status).toBe("done");
+    t.again();                                             // the approval is an earlier task's: the added step goes
+    t.commit({ "src/a.ts": "3" });
+    expect(t.verify().review_needed).toHaveLength(1);
+    t.commit({ "src/a.ts": "1" });
+    expect(t.pr().task.status).toBe("done");
+    expect(t.steps()).toEqual(["verify:done", "pr:done"]);
   });
 
   test("a type's own review step stays, code or not", () => {
@@ -410,6 +469,19 @@ describe("the review step follows the branch", () => {
     const m = refusal(t.pr);
     expect(m).toContain("src/own.ts");
     expect(m).not.toContain("src/first.ts");
+  });
+
+  test("a stacked PR needs no review of what the PR below it changes", () => {
+    const t = setup();
+    t.git("checkout", "-q", "-b", "first", "main");
+    t.commit({ "src/first.ts": "1" });
+    t.git("checkout", "-q", "work");
+    t.git("merge", "-q", "--ff-only", "first");
+    t.commit({ "README.md": "1" });
+    expect(t.verify().review_needed?.map((c) => c.file)).toEqual(["src/first.ts"]);                    // no PR yet
+    expect(refusal(t.pr)).toContain('the next step is "review"');
+    t.pull.baseRefName = "first";
+    expect(t.pr().task.status).toBe("done");
   });
 
   test("the branch is compared with the default branch as the remote has it", () => {

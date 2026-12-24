@@ -361,6 +361,11 @@ function wordsOf(part: string, here: string): string[] {
       i++;
       continue;
     }
+    // A redirect ends the word before it, as in `./deploy.sh>log`; only a file descriptor or `&` belongs to it (`2>`, `&>`).
+    if (w !== null && (ch === "<" || ch === ">" || (ch === "&" && part[i + 1] === ">")) && !/^(?:\d+|&)?[<>]*$/.test(w)) {
+      out.push(w);
+      w = null;
+    }
     const first = w === null;
     w ??= "";
     if (ch === "\\") {
@@ -822,8 +827,8 @@ const DATA_PROGRAMS = new Set(["cat", "ls", "head", "tail", "less", "more", "sta
   "grep", "egrep", "fgrep", "rg", "ag", "ack", "chmod", "chown", "touch", "mkdir", "cp", "mv", "ln", "rm", "diff"]);
 /** Test runners and linters: the files they are given are read or tested, never run as a command of their own. */
 const CHECKERS = new Set(["vitest", "jest", "mocha", "ava", "playwright", "cypress", "pytest", "eslint", "prettier", "biome", "tsc", "shellcheck"]);
-/** A sed script whose `e` command or flag runs what it is given. */
-const SED_RUNS = /(?:^|[\d$,;{}/|#!\s])e(?:[\s;}]|$)/;
+/** A sed script that does more than print: an `e` command or flag runs what it is given, a `w` one writes a file. */
+const SED_ACTS = /(?:^|[\d$,;{}/|#!:@%\s])[gpiImM\d]*[ewW][gpiImM\d]*(?:[\s;}]|$)/;
 /** git subcommands that run no command given to them (rebase only without -x or --exec). */
 const GIT_DATA = new Set(["add", "am", "apply", "archive", "blame", "branch", "cat-file", "check-attr", "check-ignore", "checkout", "cherry",
   "cherry-pick", "clean", "clone", "commit", "config", "count-objects", "describe", "diff", "fetch", "for-each-ref", "format-patch", "fsck", "gc",
@@ -833,13 +838,13 @@ const GIT_DATA = new Set(["add", "am", "apply", "archive", "blame", "branch", "c
 
 /**
  * Whether a part's arguments are data (ruling R8): its program is in DATA_PROGRAMS, a checker (CHECKERS, also run by a
- * launcher or a package manager) or a sed that runs nothing, or it is git with a GIT_DATA subcommand (or none) and no
+ * launcher or a package manager) or a sed that only prints, or it is git with a GIT_DATA subcommand (or none) and no
  * `-c`/`--config-env` (a config value can name a command), and not `rebase -x|--exec`.
  */
 function dataPart(words: string[], run: number): boolean {
   const program = basename(words[run] ?? "");
   if (DATA_PROGRAMS.has(program) || CHECKERS.has(program)) return true;
-  if (program === "sed" || program === "gsed") return !words.slice(run + 1).some((w) => SED_RUNS.test(w));
+  if (program === "sed" || program === "gsed") return !words.slice(run + 1).some((w) => SED_ACTS.test(w));
   if (CHECKERS.has(basename((SCRIPT_RUNNERS.has(program) ? words[run + 1] : undefined) ?? launched(words)?.[0] ?? ""))) return true;
   const git = gitCall(words);
   if (git === null || git.globals.some((w) => w === "-c" || w.startsWith("--config-env"))) return false;
@@ -1046,10 +1051,14 @@ function launched(words: string[]): string[] | null {
   return words.slice(k).map((w, i) => (i === 0 ? w.replace(/^(@?[^@]+)@[^@/]*$/, "$1") : w));
 }
 
+/** Options that take the next word as their value in every tool that has them in front of its subcommand. */
+const WITH_VALUE = new Set(["-C", "--cwd", "--prefix", "--dir", "--directory", "--chdir", "--filter", "--project", "--profile", "--region", "--context", "--namespace", "--config"]);
+
 /**
  * A form without the options between its program and what it is told to do: `aws --profile prod ecs update-service` as
- * `aws ecs update-service`. Whether an option takes the next word as its value isn't known, so it is read both ways. An
- * option past the third plain word belongs to the command itself and stays, as do git's (gitCall drops its global ones).
+ * `aws ecs update-service`. Whether an option takes the next word as its value is known for a few (WITH_VALUE); any other
+ * is read both ways. An option past the third plain word belongs to the command itself and stays, as do git's (gitCall
+ * drops its global ones).
  */
 function withoutOptions(form: string[]): string[][] {
   if (form.length === 0 || basename(form[0]) === "git") return [];
@@ -1060,8 +1069,9 @@ function withoutOptions(form: string[]): string[][] {
     while (n < form.length && words.length < 4 && !form[n].startsWith("-")) words.push(form[n++]);
     if (dropped > 0) out.push([...words, ...form.slice(n)]);
     if (n >= form.length || words.length >= 4 || dropped >= 4) return;
-    walk(n + 1, words, dropped + 1);
-    if (!form[n].includes("=") && n + 1 < form.length && !form[n + 1].startsWith("-")) walk(n + 2, words, dropped + 1);
+    const value = !form[n].includes("=") && n + 1 < form.length && !form[n + 1].startsWith("-");
+    if (!value || !WITH_VALUE.has(form[n])) walk(n + 1, words, dropped + 1);
+    if (value) walk(n + 2, words, dropped + 1);
   };
   walk(1, [form[0]], 0);
   return out;
@@ -1109,8 +1119,8 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 /**
  * Whether a form is a read-only one of what a deploy or migration pattern names (spec 17.7, rulings R9 and R11). An
  * option counts only where it can't be the value of the option before it (that word is no option, or is `--`), and
- * never for a package manager (SCRIPT_RUNNERS) unless it publishes: `--help`, `--dry-run` (not `--dry-run=none`), alembic's
- * `--sql`, ansible-playbook's `--check`. The task
+ * never for a package manager (SCRIPT_RUNNERS) unless it publishes: `--help`, `--dry-run` (not one switched off, as by
+ * `--dry-run=none`, `--dry-run false` or `--no-dry-run`), alembic's `--sql`, ansible-playbook's `--check`. The task
  * words (past `run`) are all `...:status`, or the first is a migration maker (`migrate:make` and the like) whose name
  * follows. `kubectl rollout status|history`. psql given only select, show, `\d...` or `\l` (never a file), mysql given
  * only select, show or describe.
@@ -1118,9 +1128,11 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 function readOnly(form: string[]): boolean {
   const program = basename(form[0] ?? "");
   const args = form.slice(1);
-  const flag = (test: (w: string) => boolean) => args.some((w, i) => test(w) && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
+  const flag = (test: (w: string, next: string) => boolean) => args.some((w, i) => test(w, args[i + 1] ?? "") && (i === 0 || !args[i - 1].startsWith("-") || args[i - 1] === "--"));
+  const off = /^(?:false|no|none|off|0|)$/i;
+  const dry = (w: string, next: string) => (w === "--dry-run" ? next === "" || !off.test(next) : w.startsWith("--dry-run=") && !off.test(w.slice(10))) && !args.includes("--no-dry-run");
   const publishes = [form, ...withoutOptions(form)].some((f) => f[1] === "publish" || (program === "yarn" && f[1] === "npm" && f[2] === "publish"));   // no script of the package
-  if ((!SCRIPT_RUNNERS.has(program) || publishes) && flag((w) => w === "--help" || w === "--dry-run" || (w.startsWith("--dry-run=") && w !== "--dry-run=none"))) return true;
+  if ((!SCRIPT_RUNNERS.has(program) || publishes) && flag((w, next) => w === "--help" || dry(w, next))) return true;
   if (program === "alembic" && flag((w) => w === "--sql")) return true;
   if (program === "ansible-playbook" && flag((w) => ["--check", "-C", "--syntax-check", "--list-tasks", "--list-hosts"].includes(w))) return true;
   const rollout = args.indexOf("rollout");
@@ -1156,14 +1168,15 @@ function readOnly(form: string[]): boolean {
 
 /**
  * Each part of a reading that isn't a cd, as the texts patterns are matched against and whether it is read-only (its own
- * form, or the program its launcher runs).
+ * form, or the program its launcher runs). `acting` leaves out the forms that are read-only once their options are gone:
+ * `npm --prefix api run migrate:status`.
  */
-function partsOf(r: Reading): { texts: string[]; script: string[]; readOnly: boolean }[] {
+function partsOf(r: Reading): { texts: string[]; acting: string[]; script: string[]; readOnly: boolean }[] {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
     const all = [...forms, ...withoutOptions(forms[0]), ...(forms[2] === undefined ? [] : withoutOptions(forms[2]))];
     return {
-      texts: [...new Set(all.flatMap(formTexts))], script: formTexts(forms[0].slice(0, 1)),
+      texts: [...new Set(all.flatMap(formTexts))], acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))], script: formTexts(forms[0].slice(0, 1)),
       readOnly: readOnly(forms[0]) || (forms[2] !== undefined && readOnly(forms[2])),
     };
   });
@@ -1182,7 +1195,7 @@ const textForms = (texts: string[]): string[] => [...new Set(texts.flatMap((t) =
 function named(parts: ReturnType<typeof partsOf>, r: Reading, texts: string[], pattern: string, readOnlyPasses: boolean): boolean {
   const whole = commandGlob(pattern);
   const script = pattern.startsWith("./") ? commandGlob(pattern.split(" ")[0]) : null;
-  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && (script === null || p.script.some(script)) && p.texts.some(whole))) return true;
+  if (parts.some((p) => !(readOnlyPasses && p.readOnly) && (script === null || p.script.some(script)) && (readOnlyPasses ? p.acting : p.texts).some(whole))) return true;
   const anywhere = commandGlob(`*${pattern}`);
   return texts.some((t) => anywhere(t) && !(readOnlyPasses && r.dry?.has(t)));
 }
@@ -1308,12 +1321,20 @@ function configWrites(args: string[]): boolean {
 }
 
 const REMOTE_WHY = "the gates compare a branch with what the remote has, so only git fetch and git push may move that";
-/** Whether a git part sets by hand what the remote's branches are: update-ref, symbolic-ref or a fetch from this folder into refs/remotes/, or `remote set-head` to a named branch. */
+/**
+ * Whether a git part sets by hand what the remote's branches are: update-ref, symbolic-ref or a fetch from this folder
+ * into refs/remotes/, a fetch that puts one branch under the name of another (a pull request's head under `pr/` aside), or
+ * `remote set-head` to a named branch.
+ */
 function movesRemoteRef(git: GitCall): boolean {
   const named = positionals(git.args), remote = (w: string | undefined) => /^\+?refs\/remotes\//.test(w ?? "");
+  const renames = (spec: string) => {
+    const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
+    return as !== undefined && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?\//.test(as);
+  };
   if (git.sub === "update-ref") return git.args.includes("--stdin") || named.some(remote);
   if (git.sub === "symbolic-ref") return remote(named[0]) && (named.length > 1 || git.args.some((w) => w === "-d" || w === "--delete"));
-  if (git.sub === "fetch") return named[0] === "." && named.slice(1).some((w) => remote(w.split(":")[1]));
+  if (git.sub === "fetch") return named.slice(1).some((w) => (named[0] === "." ? remote(w.split(":")[1]) : renames(w)));
   return git.sub === "remote" && named[0] === "set-head" && (named.length > 2 || git.args.some((w) => w === "-d" || w === "--delete"));
 }
 

@@ -234,6 +234,8 @@ test("comments are removed by the language's own rules, and nothing in a string 
   expect(uncommented("it's // on\nnext // gone", "x.ts")).toBe("it's // on\nnext ");
   expect(uncommented('/https?:\\/\\//.test(u); // x', "x.ts")).toBe('/https?:\\/\\//.test(u); ');
   expect(uncommented("`a\n// b`; // c", "x.ts")).toBe("`a\n// b`; ");
+  expect(uncommented("const r = /[/*]/;\n// test('x')\nf(/a[\"'/]/g, 1); // y", "x.ts")).toBe("const r = /[/*]/;\n\nf(/a[\"'/]/g, 1); ");
+  expect(uncommented("const a = b / 2 /* c */ / d; // e\nreturn /'/; // f", "x.ts")).toBe("const a = b / 2  / d; \nreturn /'/; ");
   expect(uncommented('a # b\n"# c"\n"""\nd\n"""\ne', "x.py")).toBe('a \n"# c"\n\ne');
   expect(uncommented("a // b # c", "x.yaml")).toBe("a // b # c");
   expect(uncommented("/* never closed", "x.go")).toBe("");

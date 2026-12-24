@@ -62,6 +62,16 @@ export function uncommented(text: string, file: string): string {
   let out = "";
   let i = 0;
   const to = (at: number) => (at < 0 ? text.length : at);
+  // Where a value can start, a slash opens a regular expression; after one it divides.
+  const expression = () => /(?:^|[=(,:[!&|?{};+*%~^<>-]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|yield|await))\s*$/.test(out.slice(-24));
+  const closing = (at: number) => {   // the slash that ends the regular expression at `at`, past escapes and [classes], or -1
+    for (let k = at + 1, set = false; k < text.length && text[k] !== "\n"; k++) {
+      if (text[k] === "\\") k++;
+      else if (text[k] === "/" && !set) return k;
+      else if (text[k] === "[" || text[k] === "]") set = text[k] === "[";
+    }
+    return -1;
+  };
   while (i < text.length) {
     const c = text[i];
     if (c === "\\") {   // an escape, also in a regular expression, where an escaped slash starts no comment
@@ -73,6 +83,10 @@ export function uncommented(text: string, file: string): string {
       i = to(text.indexOf("\n", i));
     } else if (slash && text.startsWith("/*", i)) {
       i = to(text.indexOf("*/", i + 2)) + 2;
+    } else if (slash && c === "/" && expression() && closing(i) > 0) {
+      const end = closing(i);
+      out += text.slice(i, end + 1);
+      i = end + 1;
     } else if (c === '"' || c === "'" || c === "`") {
       // A string is kept whole. A quote that isn't closed on its line (an apostrophe in text) opens none.
       let end = i + 1;

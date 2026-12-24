@@ -562,12 +562,21 @@ test("a command the parser can't follow may not name the policy, as it may not n
   for (const c of ["cat .estack/policy.yaml", "git diff main -- .estack/policy.yaml", `grep -n review "$(git rev-parse --show-toplevel)/.estack/policy.yaml"`]) expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
 });
 
+test("no way of writing estack's own files is read as data", () => {
+  for (const c of ["sed 's/a/b/w .estack/state.db' x", "sed -n '1,5w .estack/state.db' x", "sed -n 'w .estack/state.db' x", "echo x>.estack/state.db", "printf ''>>.estack/state.db", "cat x>.estack/policy.yaml", "echo x&>.estack/state.db"]) {
+    expect.soft(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "engine_state" });
+  }
+  for (const c of ["echo 'a>.estack/state.db'", "echo x>out.log", "ls>files.txt 2>&1", "sed 's/state.db/x/' notes.txt"]) expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
+});
+
 test("only fetch and push move what the remote's branches are taken to be", () => {
   for (const c of ["git update-ref refs/remotes/origin/main HEAD", "git -C x update-ref -m note refs/remotes/origin/main abc", "git update-ref -d refs/remotes/origin/main", "git update-ref --stdin < x",
-    "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/work", "git remote set-head origin work", "git remote set-head origin -d", "git fetch . +HEAD:refs/remotes/origin/main"]) {
+    "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/work", "git remote set-head origin work", "git remote set-head origin -d", "git fetch . +HEAD:refs/remotes/origin/main",
+    "git fetch origin +work:refs/remotes/origin/main", "git fetch origin refs/heads/work:refs/remotes/origin/main main"]) {
     expect.soft(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "disable_hooks" });
   }
-  for (const c of ["git update-ref refs/heads/x HEAD", "git symbolic-ref --short refs/remotes/origin/HEAD", "git remote set-head origin --auto", "git remote set-head origin -a", "git fetch origin main:refs/remotes/origin/main", "git remote -v"]) {
+  for (const c of ["git update-ref refs/heads/x HEAD", "git symbolic-ref --short refs/remotes/origin/HEAD", "git remote set-head origin --auto", "git remote set-head origin -a", "git fetch origin main:refs/remotes/origin/main", "git remote -v",
+    "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch origin work:refs/heads/copy", "git fetch origin pull/5/head:refs/remotes/origin/pr/5"]) {
     expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
   }
 });
