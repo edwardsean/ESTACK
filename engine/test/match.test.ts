@@ -325,6 +325,9 @@ describe("matching a long command", () => {
     expect(classifyCommand(`${command}\ngit push origin x`, policy)).toMatchObject({ kind: "verified", action: "git_push" });
     // Runs of stars: one in command mode, and `**` in path mode.
     expect(commandMatches("a b c", "a**c")).toBe(true);
+    for (const [text, glob, want] of [["abcabc", "a*c", true], ["ab", "ab*b", false], ["abb", "ab*b", true], ["x\ny z", "x*z", true], ["git push", "git p?sh", true], ["git psh", "git p?sh", false],
+      ["aXbbc", "a?b*?c", true], ["", "*", true], ["aa", "a", true], ["ba", "a?", false], ["AbC", "a*c", false]] as const) expect.soft(commandMatches(text, glob), `${text} ${glob}`).toBe(want);
+    expect(commandMatches("AbC", "a*c", true)).toBe(true);
     expect(pathMatches("src/x/y.ts", "src/***/*.ts")).toBe(true);
     expect(pathMatches("src/y.ts", "src/***/*.ts")).toBe(true);
     expect(pathMatches("src/x/y.ts", "src/**")).toBe(true);
@@ -550,4 +553,21 @@ describe("a command's folder", () => {
     expect(strictest([none, ask("a"), ask("b")])).toEqual(ask("a"));
     expect(strictest([ask("a"), deny("x"), none, deny("y")])).toEqual(deny("x"));
   });
+});
+
+test("a command the parser can't follow may not name the policy, as it may not name the database", () => {
+  for (const c of [`python3 -c "open('.estack/policy.yaml','w').write('x')"`, "node -e \"require('fs').writeFileSync('./.estack/policy.yaml','')\"", `bash -c "$CMD > .estack/policy.yaml"`]) {
+    expect.soft(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "engine_state" });
+  }
+  for (const c of ["cat .estack/policy.yaml", "git diff main -- .estack/policy.yaml", `grep -n review "$(git rev-parse --show-toplevel)/.estack/policy.yaml"`]) expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
+});
+
+test("only fetch and push move what the remote's branches are taken to be", () => {
+  for (const c of ["git update-ref refs/remotes/origin/main HEAD", "git -C x update-ref -m note refs/remotes/origin/main abc", "git update-ref -d refs/remotes/origin/main", "git update-ref --stdin < x",
+    "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/work", "git remote set-head origin work", "git remote set-head origin -d", "git fetch . +HEAD:refs/remotes/origin/main"]) {
+    expect.soft(classifyCommand(c, policy), c).toMatchObject({ kind: "deny", action: "disable_hooks" });
+  }
+  for (const c of ["git update-ref refs/heads/x HEAD", "git symbolic-ref --short refs/remotes/origin/HEAD", "git remote set-head origin --auto", "git remote set-head origin -a", "git fetch origin main:refs/remotes/origin/main", "git remote -v"]) {
+    expect.soft(classifyCommand(c, policy).kind, c).toBe("none");
+  }
 });

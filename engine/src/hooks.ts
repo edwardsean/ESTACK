@@ -16,6 +16,7 @@ import {
   readCommand, readingMatches, segmentsFolder, setupTargets, strictest, type CommandVerdict, type ParsedCommand, type Reading, type Segment, type SetupTarget,
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
+import { noteAuthor } from "./review";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
@@ -139,7 +140,9 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     bindWorker(e, Number(bound.id), actorOf(ev));
     const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(Number(bound.id)) as unknown as Task;
     const verdict = checkEdit(e, task, rel, actorOf(ev), true, ev.tool_use_id ?? null);
-    return verdict.ok ? null : deny(heldMessage(rel, verdict.holder));
+    if (!verdict.ok) return deny(heldMessage(rel, verdict.holder));
+    noteAuthor(e, task.id, actorOf(ev));
+    return null;
   }
   return deny(noTask(worktree, rel));
 }
@@ -536,6 +539,27 @@ function preBashMembers(ws: Workspace, ev: HookEvent, deps: EngineDeps, parsed: 
  * Bash follows the folder its command names. The built-in denies hold whatever the folder (ruling R11). Each part is
  * judged by its words, the parts of the strings it runs too (readCommand, spec 17.7).
  */
+/** git subcommands that put a change on the branch, and the options that make them only try or show it. */
+const COMMITS = new Set(["commit", "am", "apply", "cherry-pick", "revert"]);
+const COMMIT_TRIES = new Set(["--dry-run", "--check", "--stat", "--numstat", "--summary"]);
+
+/** Remember who commits in an open task's worktree as an author of its change (noteAuthor): that agent can't review it. */
+function noteCommits(ev: HookEvent, segments: Segment[], deps: HookDeps): void {
+  for (const s of segments) {
+    const git = s.cd || s.remote ? null : gitCall(s.words);
+    if (git?.sub === undefined || !COMMITS.has(git.sub) || git.args.some((w) => COMMIT_TRIES.has(w))) continue;
+    const dir = resolveReal(ev.cwd, s.git);
+    const t = targetOf(dir);
+    if (t.kind !== "repo" || !t.set_up) continue;
+    withRoot(t.root, deps, (e) => {
+      const open = e.db.prepare("SELECT id, cwd FROM tasks WHERE status = 'open' AND cwd <> ''").all() as { id: number; cwd: string }[];
+      const task = open.filter((x) => dir === x.cwd || dir.startsWith(x.cwd + sep)).sort((a, b) => b.cwd.length - a.cwd.length || b.id - a.id)[0];
+      if (task) noteAuthor(e, Number(task.id), actorOf(ev));
+      return null;
+    });
+  }
+}
+
 function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const command = bashCommand(ev);
   const parsed = parseCommand(ev.cwd, command);
@@ -548,6 +572,7 @@ function routeBash(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutpu
   const read = readCommand(parsed);
   const bare = bareMemberChanged(place, read.segments);
   if (bare !== null) return deny(notSetUpReason(bare));
+  noteCommits(ev, read.segments, deps);
   const to = bashTarget(place, ev);
   if (to === null) return null;
   if (to.kind === "repo") {

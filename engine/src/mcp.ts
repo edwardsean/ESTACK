@@ -29,7 +29,10 @@ const evidenceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("note"), text: z.string() }),
   z.object({ kind: z.literal("commit"), sha: z.string() }),
   z.object({ kind: z.literal("pr"), url: z.string() }),
-  z.object({ kind: z.literal("review"), verdict: z.enum(["approve", "changes"]), findings: z.string() }),
+  z.object({
+    kind: z.literal("review"), verdict: z.enum(["approve", "changes"]), findings: z.string().describe("what you checked and what you found"),
+    commit: z.string().optional().describe("the commit you read (git rev-parse HEAD in the worktree when you started); an approval needs it and covers only that commit"),
+  }),
   z.object({ kind: z.literal("merged") }),
 ]);
 
@@ -172,7 +175,7 @@ const TOOLS: Record<string, ToolDef> = {
     inputSchema: { task_id: z.number().int(), name: z.string(), file: z.string().describe("where you will put it"), repo: repoSchema, actor: actorSchema },
   },
   complete_step: {
-    description: "Complete the task's next step with evidence of the kind that step requires.",
+    description: "Complete the task's next step with evidence of the kind that step requires. A review that asks for changes is taken at any time while the task is open.",
     inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
   },
   run_check: {

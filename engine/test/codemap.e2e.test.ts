@@ -129,7 +129,7 @@ describe.skipIf(!HAS_GRAPHIFY)("the utils.ts failure, end to end on real Graphif
 
 describe("the code map off, end to end", () => {
   test("with the map off every task type runs end to end", async () => {
-    const gh = fakeExec({ [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' }, graphify: { code: 127 } });
+    const gh = fakeExec({ [`pr view ${PR} --json headRefName,baseRefName`]: { code: 0, stdout: '{"headRefName":"work"}' }, graphify: { code: 127 } });
     const dir = fixture(["--code-map", "off"], gh);
     const call = await connect(dir, gh);
     for (const type of ["feature", "bugfix", "refactor"]) {
@@ -148,7 +148,7 @@ describe("the code map off, end to end", () => {
         } else if (s === "test" || s === "verify" || s === "reproduce") {
           if (s === "reproduce") await step(s, { kind: "note", text: "reproduced" });
           else expect((await call("run_check", { task_id: id, step: s, actor: W })).isError).toBe(false);
-        } else if (s === "review") await step(s, { kind: "review", verdict: "approve", findings: "fine" }, R);
+        } else if (s === "review") await step(s, { kind: "review", verdict: "approve", findings: "fine", commit: git(dir, "rev-parse", "HEAD") }, R);
         else if (s === "pr") await step(s, { kind: "pr", url: PR });
         else await step(s, { kind: "note", text: `${s} done` });
       }

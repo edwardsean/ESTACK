@@ -4,7 +4,7 @@ import { removeOnClose } from "./claims";
 import { recordOutcomes } from "./outcomes";
 import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
-import { requireReview, reviewNeeded, reviewNote } from "./review";
+import { codeChanges, dropReview, requireReview, reviewNeeded, reviewNote } from "./review";
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
@@ -108,7 +108,8 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
 
 /**
  * A passing verify with what its branch still owes: a section naming the checks it changed, and a review of its code, for
- * which the task gets a review step. A diff that can't be read is left to the pr step, which refuses it.
+ * which the task gets a review step (taken back when the branch no longer changes any code). A diff that can't be read is
+ * left to the pr step, which refuses it.
  */
 function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): CheckResult {
   let changed: CheckChange[], unreviewed: CheckChange[];
@@ -117,10 +118,11 @@ function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): Chec
     unreviewed = reviewNeeded(e, v.task);
   } catch (x) { if (x instanceof EngineError) return r; throw x; }
   if (unreviewed.length > 0) requireReview(e, v.task, unreviewed, actor);
+  else if (codeChanges(e, v.task).length === 0) dropReview(e, v.task, actor);
   const notes = [
     ...(r.note ? [r.note] : []),
     ...(changed.length ? [`this branch changes how the work is checked. Put a "## Checks changed" section in the PR that names each file and says why:\n${listChanges(changed)}`] : []),
-    ...(unreviewed.length ? [reviewNote(unreviewed)] : []),
+    ...(unreviewed.length ? [reviewNote(e, v.task, unreviewed)] : []),
   ];
   return { ...r, ...(changed.length ? { checks_changed: changed } : {}), ...(unreviewed.length ? { review_needed: unreviewed } : {}), ...(notes.length ? { note: notes.join("\n") } : {}) };
 }

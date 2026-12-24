@@ -194,7 +194,7 @@ describe("mcp server", () => {
 
   test("drives a feature task end to end", async () => {
     const dir = initedRepo();
-    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } });
+    const { call } = await connect(dir, { [`pr view ${PR} --json headRefName,baseRefName`]: { code: 0, stdout: '{"headRefName":"work"}' } });
     const started = await call("start_task", { title: "t", type: "feature", goal: "g", done_check: "d", actor: O });
     expect(started.isError).toBe(false);
     const id = JSON.parse(started.text).task.id;
@@ -212,7 +212,7 @@ describe("mcp server", () => {
       expect(r.isError, r.text).toBe(false);
       expect(JSON.parse(r.text).check.ok).toBe(true);
     }
-    await step("review", { kind: "review", verdict: "approve", findings: "fine" }, B);
+    await step("review", { kind: "review", verdict: "approve", findings: "fine", commit: sha }, B);
     await step("pr", { kind: "pr", url: PR });
     const final = JSON.parse((await call("status", { task_id: id })).text);
     expect(final.task.status).toBe("done");

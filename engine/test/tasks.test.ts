@@ -15,7 +15,7 @@ const cto: Actor = { session_id: "s1" };
 const worker: Actor = { session_id: "s1", agent_id: "w1" };
 const reviewer: Actor = { session_id: "s1", agent_id: "r1" };
 const PR = "https://github.com/o/r/pull/1";
-const PR_KEY = `pr view ${PR} --json headRefName`;
+const PR_KEY = `pr view ${PR} --json headRefName,baseRefName`;
 const prOn = (branch: string) => ({ code: 0, stdout: JSON.stringify({ headRefName: branch }) });
 
 function setup(gh: Record<string, Partial<ExecResult>> = {}) {
@@ -156,23 +156,24 @@ describe("tasks", () => {
   function toReview() {
     const { dir, e } = setup();
     const id = toImplement(e, dir);
-    done(e, id, "implement", { kind: "commit", sha: commit(dir) }, worker);
+    const sha = commit(dir);
+    done(e, id, "implement", { kind: "commit", sha }, worker);
     force(e, id, ["test", "verify"]);
-    return { e, id };
+    return { e, id, sha };
   }
 
   test("the author cannot review their own work", () => {
-    const { e, id } = toReview();
-    const err = code(() => done(e, id, "review", { kind: "review", verdict: "approve", findings: "" }, worker));
+    const { e, id, sha } = toReview();
+    const err = code(() => done(e, id, "review", { kind: "review", verdict: "approve", findings: "fine", commit: sha }, worker));
     expect(err.code).toBe("BAD_EVIDENCE");
     expect(err.message).toContain("different agent");
   });
 
   test("a different agent's approval completes review", () => {
-    const { e, id } = toReview();
-    const changes = code(() => done(e, id, "review", { kind: "review", verdict: "changes", findings: "x" }, reviewer));
-    expect(changes.code).toBe("BAD_EVIDENCE");
-    const v = done(e, id, "review", { kind: "review", verdict: "approve", findings: "" }, reviewer);
+    const { e, id, sha } = toReview();
+    const changes = done(e, id, "review", { kind: "review", verdict: "changes", findings: "x" }, reviewer);
+    expect(changes.next?.name).toBe("review");
+    const v = done(e, id, "review", { kind: "review", verdict: "approve", findings: "fine", commit: sha }, reviewer);
     expect(v.next?.name).toBe("pr");
   });
 
@@ -317,17 +318,15 @@ describe("tasks", () => {
   });
 
   test("a review from the default unknown actor is BAD_EVIDENCE", () => {
-    const { e, id } = toReview();
-    const err = code(() => done(e, id, "review", { kind: "review", verdict: "approve", findings: "" }, { session_id: "unknown" }));
+    const { e, id, sha } = toReview();
+    const err = code(() => done(e, id, "review", { kind: "review", verdict: "approve", findings: "fine", commit: sha }, { session_id: "unknown" }));
     expect(err.code).toBe("BAD_EVIDENCE");
     expect(err.message).toBe("review needs a reviewer identity");
   });
 
   test("a changes verdict is recorded as failed evidence and the step stays open", () => {
     const { e, id } = toReview();
-    const err = code(() => done(e, id, "review", { kind: "review", verdict: "changes", findings: "fix x" }, reviewer));
-    expect(err.code).toBe("BAD_EVIDENCE");
-    expect(err.message).toBe("changes requested");
+    expect(done(e, id, "review", { kind: "review", verdict: "changes", findings: "fix x" }, reviewer).note).toContain("changes requested");
     const v = getTask(e, id);
     const row = v.evidence.at(-1)!;
     expect(row).toMatchObject({ step: "review", kind: "review", ok: false, payload: { verdict: "changes", findings: "fix x" } });

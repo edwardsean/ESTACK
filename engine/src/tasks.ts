@@ -9,13 +9,15 @@ import {
   EngineError, STEP_EVIDENCE, actorId,
   type Actor, type Evidence, type EvidenceKind, type Step, type Task,
 } from "./types";
-import { requireReview, reviewNeeded, reviewNote } from "./review";
+import { changedSince, codeChanges, dropReview, notAReviewer, reopenReview, requireReview, reviewNeeded, reviewNote } from "./review";
 import { checkChanges, listChanges, namesChanges } from "./weakened";
 
 export type EvidenceInput =
   | { kind: "note"; text: string } | { kind: "commit"; sha: string } | { kind: "pr"; url: string }
-  | { kind: "review"; verdict: "approve" | "changes"; findings: string } | { kind: "merged" };
+  | { kind: "review"; verdict: "approve" | "changes"; findings: string; /** The commit the reviewer read. */ commit?: string } | { kind: "merged" };
 export interface TaskView { task: Task; steps: Step[]; next: Step | null; evidence: Evidence[] }
+/** What completing a step leaves: the task, and what the caller should know or do when the step stays open. */
+export interface StepResult extends TaskView { note?: string }
 
 const iso = (e: Engine) => e.now().toISOString();
 
@@ -442,12 +444,22 @@ function assertNext(v: TaskView, step: string): void {
   }
 }
 
-interface Checked { payload: Record<string, unknown>; rejected?: string }
+/** A review that asks for changes is taken for as long as the task is open, also after another reviewer approved or before the step is next. */
+function assertReviewable(v: TaskView): void {
+  if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
+  const step = v.steps.find((s) => s.name === "review");
+  if (!step || step.status === "skipped") throw new EngineError("OUT_OF_ORDER", `task #${v.task.id} has no open review; the next step is "${v.next?.name}"`);
+}
+
+/**
+ * `open`: why the step stays open although the evidence was recorded: a review that asks for changes (`ok` false), or an
+ * approval of a commit the branch has moved on from (`ok` true).
+ */
+interface Checked { payload: Record<string, unknown>; open?: { ok: boolean; note: string } }
 
 /**
  * Check the evidence (may spawn git/gh, so it runs outside any transaction) and return the payload to store.
- * Invalid evidence throws; evidence that is valid but does not pass the step (a "changes" review) is returned
- * with `rejected` so it is recorded as failed.
+ * Invalid evidence throws; evidence that is valid but does not finish the step is returned with `open`.
  */
 function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, actor: Actor): Checked {
   const run = (file: string, args: string[]) => runBounded(e, v.task.cwd, file, args);
@@ -480,18 +492,20 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
     }
     case "pr": {
       if (!/^https:\/\/\S+\/pull\/\d+$/.test(ev.url ?? "")) bad(`not a pull request url: ${ev.url}`);
-      const r = run("gh", ["pr", "view", ev.url, "--json", "headRefName"]);
+      const r = run("gh", ["pr", "view", ev.url, "--json", "headRefName,baseRefName"]);
       if (r.code !== 0) bad(`gh could not find the pull request ${ev.url}`);
-      let head: unknown;
-      try { head = (JSON.parse(r.stdout) as { headRefName?: unknown }).headRefName; } catch { head = undefined; }
+      let head: unknown, into: unknown;
+      try { ({ headRefName: head, baseRefName: into } = JSON.parse(r.stdout) as { headRefName?: unknown; baseRefName?: unknown }); } catch { head = undefined; }
       if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
-      const unreviewed = reviewNeeded(e, v.task);
+      // A stacked PR answers for its own changes: it is compared with the branch it goes into.
+      const base = typeof into === "string" && into !== "" ? into : undefined;
+      const unreviewed = reviewNeeded(e, v.task, base);
       if (unreviewed.length > 0) {
         requireReview(e, v.task, unreviewed, actor);
-        bad(`this PR is not finished: ${reviewNote(unreviewed)}\nThen record pr again`);
+        bad(`this PR is not finished: ${reviewNote(e, v.task, unreviewed)}\nThen record pr again`);
       }
-      const changed = checkChanges(e, v.task);
+      const changed = checkChanges(e, v.task, base);
       if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
       const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
       let body: unknown;
@@ -503,14 +517,24 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
       return { payload: { url: ev.url, head_ref: head, checks_changed: changed } };
     }
     case "review": {
-      if (actor.session_id === "unknown" && actor.agent_id === undefined) bad("review needs a reviewer identity");
-      // A quick task records no commits, so whoever started it counts as its author.
-      const author = v.evidence.filter((x) => x.kind === "commit" && x.ok).at(-1)?.recorded_by ?? v.task.created_by;
-      if (author === actorId(actor)) bad("a review must come from a different agent than the author");
-      const reviewed = run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${v.task.branch}^{commit}`]);
-      const payload = { verdict: ev.verdict, findings: ev.findings, ...(reviewed.code === 0 ? { head_sha: reviewed.stdout.trim() } : {}) };
-      if (ev.verdict !== "approve") return { payload, rejected: "changes requested" };
-      return { payload };
+      const refused = notAReviewer(e, v.task, actor);
+      if (refused !== null) bad(refused);
+      if (!ev.findings.trim()) bad("say in findings what you checked and what you found");
+      // The branch may have moved while the reviewer read, so only the reviewer can say which commit it was.
+      if (ev.commit === undefined && ev.verdict === "approve") {
+        bad(`name the commit you read in commit: the one git -C ${v.task.cwd} rev-parse HEAD gave when you started reading`);
+      }
+      if (ev.commit !== undefined && !/^[0-9a-fA-F]{4,64}$/.test(ev.commit)) bad(`not a valid commit sha: ${ev.commit}`);
+      const read = run("git", ["rev-parse", "--verify", "--quiet", `${ev.commit ?? `refs/heads/${v.task.branch}`}^{commit}`]);
+      if (read.code !== 0 && ev.commit !== undefined) bad(`commit ${ev.commit} does not exist`);
+      const sha = read.code === 0 ? read.stdout.trim() : null;
+      const payload = { verdict: ev.verdict, findings: ev.findings, ...(sha !== null ? { head_sha: sha } : {}) };
+      if (ev.verdict !== "approve") {
+        return { payload, open: { ok: false, note: "changes requested: recorded, and the review step stays open. The author fixes them, then a reviewer reads the new commit." } };
+      }
+      const left = changedSince(e, v.task, sha!, codeChanges(e, v.task));
+      if (left.length === 0) return { payload };
+      return { payload, open: { ok: true, note: `your approval covers ${sha}, but the branch has moved on, so the review step stays open. Read these files as they are now and record review again with the new commit:\n${listChanges(left)}` } };
     }
     case "merged": {
       const parent = v.task.parent_id === null ? undefined
@@ -534,28 +558,36 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
   }
 }
 
-export function completeStep(e: Engine, input: { task_id: number; step: string; evidence: EvidenceInput; actor: Actor }): TaskView {
-  const v = view(e, input.task_id);
-  assertNext(v, input.step);
+export function completeStep(e: Engine, input: { task_id: number; step: string; evidence: EvidenceInput; actor: Actor }): StepResult {
+  let v = view(e, input.task_id);
+  // A review the engine asked for is over when the branch no longer changes any code.
+  if (input.step === "pr" && v.next?.name === "review" && v.task.status === "open" && codeChanges(e, v.task).length === 0) {
+    dropReview(e, v.task, input.actor);
+    v = view(e, input.task_id);
+  }
+  const wantsChanges = input.step === "review" && input.evidence.kind === "review" && input.evidence.verdict === "changes";
+  const assertTurn = (now: TaskView) => (wantsChanges ? assertReviewable(now) : assertNext(now, input.step));
+  assertTurn(v);
   const required = STEP_EVIDENCE[input.step];
   if (required === "command") {
     bad(`step "${input.step}" needs a command result; use run_check, not hand-written evidence`);
   }
   if (input.evidence.kind !== required) bad(`step "${input.step}" needs ${required} evidence, got ${input.evidence.kind}`);
   // Spawning git/gh happens before BEGIN IMMEDIATE so a slow check never holds the write lock.
-  const { payload, rejected } = checkEvidence(e, v, input.step, input.evidence, input.actor);
+  const { payload, open } = checkEvidence(e, v, input.step, input.evidence, input.actor);
   // The merge's conflicting paths are found here, outside the lock, and written in the same transaction as the step,
   // so another session's status cannot record the grant clean in between.
-  const mergeFeature = input.step === "merge" && !rejected && v.task.parent_id !== null
+  const mergeFeature = input.step === "merge" && !open && v.task.parent_id !== null
     ? e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(v.task.parent_id) as unknown as Task | undefined : undefined;
   const conflicts = mergeFeature && typeof payload.head === "string" ? mergeConflictGrants(e, v.task, mergeFeature, payload.head) : [];
   const result = tx(e, () => {
     // Re-check under the write lock: the task may have moved while the evidence was checked.
-    assertNext(view(e, input.task_id), input.step);
-    insertEvidence(e, v.task.id, input.step, required, !rejected, payload, input.actor);
-    if (rejected) {
-      logEvent(e, input.actor, "evidence", v.task.id, { step: input.step, kind: required, ok: false });
-      return null;
+    assertTurn(view(e, input.task_id));
+    insertEvidence(e, v.task.id, input.step, required, open?.ok ?? true, payload, input.actor);
+    if (open) {
+      logEvent(e, input.actor, "evidence", v.task.id, { step: input.step, kind: required, ok: open.ok });
+      if (!open.ok) reopenReview(e, v.task, input.actor);
+      return view(e, v.task.id);
     }
     const closed = finishStep(e, v.task.id, input.step, input.actor);
     logEvent(e, input.actor, "step_done", v.task.id, { step: input.step, kind: required, closed });
@@ -568,7 +600,7 @@ export function completeStep(e: Engine, input: { task_id: number; step: string; 
     }
     return view(e, v.task.id);
   });
-  if (!result) return bad(rejected ?? "evidence rejected");
+  if (open) return { ...result, note: open.note };
   if (input.step === "merge") {
     // The worker is merged: its worktree goes (kept if dirty). The step is already recorded, so a failure here does not undo it.
     removeWorktreeLogged(e, v.task);
