@@ -47,7 +47,7 @@ Do this before writing anything. The edit and shell-command hooks fail closed wh
 | `task_types` | The steps each kind of task goes through |
 | `protected_paths` | Paths nobody edits, such as `.env*` and the policy file itself |
 | `exempt_paths` | Paths editable with no task, such as markdown and `docs/` |
-| `review_paths` | Which code must be reviewed by an agent that had no hand in it. `["**"]`, the default, is all of it. List folders to review only those: a folder means everything below it. A single file or a pattern works too, and `[]` turns it off. Tests, prose (`.md`, `.rst`, `.txt`), images and lockfiles never need a review, but a `requirements.txt`, `constraints.txt` or `CMakeLists.txt` counts as code |
+| `review_paths` | Which code must be reviewed by an agent that had no hand in it. `["**"]`, the default, is all of it. List folders to review only those: a folder means everything below it. A single file or a pattern works too, and `[]` turns it off. A passing verify names every entry that matches nothing in the repository. Tests, prose (`.md`, `.rst`, `.txt`), images and lockfiles never need a review, but a `requirements.txt`, `constraints.txt` or `CMakeLists.txt` counts as code |
 | `commands.test`, `commands.verify` | What the engine itself runs for the test and verify steps. Set these to the real commands for this repository |
 | `commands.worktree_setup` | Optional. A command the engine runs in each new worktree, such as `npm ci`, so a worker starts with its dependencies installed |
 | `claims.exempt` | Paths that are never held by a task. The default covers `package.json` and the common lockfiles |

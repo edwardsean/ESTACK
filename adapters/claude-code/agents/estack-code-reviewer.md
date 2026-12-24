@@ -28,7 +28,7 @@ Say what you did not review. A diff too large to read properly gets that said, w
 
 ## Recording it
 
-In an estack repository, with a task id in your brief, you record the review yourself. The engine refuses it from the session that runs the task, and from an agent that edited or committed in the task's worktree.
+In an estack repository, with a task id in your brief, you record the review yourself. The engine refuses it from the session that runs the task, and from an agent that edited or committed in the task's worktree or worked on a part of it.
 
 1. Before you read anything, note the commit: `git -C <worktree> rev-parse HEAD`.
 2. When you have read it, call `complete_step` with step `review` and evidence `{kind: "review", verdict: "approve" | "changes", commit, findings}`. `commit` is the one you noted. `findings` says what you checked and what you found, and a review without it is refused. Pass `repo` too when your brief names one.
