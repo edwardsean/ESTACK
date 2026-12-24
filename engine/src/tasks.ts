@@ -9,6 +9,7 @@ import {
   EngineError, STEP_EVIDENCE, actorId,
   type Actor, type Evidence, type EvidenceKind, type Step, type Task,
 } from "./types";
+import { checkChanges, listChanges, namesChanges } from "./weakened";
 
 export type EvidenceInput =
   | { kind: "note"; text: string } | { kind: "commit"; sha: string } | { kind: "pr"; url: string }
@@ -484,7 +485,16 @@ function checkEvidence(e: Engine, v: TaskView, step: string, ev: EvidenceInput, 
       try { head = (JSON.parse(r.stdout) as { headRefName?: unknown }).headRefName; } catch { head = undefined; }
       if (typeof head !== "string") bad(`gh returned no head branch for ${ev.url}`);
       if (head !== v.task.branch) bad(`PR is for branch ${head}, task is on ${v.task.branch}`);
-      return { payload: { url: ev.url, head_ref: head } };
+      const changed = checkChanges(e, v.task);
+      if (changed.length === 0) return { payload: { url: ev.url, head_ref: head } };
+      const b = run("gh", ["pr", "view", ev.url, "--json", "body"]);
+      let body: unknown;
+      try { body = b.code === 0 ? (JSON.parse(b.stdout) as { body?: unknown }).body : undefined; } catch { body = undefined; }
+      if (typeof body !== "string") bad(`gh returned no description for ${ev.url}`);
+      if (!namesChanges(body, changed)) {
+        bad(`this PR changes how the work is checked and its description does not say so. Add a "## Checks changed" section that names each file and says why (gh pr edit ${ev.url} --body-file <file>), then record pr again:\n${listChanges(changed)}`);
+      }
+      return { payload: { url: ev.url, head_ref: head, checks_changed: changed } };
     }
     case "review": {
       if (actor.session_id === "unknown" && actor.agent_id === undefined) bad("review needs a reviewer identity");

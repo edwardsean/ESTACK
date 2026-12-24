@@ -26,12 +26,28 @@ In an estack repository (it has `.estack/policy.yaml`):
 2. Edit. While you work, run only the focused tests for what you changed.
 3. Strip the slop from the diff (narrating comments, unsupported guards, dead compatibility paths, unrelated edits), then commit.
 4. Call `run_check` with step `verify`, once. It runs the full check, so do not run the full suite yourself before it. The engine reruns a first failure once by itself. If it still fails, diagnose once: fix and commit what your change caused, and otherwise report the failing check and stop. Never wait on machine load or weaken a check to get a pass. If the result says `flaky`, say so in the PR.
-5. Push the branch and open its PR, each as a command of its own (`git push -u origin <branch>`, then `gh pr create --fill`, since a bare `gh pr create` refuses to run without a terminal). Both run without asking once verify passed on that commit, so name them in one line and run them.
+5. Push the branch and open its PR, each as a command of its own (`git push -u origin <branch>`, then `gh pr create --fill`, since a bare `gh pr create` refuses to run without a terminal). When you recorded an assumption or verify listed changed checks, pass `--title` and `--body-file` instead, with an `## Assumptions` or `## Checks changed` section. Both run without asking once verify passed on that commit, so name them in one line and run them.
 6. Record `pr` with `complete_step` and evidence `{kind: "pr", url}`. That closes the task.
 
 In a workspace session (HQ), pass `repo` on every engine call. Outside an estack repository, follow the same flow without the engine calls: a branch of its own, focused tests, a commit, the project's full check once, then the push and the PR.
 
 No subagents on the light path, unless a read-only search would flood your context; then send it to `estack:estack-explorer`.
+
+## Asking
+
+This is the only rule on when to ask the owner, on either path. Look first: the code, its tests, the history, the docs, a quick experiment. Then:
+
+| Do this | When |
+|---|---|
+| **Decide** | You found the answer, or it is a technical choice that reverting the PR would undo. No mention needed |
+| **Decide and record it** under `## Assumptions` in the PR | Two readings are plausible and one is a safe default. Scope, a new dependency and correcting a wrong test belong here. Write what you assumed, why, and what to change if it is wrong |
+| **Ask** | All three hold: nothing answers it, the readings give users different money, access, data or public API results, and no default is safe |
+| **Leave it to the owner** | Merge, deploy, production migration, publishing, deleting data, a message to anyone outside the team, spending money. Prepare it, and the owner does or approves it |
+| **Never** | Push into the default branch, edit the policy, hooks or secrets, get around a denial, weaken a check to get a pass, claim a check you did not run |
+
+Ask once per task, before you build, with every question in one batch and a recommendation for each. Keep working on what the answer does not touch. When nobody is there to answer, finish the rest and say BLOCKED, with the question, in the PR and the report.
+
+"Don't stop", "going to bed" or "be fully autonomous" means keep going and record more. It never moves anything out of the last two rows.
 
 ## The full path
 
@@ -44,7 +60,8 @@ Before planning, read `references/full-path.md` and `references/principles.md`. 
 In a repository set up through `/estack:setup`, hooks outside the model enforce the pauses. Such a repository must show a line starting `estack: hooks active` at session start. A session without it, or an estack tool that answers `HOOKS_OFF`, has no working gates: report it and do no gated work. In a repository with no `.estack/policy.yaml` none of this applies, so check the file before you tell a user their work is gated.
 
 - An edit to source needs an open task. A code task never works on the default branch.
-- A branch is pushed, and its PR opened, without a prompt once the task's `verify` passed on exactly the commit being pushed. A commit added after verify needs `run_check` with step `verify` again. Pushing into the default branch is always denied; it goes through a PR. Merge, deploy and migration need the owner's approval. Always pause for irreversible writes: force-push to shared branches, deploys, data deletion, customer messages.
+- A branch is pushed, and its PR opened, without a prompt once the task's `verify` passed on exactly the commit being pushed. A commit added after verify needs `run_check` with step `verify` again. Pushing into the default branch is always denied; it goes through a PR. Merge, deploy and migration need the owner's approval. The gates catch the common commands for these, not every one, so the last two rows of Asking hold even where no gate fires.
+- When the branch changes CI, test configuration or scripts, or removes, skips or thins out tests, verify lists it, and the `pr` step is refused until the PR's `## Checks changed` section names each file and says why.
 - Name a gated action in one line before running it, a verified push included.
 - Treat a denial as an answer: report it and stop that line of work. Never route around a gate by rephrasing the command to slip the pattern. A gate that gets routed around is worse than no gate, because it still reports itself as passed. The owner override exists, and only the owner runs it.
 - Workers never push, and a worker's attempt is denied rather than asked.
