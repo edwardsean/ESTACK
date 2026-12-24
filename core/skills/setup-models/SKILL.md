@@ -38,7 +38,7 @@ Check two environment variables before promising anything. `CLAUDE_CODE_SUBAGENT
 
 ### 2. Load current state
 
-Read `{{estack:models_file}}` when it exists. Treat its seat lines as prior choices and its `# budget` line as the current budget.
+Read `{{estack:models_file}}` when it exists. Treat its seat lines as prior choices and its `# budget` line as the current budget. Drop the line of a seat that is not in the table above, such as one starting with `ent-`, since that seat no longer exists.
 
 A file without a `# defaults: 3` line came from an older run or was written by hand. Read each value as `<model> <effort>`, take the seat's frontmatter effort where the effort token is missing, and drop any value whose model token is not `inherit` or a listed alias. Tell the user which values you kept, filled in, or dropped, then rewrite the file whole.
 
@@ -109,7 +109,7 @@ The `# defaults: 3` line marks this schema version. Version 3 is the first to ca
 
 Tell the user what was written and where, and that it applies to new sessions, since Claude Code loads `~/.claude/rules/` when a session starts. In a session that is already open, the orchestrator can read the file directly, so an edit applies to the next dispatch once it is read. Name the seats left on plugin defaults.
 
-State plainly what independence holds. A judge on a different model than the parent is a different model from the same vendor, not the cross-vendor judge upstream pstack asks for, and a judge on the same model is no independence at all. Say the same about the reviewer seats, because an enterprise chain leans on that independence for every review its governance policy requires.
+State plainly what independence holds. A judge on a different model than the parent is a different model from the same vendor, not the cross-vendor judge upstream pstack asks for, and a judge on the same model is no independence at all. Say the same about the reviewer seat, because an enterprise chain leans on that independence for every review its governance policy requires.
 
 ### 7. Offer a verification skill (optional)
 

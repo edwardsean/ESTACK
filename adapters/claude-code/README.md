@@ -24,7 +24,7 @@ from a different model vendor.
 
 ## How it works
 
-![How estack works: your goal goes to one orchestrator, which picks a playbook and a delegation mode, dispatches seats, verifies the result, and stops at a human approval gate before push, deploy, or migration](../../docs/images/how-it-works.png)
+![How estack works: your goal goes to one orchestrator, which picks a playbook and a delegation mode, dispatches seats, and verifies the result; a push gate lets a branch out only on the commit its verify passed on, and a merge, deploy, or migration waits for your approval](../../docs/images/how-it-works.png)
 
 The [estack README](../../README.md) explains each part of this diagram in plain words.
 
@@ -129,7 +129,7 @@ the configured default.
 | `estack:estack-verifier` | `sonnet` | `high` |
 | `estack:estack-explorer` | `haiku` | `medium` |
 | `estack:estack-mechanic`, `estack:comment-sicko` | `sonnet` | `medium`, `high` |
-| 18 `estack:ent-*` seats | product and infra `sonnet`, engineering `opus` | `high`, architecture and quality `xhigh` |
+| `estack:estack-code-reviewer` | `opus` | `xhigh` |
 
 Full guide: [docs/MODEL-ROUTING.md](./docs/MODEL-ROUTING.md).
 
@@ -155,7 +155,7 @@ adapters/claude-code/               generated from core/, never edited by hand
     principle-*/                    24 principle leaves
     estack-seats/, enterprise-gates/   Qoder rules, now on-demand skills
     specialist-guides/              12 pages of specialist knowledge, read when needed
-  hooks/hooks.json                  PreToolUse, PostToolUse, SessionStart, UserPromptSubmit, Stop, SubagentStop
+  hooks/hooks.json                  PreToolUse, PostToolUse, SessionStart, UserPromptSubmit, PreCompact, Stop, SubagentStop
   hooks/scripts/estack-hook.sh      the one entry point for every hook; runs engine/estack.mjs
   docs/guide/                       the 10-page user guide
   docs/MODEL-ROUTING.md             per-seat model and effort
@@ -183,17 +183,17 @@ npm run check:claude                       # fails if this folder differs from c
 scripts/selftest.sh
 ```
 
-That runs the static conformance check, the 46 gate assertions, a hook smoke test
-(a `git push` PreToolUse event against an opted-in repo and a dormant one),
+That runs the static conformance check, a hook smoke test (a `Write` PreToolUse
+event against an opted-in repo, a dormant one and a broken engine),
 `claude plugin validate .`, and the generator check (`npm run check:claude`). None of it installs the plugin
 or touches `~/.claude`.
 
 What only a live session proves, and has not been observed here:
 
-1. `/agents` lists the 28 `estack:` seats, and `/hooks` lists the three hooks.
+1. `/agents` lists the 11 `estack:` seats, and `/hooks` lists the estack hooks.
 2. `Use the estack:estack-explorer subagent to explain how this project parses input.`
    returns a reply whose first line names a model.
-3. In a repo after `/estack:setup`, `git push --dry-run` prompts.
+3. In a repo after `/estack:setup`, `git push --dry-run` is denied, because no task has verified the branch.
 
 ## Provenance
 

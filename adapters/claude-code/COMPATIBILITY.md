@@ -36,7 +36,7 @@ transcript conventions.
 | Model-invocable skills | 5 (`estack-seats`, `enterprise-gates`, `prd-rules`, `setup`, `setup-models`) |
 | Agents | 11 (10 estack seats and the reviewer; the other 17 enterprise seats are now `specialist-guides`) |
 | Playbooks routed by the orchestrator | 34 (12 enterprise) |
-| Hook handlers | 3 (`PreToolUse`, `PostToolUse`, `SubagentStop`) |
+| Hook handlers | 8, on 7 events (`PreToolUse`, `PostToolUse`, `SessionStart`, `UserPromptSubmit`, `PreCompact`, `Stop`, `SubagentStop`) |
 | Files ported by the lever | 207 |
 | Files hand-owned after seeding | 15 |
 | Recorded substitution rules | 80, every one of which fires |
@@ -134,12 +134,12 @@ of what was lost. Claude Code has the capability, so the real step returns.
 
 | Part | Status |
 |---|---|
-| Approval gates (`hooks/hooks.json` plus `hooks/scripts/estack-hook.sh`) | **Replaced in phase 3.** The Python gate scripts, `test-gates.py`, `gates.json` and `approvals.jsonl` are gone. The bundled engine decides, driven by `.estack/policy.yaml`. `scripts/selftest.sh` runs an engine hook smoke test, and step 6 of `/estack:setup` is the live check |
+| Approval gates (`hooks/hooks.json` plus `hooks/scripts/estack-hook.sh`) | **Replaced in phase 3.** The Python gate scripts, `test-gates.py`, `gates.json` and `approvals.jsonl` are gone. The bundled engine decides, driven by `.estack/policy.yaml`. `scripts/selftest.sh` runs an engine hook smoke test, and section 7 of `/estack:setup` is the live check |
 | Hooks inside subagents | **Documented, not observed.** The Qoder edition's biggest open question was whether `PreToolUse` reaches a seat. Claude Code documents that `PreToolUse` and `PostToolUse` fire for a subagent's tool calls with `agent_id` and `agent_type` set. The `SubagentStop` backstop stays as defense in depth |
 | Exit codes | Same semantics as the Qoder edition: `PreToolUse` exit 2 blocks with stderr to Claude, `PostToolUse` exit 2 only shows stderr (the audit script never uses it), `SubagentStop` exit 2 keeps the seat running with stderr as its next instruction, and `stop_hook_active` prevents a loop |
 | `ask` under `bypassPermissions` | **Unverified.** Whether a hook's `ask` still prompts in that mode was not tested |
 | `/estack:prd-rules`, `/estack:setup` | **Unverified at runtime.** Same as the Qoder edition |
-| 12 enterprise playbooks | **Statically proven, never dispatched.** Every playbook is routed, and every seat and guide it names exists |
+| 12 enterprise playbooks | **Statically proven, never dispatched.** Every playbook is routed, every seat and guide it names exists, and every guide is named by a playbook |
 | 13-step loop, delegation modes, composition chains, delivery pipeline | **Prose only**, as before. The gates are the only enforced part |
 | Dormancy | Kept. No `.estack/policy.yaml`, no output and no Node start on the fast path |
 | Platform boundary | Unchanged. Branch protection, required reviewers, CODEOWNERS, and CI gates are platform-side and nothing here installs or checks them |
@@ -159,8 +159,7 @@ ignores on plugin subagents. `scripts/selftest.py` fails on any of them.
 Skill frontmatter uses `name`, `description`, `disable-model-invocation`, and
 `paths`. No description exceeds the 1,536-character listing limit.
 
-Twenty-eight agents over an eight-color palette share six colors. Within the
-enterprise roster color reads as family. Cosmetic.
+Eleven agents over an eight-color palette share three colors. Cosmetic.
 
 ## How to re-verify any of this
 

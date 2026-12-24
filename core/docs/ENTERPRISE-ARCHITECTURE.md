@@ -58,12 +58,12 @@ the whole design. Two loops would mean two owners of the plan and two answers
 about what step comes next.
 
 The extension adds task classification, knowledge retrieval, a policy and rule
-loader, an enterprise playbook registry, the specialist agent roster, a
+loader, an enterprise playbook registry, the specialist guides, a
 context-packet builder, approval-gate enforcement, and tool integrations.
 
 **The 13-step loop**, implemented in `skills/poteto-mode/references/full-path.md` (the full path; a small, clear change takes the light path in `skills/poteto-mode/SKILL.md` and skips it): understand the
 request, classify the task, retrieve knowledge, load rules and principles, select
-playbooks, pick specialist agents, decide sequential versus parallel, decide the
+playbooks, pick the guide and then the seat, decide sequential versus parallel, decide the
 shape of the fan-out, delegate, maintain plan and state, evaluate results, enforce
 verification and gates, decide the next step.
 
@@ -113,7 +113,7 @@ whole store.
 
 ## Layer 4, playbooks and composition chains
 
-Thirteen existing estack playbooks plus twelve new enterprise ones, taking the
+Twenty-two existing estack playbooks plus twelve new enterprise ones, taking the
 routed total to 34. The twelve are requirements analysis, PRD creation,
 architecture design, architecture review, database migration, API contract design,
 security assessment, enterprise feature development, enterprise bug fix,
@@ -124,13 +124,14 @@ management.
 cross-service feature, enterprise bug fix, small refactor, investigation only,
 production incident, and schema change. Two rules from A govern them. Workflow
 length matches the task, so a chain is the longest one the task needs rather than
-the longest one available. And a review step joins a chain only when the
-governance policy requires it for that change type.
+the longest one available. And a governance review joins a chain only when the
+policy requires it for that change type. The engine's own `review` step, which
+every code change gets, is separate.
 
 `scripts/selftest.py` asserts that every playbook a chain names folds to a real
 file, so a chain cannot rot into a route to nowhere.
 
-## Layer 5, the specialist agents
+## Layer 5, the specialist guides and the seats
 
 One page per field under `skills/specialist-guides/guides/`, and eleven seats that
 can be handed any of them.
@@ -146,11 +147,13 @@ can be handed any of them.
 **Two invariants from A** hold for every seat. An agent never controls the overall
 workflow and never self-approves: the reviewing seats deny `Write` and `Edit`, only
 `{{estack:ns}}:poteto-agent` can dispatch, and every seat reports the model it ran on so an
-independence check can be verified after the fact. And concurrency is the orchestrator's
+independence check can be verified after the fact. In an estack repository the engine also refuses a
+review from the session that runs the task and from an agent that edited or committed in its
+worktree. And concurrency is the orchestrator's
 decision, never the agent's, which is why worktrees come from the engine (or the dispatcher's `isolation: "worktree"` outside an estack repository) and nothing inside a seat decides what runs beside it.
 
 A also names a skills library and engineering tool integrations at this layer. The
-skills library is the 60 skills this plugin already ships. The tool integrations
+skills library is the 65 skills this plugin already ships. The tool integrations
 are documented rather than built, for the `mcpServers` reason given under Layer 2.
 
 ## Layer 6, the delivery pipeline
@@ -183,13 +186,13 @@ otherwise.
 
 ## What is verified and what is not
 
-`scripts/selftest.py` asserts statically that all 34 playbooks resolve, that all
-18 `ent-` seats are reachable from a playbook or the seat rule, that every
-playbook a composition chain names exists, and that every agent's frontmatter is
-conformant. `scripts/selftest.sh` drives the real hook entry point against a
-scratch repository.
+`scripts/selftest.py` asserts statically that all 34 playbooks resolve, that a
+playbook or a skill names each of the 11 seats, that a playbook names each of
+the 12 guides, that every playbook a composition chain names exists, and that
+every agent's frontmatter is conformant. `scripts/selftest.sh` drives the real
+hook entry point against a scratch repository.
 
-Nothing here proves that Claude Code dispatches an `ent-` seat at runtime. The static
-checks and `claude plugin validate` pass, but no live session has dispatched one,
-so the enterprise roster has never been observed running. That gap is recorded in [COMPATIBILITY.md](../COMPATIBILITY.md)
+Nothing here proves that Claude Code dispatches a seat at runtime. The static
+checks and `claude plugin validate` pass, but no live session has been observed
+running an enterprise playbook. That gap is recorded in [COMPATIBILITY.md](../COMPATIBILITY.md)
 alongside the four missing views.

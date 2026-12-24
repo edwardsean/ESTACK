@@ -17,7 +17,7 @@ This skill loads on demand by its description, so the catalog costs nothing on t
 | Verification | `estack:estack-verifier` | swarm workers, proving a PR before it lands, checking a claimed fix | `sonnet` | high |
 | Read-only understanding | `estack:estack-explorer` | how does X work, why was X built this way, investigation playbooks | `haiku` | medium |
 | Mechanical bulk edits | `estack:estack-mechanic` | renames, codemod sweeps, edits that need no design judgment | `sonnet` | medium |
-| Independent code review | `estack:estack-code-reviewer` | a diff it did not write, read-only. Risky changes need it before their PR closes | `opus` | xhigh |
+| Independent code review | `estack:estack-code-reviewer` | a diff it did not write, read-only. Every code change needs its review before the task closes | `opus` | xhigh |
 | Comment review | `estack:comment-sicko` | the comment pass behind `/no-comments` | `sonnet` | high |
 
 ## Rules for picking a seat
@@ -27,7 +27,7 @@ This skill loads on demand by its description, so the catalog costs nothing on t
 - The verifier is never the author. A seat that wrote the change does not prove it.
 - `estack:estack-judge`, `estack:estack-explorer`, `estack:estack-code-reviewer` and `estack:comment-sicko` are read-only. Do not ask them to fix anything.
 - A seat has no `tools:` list. It inherits this session's tools, the engine's included, minus its `disallowedTools`: `AskUserQuestion` for every seat, `Agent` for every seat but `estack:poteto-agent`, `Write`, `Edit` and `NotebookEdit` for the reviewing seats, and whatever else it never had.
-- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records `reuse_check`, its commits and its `test` run. A verifier or reviewer runs `run_check` with `verify` and records `review`. The orchestrator records `plan` or `reproduce`, `merge` and `pr`. The brief gives each its task id. A `quick` task (the light path in poteto-mode) has only `verify` and `pr`: focused tests while working, then one `run_check` `verify`.
+- In an estack repository every seat can call the sixteen engine tools (`mcp__plugin_estack_estack__<name>`, with `ToolSearch` to load them). The engine refuses `start_task`, `plan_tasks`, `accept_overlap`, `allow_edit` and `withdraw_task` to a subagent with `OWNER_ONLY`, so only the orchestrator runs those. A worker records `reuse_check`, its commits and its `test` run. A verifier or reviewer runs `run_check` with `verify` and records `review`, naming the commit it read. The engine refuses a review from the session that runs the task and from an agent that edited or committed in its worktree. The orchestrator records `plan` or `reproduce`, `merge` and `pr`. The brief gives each its task id. A `quick` task (the light path in poteto-mode) has only `verify` and `pr`, and a `review` between them when it changes code: focused tests while working, then one `run_check` `verify`.
 - A field of work is a guide, not a seat. Name the one the job needs from `skills/specialist-guides/SKILL.md` in the brief.
 - Every seat reports the model it ran on in its first line. Cite that in your summary rather than the configured default.
 

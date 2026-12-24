@@ -34,8 +34,7 @@ estack-judge: sonnet high
 
 The seats survive from the Qoder edition, which needed one agent per model,
 because each one also carries a contract: `Write` and `Edit` denied for a reviewer,
-`disallowedTools: [Agent]` for every
-enterprise seat. Panel width is still three seats, and because the model is a
+`Agent` denied for every seat but `estack:poteto-agent`. Panel width is still three seats, and because the model is a
 call parameter a dispatcher can also run one seat twice on two models.
 
 ## The seats
@@ -53,7 +52,7 @@ call parameter a dispatcher can also run one seat twice on two models.
 | `estack:estack-mechanic` | Mechanical bulk edits | `sonnet` | `medium` | yes | workspace |
 | `estack:comment-sicko` | Comment review | `sonnet` | `high` | no | workspace |
 
-The three read-only seats have no `Write` or `Edit` in their `tools` list, and
+The three read-only seats deny `Write` and `Edit` in `disallowedTools`, and
 the `Agent` tool has no per-call readonly flag, so the restriction lives in the
 agent definition and cannot be relaxed at dispatch time.
 
@@ -203,4 +202,4 @@ looks like configuration. `scripts/selftest.py` fails on any of them.
 - [Setup walkthrough](./guide/01-setup.md) for the guided version of all this
 - [skills/estack-seats/SKILL.md](../skills/estack-seats/SKILL.md) for the seat catalog and the dispatch rule
 - [skills/specialist-guides/SKILL.md](../skills/specialist-guides/SKILL.md) for the specialist guides and the seat each usually goes to
-- [ENTERPRISE-ARCHITECTURE.md](./ENTERPRISE-ARCHITECTURE.md) for the six-layer design the roster came from
+- [ENTERPRISE-ARCHITECTURE.md](./ENTERPRISE-ARCHITECTURE.md) for the six-layer design the guides came from

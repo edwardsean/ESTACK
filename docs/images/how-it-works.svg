@@ -81,18 +81,18 @@
   <rect x="50" y="674" width="900" height="200" rx="14" fill="#f1faf1" stroke="#3c9a4a" stroke-width="2"/>
   <text x="500" y="700" text-anchor="middle" class="h" style="fill:#1c5d27">Seats: subagents, each with its own model, effort, and tools</text>
   <rect x="70" y="714" width="420" height="145" rx="10" fill="#fff" stroke="#3c9a4a"/>
-  <text x="280" y="740" text-anchor="middle" class="t b">core (10 seats)</text>
+  <text x="280" y="740" text-anchor="middle" class="t b">11 seats</text>
   <text x="280" y="766" text-anchor="middle" class="t">architect · poteto-agent · mechanic</text>
   <text x="280" y="790" text-anchor="middle" class="t">explorer · comment-sicko</text>
   <text x="280" y="814" text-anchor="middle" class="t">panel 1 · panel 2 · panel 3 · judge</text>
-  <text x="280" y="838" text-anchor="middle" class="t">verifier</text>
+  <text x="280" y="838" text-anchor="middle" class="t">verifier · code reviewer</text>
   <rect x="510" y="714" width="420" height="145" rx="10" fill="#fff" stroke="#3c9a4a"/>
-  <text x="720" y="740" text-anchor="middle" class="t b">Enterprise (18 seats, 5 families)</text>
-  <text x="530" y="764" class="s"><tspan font-weight="700" fill="#1a202c">Product:</tspan> product analyst, business analyst, PRD</text>
-  <text x="530" y="785" class="s"><tspan font-weight="700" fill="#1a202c">Architecture:</tspan> system, API, database architect</text>
-  <text x="530" y="806" class="s"><tspan font-weight="700" fill="#1a202c">Engineering:</tspan> backend, frontend, mobile, DB, integration</text>
-  <text x="530" y="827" class="s"><tspan font-weight="700" fill="#1a202c">Quality:</tspan> QA, security, code review, performance</text>
-  <text x="530" y="848" class="s"><tspan font-weight="700" fill="#1a202c">Infra:</tspan> DevOps, SRE, observability</text>
+  <text x="720" y="740" text-anchor="middle" class="t b">12 specialist guides, read by whoever does the work</text>
+  <text x="530" y="764" class="s"><tspan font-weight="700" fill="#1a202c">Product:</tspan> requirements</text>
+  <text x="530" y="785" class="s"><tspan font-weight="700" fill="#1a202c">Architecture:</tspan> system design, API contracts, database</text>
+  <text x="530" y="806" class="s"><tspan font-weight="700" fill="#1a202c">Engineering:</tspan> frontend, mobile, integration</text>
+  <text x="530" y="827" class="s"><tspan font-weight="700" fill="#1a202c">Quality:</tspan> testing, security, performance</text>
+  <text x="530" y="848" class="s"><tspan font-weight="700" fill="#1a202c">Infra:</tspan> operations, observability</text>
 
   <path d="M500,874 V906" class="ln" marker-end="url(#a)"/>
 
@@ -100,7 +100,7 @@
   <rect x="150" y="910" width="700" height="84" rx="10" fill="#f5f0ff" stroke="#7a55c7" stroke-width="2"/>
   <text x="500" y="936" text-anchor="middle" class="t b">Prove each step, recorded by the engine</text>
   <text x="500" y="958" text-anchor="middle" class="s">commit made after the task started · engine runs test and verify itself</text>
-  <text x="500" y="978" text-anchor="middle" class="s">review by a different agent than the author · can't end a turn with unrecorded commits</text>
+  <text x="500" y="978" text-anchor="middle" class="s">review by an agent with no hand in the change · can't end a turn with unrecorded commits</text>
 
   <!-- fail loop -->
   <path d="M150,952 H25 V167 H196" stroke="#c84343" stroke-width="1.8" fill="none" stroke-dasharray="6 4" marker-end="url(#r)"/>
@@ -109,19 +109,21 @@
   <path d="M500,994 V1036" class="ln" marker-end="url(#a)"/>
   <text x="510" y="1020" class="l">passes</text>
 
-  <rect x="300" y="1040" width="400" height="50" rx="10" fill="#fff" stroke="#4a5568" stroke-width="1.6"/>
-  <text x="500" y="1070" text-anchor="middle" class="t b">Open PR, babysit CI and review comments</text>
-  <path d="M500,1090 V1126" class="ln" marker-end="url(#a)"/>
-
   <!-- Push gate -->
-  <polygon points="300,1130 700,1130 740,1170 700,1210 300,1210 260,1170" fill="#fdecec" stroke="#c84343" stroke-width="2"/>
-  <text x="500" y="1162" text-anchor="middle" class="t b">Push gate: verify evidence + your approval</text>
-  <text x="500" y="1184" text-anchor="middle" class="s">Claude Code hook and git pre-push hook · workers never push</text>
+  <polygon points="300,1040 700,1040 740,1080 700,1120 300,1120 260,1080" fill="#fdecec" stroke="#c84343" stroke-width="2"/>
+  <text x="500" y="1066" text-anchor="middle" class="t b">Push gate: only the commit its verify passed on</text>
+  <text x="500" y="1086" text-anchor="middle" class="s">never into the default branch · workers never push</text>
+  <text x="500" y="1104" text-anchor="middle" class="s">Claude Code hook and git pre-push hook</text>
 
-  <path d="M330,1210 V1232 H210 V1256" class="ln" marker-end="url(#a)"/>
+  <path d="M330,1120 V1140 H210 V1256" class="ln" marker-end="url(#a)"/>
   <text x="220" y="1250" class="l">refused</text>
-  <path d="M670,1210 V1232 H750 V1256" class="ln" marker-end="url(#a)"/>
-  <text x="760" y="1250" class="l">you approve</text>
+  <path d="M670,1120 V1140 H750 V1160" class="ln" marker-end="url(#a)"/>
+  <text x="760" y="1156" class="l">allowed</text>
+
+  <rect x="560" y="1164" width="380" height="50" rx="10" fill="#fff" stroke="#4a5568" stroke-width="1.6"/>
+  <text x="750" y="1194" text-anchor="middle" class="t b">Open PR, babysit CI and review comments</text>
+  <path d="M750,1214 V1256" class="ln" marker-end="url(#a)"/>
+  <text x="760" y="1240" class="l">you approve</text>
 
   <rect x="60" y="1260" width="300" height="60" rx="10" fill="#fff" stroke="#c84343" stroke-width="1.6"/>
   <text x="210" y="1286" text-anchor="middle" class="t b">Stop and report</text>
@@ -129,7 +131,7 @@
 
   <rect x="560" y="1260" width="380" height="60" rx="10" fill="#f1faf1" stroke="#3c9a4a" stroke-width="1.6"/>
   <text x="750" y="1286" text-anchor="middle" class="t b">Merge and deploy</text>
-  <text x="750" y="1306" text-anchor="middle" class="s">by you or CI/CD, never by an agent</text>
+  <text x="750" y="1306" text-anchor="middle" class="s">by you or CI/CD, never by an agent alone</text>
 
   <path d="M750,1320 V1366" class="ln" marker-end="url(#a)"/>
   <rect x="560" y="1370" width="380" height="50" rx="10" fill="#fff" stroke="#3c9a4a" stroke-width="1.6"/>
@@ -170,5 +172,5 @@
   <path d="M800,383 H996" class="en" marker-end="url(#e)"/>
   <path d="M850,636 H996" class="en" marker-end="url(#e)"/>
   <path d="M850,952 H996" class="en" marker-end="url(#e)"/>
-  <path d="M740,1170 C 860,1170 900,1170 996,1170" class="en" marker-end="url(#e)"/>
+  <path d="M740,1080 H996" class="en" marker-end="url(#e)"/>
 </svg>

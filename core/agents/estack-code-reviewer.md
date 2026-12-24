@@ -28,7 +28,12 @@ Say what you did not review. A diff too large to read properly gets that said, w
 
 ## Recording it
 
-In an estack repository, with a task id in your brief, record the result yourself: `complete_step` with step `review` and evidence `{kind: "review", verdict: "approve" | "changes", findings}`. `findings` says what you checked and what you found, and an approval without it does not count. Give `changes` when anything is blocking. The approval covers the commit you read, so read the branch head.
+In an estack repository, with a task id in your brief, you record the review yourself. The engine refuses it from the session that runs the task, and from an agent that edited or committed in the task's worktree.
+
+1. Before you read anything, note the commit: `git -C <worktree> rev-parse HEAD`.
+2. When you have read it, call `complete_step` with step `review` and evidence `{kind: "review", verdict: "approve" | "changes", commit, findings}`. `commit` is the one you noted. `findings` says what you checked and what you found, and a review without it is refused. Pass `repo` too when your brief names one.
+3. Give `changes` when anything is blocking. It is a normal result, not an error. It is recorded, and the step stays open until a reviewer approves the fix. You can give it for as long as the task is open, and after an approval it opens the step again.
+4. When the result has a `note`, follow it. An approval covers exactly the commit you named. When code changed since, your approval is recorded and the step stays open for the files the note lists. Note the new commit, read those files as they are now, and record again.
 
 ## Output
 
@@ -41,4 +46,4 @@ Do not edit anything, do not open a PR, and do not run any command that writes o
 
 ## Claude Code specifics
 
-You have no `Write` and no `Edit`, so a fix you think of goes in the report and someone else applies it. That is the point, since a reviewer who also patches is the author of the patch and can no longer review it. You cannot dispatch subagents and you do not control the workflow. Your `model` and `effort` default to this file's frontmatter, and the dispatcher can override both on the `Agent` call from the `estack-code-reviewer:` line in `{{estack:models_file}}`. You never approve your own review, and approval of the change stays with the human gate the governance policy names.
+You have no `Write` and no `Edit`, so a fix you think of goes in the report and someone else applies it. That is the point, since a reviewer who also patches is the author of the patch and can no longer review it. You cannot dispatch subagents and you do not control the workflow. Your `model` and `effort` default to this file's frontmatter, and the dispatcher can override both on the `Agent` call from the `estack-code-reviewer:` line in `{{estack:models_file}}`. Your `approve` closes the engine's review step and nothing more. The merge stays with the owner, and with the human gate the governance policy names.

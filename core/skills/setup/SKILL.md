@@ -47,11 +47,11 @@ Do this before writing anything. The edit and shell-command hooks fail closed wh
 | `task_types` | The steps each kind of task goes through |
 | `protected_paths` | Paths nobody edits, such as `.env*` and the policy file itself |
 | `exempt_paths` | Paths editable with no task, such as markdown and `docs/` |
-| `review_paths` | Which code an agent other than its author must review. `["**"]`, the default, is all of it. List folders to review only those, or `[]` to turn it off. A change only to tests, prose or lockfiles never asks |
+| `review_paths` | Which code must be reviewed by an agent that had no hand in it. `["**"]`, the default, is all of it. List folders to review only those: a folder means everything below it. A single file or a pattern works too, and `[]` turns it off. Tests, prose (`.md`, `.rst`, `.txt`), images and lockfiles never need a review, but a `requirements.txt`, `constraints.txt` or `CMakeLists.txt` counts as code |
 | `commands.test`, `commands.verify` | What the engine itself runs for the test and verify steps. Set these to the real commands for this repository |
 | `commands.worktree_setup` | Optional. A command the engine runs in each new worktree, such as `npm ci`, so a worker starts with its dependencies installed |
 | `claims.exempt` | Paths that are never held by a task. The default covers `package.json` and the common lockfiles |
-| `handover.threshold`, `handover.window_tokens` | Optional. The engine suggests a handover once the session's context passes `threshold` (a fraction, default `0.5`) of `window_tokens` (default `200000`) |
+| `handover.threshold`, `handover.window_tokens` | Optional. The engine suggests a handover once the session's context passes `threshold` (a fraction, default `0.5`) of `window_tokens` (default `1000000`) |
 
 Parallel work puts worktrees under `.estack/worktrees/`. Tell the owner to exclude `.estack/` in any test runner or linter that scans the whole tree (for vitest, `exclude: [".estack/**"]`), or it will run the worktrees' copies too.
 
@@ -65,9 +65,9 @@ handover:
   window_tokens: 200000
 ```
 
-If the owner runs a model with a 1M-token context, set `window_tokens: 1000000`. Otherwise the percentage reads too high and the engine suggests a handover far too early.
+The default suits a model with a 1M-token context. If the owner runs a smaller one, set `window_tokens` to its size, as above. Otherwise the percentage reads too low and the engine suggests a handover too late or never.
 
-Show the pattern list for each action class and invite edits. The deploy and migration patterns are the least portable part of this design because every team names those commands differently. The defaults match command forms (`gh workflow run`, `wrangler deploy`, `npm publish`, `terraform apply`, `prisma migrate deploy`, and so on), so a team that releases through its own script name needs to add that pattern. Look for one yourself first, in the workflows, the scripts folder and the README. Local dev migrations such as `prisma migrate dev` stay ungated. Offer to add or narrow any pattern the user thinks will miss or misfire.
+Show the pattern list for each action class and invite edits. The deploy and migration patterns are the least portable part of this design because every team names those commands differently. The defaults match the common tools (`gh workflow run`, `wrangler deploy`, `npm publish`, `terraform apply`, `prisma migrate deploy`, and so on) and deploy scripts (`npm run deploy`, `make deploy`, `./scripts/deploy-prod.sh`), so a team that releases through a script with another name needs to add that pattern. Look for one yourself first, in the workflows, the scripts folder and the README. Local dev migrations such as `prisma migrate dev` stay ungated. Offer to add or narrow any pattern the user thinks will miss or misfire.
 
 Read-only commands are deliberately absent. `kubectl get`, `git status`, and `terraform plan` are not gated, because a gate that fires on reading is a gate people turn off within a week.
 
@@ -193,7 +193,7 @@ Two limits to state plainly. This indexes; it does not import. A company wiki, a
 
 The governance policy says which change types need which review, and the orchestrator resolves it into named steps on the plan before it delegates anything. A review discovered after the work is done is a review that gets skipped.
 
-Write `.claude/enterprise/governance.json`. Ask the user which change types matter to them and what each one needs, offering the shape below as a starting point rather than a policy.
+Write `.claude/enterprise/governance.json`. Ask the user which change types matter to them and what each one needs, offering the shape below as a starting point rather than a policy. When the file is already there and its `reviews` name seats starting with `ent-`, those seats no longer exist: replace the `reviews` block with the one below and keep the change types.
 
 ```json
 {
@@ -273,4 +273,4 @@ Tell the user what was written and what each file does, keeping enforcement and 
 
 ## Turning it off
 
-Delete `.estack/policy.yaml` and the hooks go dormant, exiting on a single file test without starting Node. The git hooks stay in `.git/hooks` until removed, and they too do nothing without a policy. An absent knowledge index makes the orchestrator report that it has no store rather than inventing one, and an absent governance policy makes it attach no review steps and say so. To keep the file and relax a rule, move the action between `auto`, `ask` and `deny` in the policy.
+Delete `.estack/policy.yaml` and the hooks go dormant, exiting on a single file test without starting Node. The git hooks stay in `.git/hooks` until removed, and they too do nothing without a policy. An absent knowledge index makes the orchestrator report that it has no store rather than inventing one, and an absent governance policy makes it attach no governance reviews and say so. To keep the file and relax a rule, move the action between `auto`, `ask` and `deny` in the policy.

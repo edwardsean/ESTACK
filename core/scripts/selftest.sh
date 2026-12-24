@@ -38,7 +38,7 @@ echo "plugin: $ROOT"
 
 section "1. static conformance (scripts/selftest.py)"
 if python3 scripts/selftest.py; then
-  pass "manifest, frontmatter, links, seats, playbooks, enterprise roster, workflow, hooks, gate"
+  pass "manifest, frontmatter, links, seats, playbooks, specialist guides, workflow, hooks, gate"
 else
   fail "scripts/selftest.py reported failures above"
 fi

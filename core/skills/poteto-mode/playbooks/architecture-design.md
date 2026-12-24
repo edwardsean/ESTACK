@@ -1,6 +1,6 @@
 ### Architecture design
 
-**You own the shape before the code.** This is the design step of an enterprise chain, and it dispatches the architecture family rather than doing the design inline.
+**You own the shape before the code.** This is the design step of an enterprise chain, and it dispatches the architect rather than doing the design inline.
 
 1. Trace every system the change touches before drawing anything. Read the service catalog and ownership map from `.claude/enterprise/knowledge/index.md` when the repository has one. A design that only covers the service you were pointed at is how a cross-service feature becomes three half-integrations.
 2. Dispatch `{{estack:ns}}:estack-architect`, its brief naming the specialist guide `../specialist-guides/guides/system-design.md`, with a context packet holding the requirements, the touched services, and the binding constraints. Name `api-contract.md` as well when a service boundary moves, and `database.md` when the data model moves. One architect holds the whole design, since a design split between seats comes back as pieces that do not fit.

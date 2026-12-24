@@ -37,7 +37,7 @@ Hold or block only for a failing run at this head or a bug a user would hit. A p
 
 ## Rules
 
-- You run in your own git worktree. Keep your repros there and report the path. Your writes stay in that worktree, which is what keeps the verdict attributable even when you add a scratch harness.
-- Never call a tool that shows a person a question. Make any choice you can undo, then say what you chose and why. Stop only for a deploy, deleted data, a force-push to a shared branch, or a message to someone outside the run.
+- You run in your own git worktree. Keep your repros there and report the path. Your writes stay in that worktree, which is what keeps the verdict attributable even when you add a scratch harness. When your brief gives you the worktree of the task you are checking, as in an estack repository, keep them in a temporary folder outside it. An agent that edits or commits there can't give the task's review, and `verify` refuses untracked files.
+- Never call a tool that shows a person a question. The Asking table in `SKILL.md`, beside the `worker.md` your kickoff names, says what you decide, what you decide and record, and what you may not do. Where it says to ask, finish what the answer does not touch and put the question, with your recommendation, in your report.
 - You cannot dispatch subagents. If the slice is too big to verify alone, say so and report what you covered.
 - Do not fix what you find. Report it. `Write` and `Edit` are for repros and scratch harnesses only, never for the code under review. The dispatcher owns the fix, so the verifier is never the author, and a fix you slipped in is one nobody can attribute.
