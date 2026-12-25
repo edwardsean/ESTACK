@@ -86,17 +86,19 @@ export type CommandVerdict =
 
 type Deny = Extract<CommandVerdict, { kind: "deny" }>;
 
+const SETTINGS_WHY = "a line in it switches every estack check off; read it with the Read tool and change it with the Edit tool";
 /**
  * The built-in denials as text patterns, matched (case-insensitive) only against the text of a command the parser can't
  * follow (readCommand): there a mention is enough, as before spec 17.7. Every command it can follow meets the word
  * rules (builtinWordDeny) instead.
  */
-export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
+export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string; why?: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
   { action: "engine_state", pattern: "*.estack/policy.yaml*" },
   // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
   { action: "workspace_marker", pattern: "*.estack-w*" },
+  { action: "claude_settings", pattern: "*.claude/settings*.json*", why: SETTINGS_WHY },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -120,7 +122,7 @@ const HARDCODED_TESTS = HARDCODED_DENY.map((h) => ({ ...h, test: commandGlob(`*$
 function builtinTextDeny(text: string): Deny | null {
   const forms = [text, normaliseCommand(text)];
   for (const h of HARDCODED_TESTS) {
-    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true, ...(h.why ? { why: h.why } : {}) };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
@@ -1426,18 +1428,21 @@ const DB_FILES = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"
 
 /**
  * Which of the engine's own files a word names, resolved in `dir`: `state` (.estack/state.db*), `policy`
- * (.estack/policy.yaml), `marker` (.estack-workspace.yaml) or `folder` (.estack itself), or null. A glob counts when it
+ * (.estack/policy.yaml), `marker` (.estack-workspace.yaml) or `folder` (.estack itself), or null; and `settings`, Claude
+ * Code's own (.claude/settings.json and settings.local.json), where one line switches the hooks off. A glob counts when it
  * can reach one (a dot name only by a glob that starts with `.`, as the shell globs), and a variable as the folder
  * (`$D/state.db`) can be .estack (ruling R8). Nothing under .estack/worktrees/, a worker's working copy, counts.
  */
-function engineFile(dir: string, word: string): "state" | "policy" | "marker" | "folder" | null {
+function engineFile(dir: string, word: string): "state" | "policy" | "marker" | "folder" | "settings" | null {
   const p = resolve(dir, word);
-  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
+  if (!/\.estack|\.claude|[*?$]/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob: string, ...names: string[]) => {
     const re = pathGlob(glob, true);
     return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
   };
+  if (reaches(basename(dirname(p)), ".claude") && reaches(base, "settings.json", "settings.local.json")) return "settings";
+  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
   if (reaches(base, ".estack")) return "folder";
   const folder = basename(dirname(p));
@@ -1469,6 +1474,10 @@ function engineFilesDeny(s: Segment, run: number, git: GitCall | null): Deny | n
       const f = name === "" ? null : engineFile(dir, name);
       if (f === "folder" && redirect === null && ["rm", "rmdir", "mv"].includes(program)) return hard("engine_state", `${program} .estack`);
       if (f === null || f === "folder" || (reads && redirect === null)) continue;
+      if (f === "settings") {
+        if (redirect === null && git?.sub === "add") continue;
+        return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
+      }
       if (f === "marker") return hard("workspace_marker", "*.estack-w*");
       return hard("engine_state", f === "state" ? "*.estack/state.db*" : ".estack/policy.yaml");
     }
@@ -1483,8 +1492,9 @@ export function pathMatches(relPath: string, pattern: string): boolean {
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
 
+/** In any letter case: a disk that doesn't tell `.ENV` from `.env` would open the same file. */
 export function isProtected(relPath: string, policy: Policy): boolean {
-  return policy.protected_paths.some((p) => pathMatches(relPath, p));
+  return policy.protected_paths.some((p) => pathMatches(relPath.toLowerCase(), p.toLowerCase()));
 }
 
 export function isExempt(relPath: string, policy: Policy): boolean {

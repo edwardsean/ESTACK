@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkEdit, heldMessage } from "./claims";
 import { contextRatio } from "./context";
@@ -129,14 +129,15 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync(common.stdout.trim());
-    const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
+    // A disk that doesn't tell .GIT from .git opens the same folder under either name.
+    const inGit = `${abs}${sep}`.toLowerCase().startsWith(`${commonReal}${sep}`.toLowerCase());
     const path = relative(e.repo.root, abs).split(sep).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative(worktree, abs).split(sep).join("/");
   if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  if (/^\.git(\/|$)/i.test(rel)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
@@ -401,6 +402,28 @@ const nestedMarker = (folder: string, root: string) =>
   `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
 
+const HOOKS_OWNERS = "disableAllHooks switches off every estack check, so only the owner sets it, in an editor of their own";
+/** Claude Code's own settings, in a project or the owner's home. */
+const SETTINGS_FILE = /(^|\/)\.claude\/settings(\.local)?\.json$/i;
+
+/** Whether a file tool's call would leave Claude Code's hooks switched off in one of those files. */
+function switchesHooksOff(ev: HookEvent): boolean {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  const file = resolveReal(ev.cwd, raw), input = ev.tool_input ?? {};
+  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file)) return false;
+  let text = "";
+  if (typeof input.content === "string") text = input.content;
+  else {
+    try { text = readFileSync(file, "utf8"); } catch { /* a new file */ }
+    const edits = (Array.isArray(input.edits) ? input.edits : [input]) as { old_string?: unknown; new_string?: unknown; replace_all?: unknown }[];
+    for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text = replace_all === true && a !== "" ? text.split(a).join(b) : text.replace(a, () => b);
+  }
+  // A file with comments doesn't parse, so its text is searched instead.
+  try { const v = (JSON.parse(text) as { disableAllHooks?: unknown } | null)?.disableAllHooks; return v !== undefined && v !== false; }
+  catch { return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text); }
+}
+
 /** Whether a file tool's path is a workspace marker, by its name or (through a symlink) the file it reaches. */
 function isMarker(ev: HookEvent): boolean {
   const raw = editedFile(ev);
@@ -608,7 +631,7 @@ function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): Hoo
 export function preToolUse(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const tool = ev.tool_name ?? "";
   // The marker decides which sessions a workspace covers, so only the owner makes or changes it (R28).
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : switchesHooksOff(ev) ? deny(HOOKS_OWNERS) : routeEdit(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {

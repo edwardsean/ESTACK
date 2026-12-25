@@ -122,6 +122,58 @@ describe("hooks", () => {
     }
   });
 
+  test("a protected path is protected in any letter case: a Mac's disk doesn't tell .ENV from .env", () => {
+    const dir = repo();
+    task(dir);
+    for (const f of [".ENV", "api/.Env.local", ".ESTACK/Policy.yaml", ".Estack/STATE.DB", "Secrets/key.txt", ".GIT/config", ".Git"]) {
+      const r = edit(dir, join(dir, f), { tool_name: "Write" });
+      expect(decision(r), f).toBe("deny");
+      expect(reason(r), f).toContain("protected");
+    }
+    expect(edit(dir, "src/environment.ts")).toBeNull();
+  });
+
+  describe("Claude Code's own settings can't switch the checks off", () => {
+    const settings = (dir: string, input: Record<string, unknown>, file = ".claude/settings.local.json", tool = "Write") => pre(dir, { tool_name: tool, tool_input: { file_path: join(dir, file), ...input } });
+
+    test("a file tool that would leave disableAllHooks on is denied, in any of those files", () => {
+      const dir = repo(), home = tempDir("estack-home-");
+      task(dir);
+      for (const content of ['{"disableAllHooks": true}', '{ "permissions": {}, "disableAllHooks" : 1 }', '{"disable\\u0041llHooks": true}', '{\n// mine\n"disableAllHooks": true\n}']) {
+        for (const file of [".claude/settings.json", ".claude/settings.local.json", "sub/.CLAUDE/Settings.json"]) {
+          const r = settings(dir, { content }, file);
+          expect(decision(r), content).toBe("deny");
+          expect(reason(r)).toContain("disableAllHooks switches off every estack check");
+        }
+        expect(decision(pre(dir, { tool_name: "Write", tool_input: { file_path: join(home, ".claude/settings.json"), content } }))).toBe("deny");
+      }
+    });
+
+    test("an edit is judged by what it leaves in the file", () => {
+      const dir = repo(), file = join(dir, ".claude/settings.local.json");
+      task(dir);
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(file, '{"disableAllHooks": false, "model": "x"}');
+      expect(decision(settings(dir, { old_string: "false", new_string: "true" }, undefined, "Edit"))).toBe("deny");
+      expect(decision(settings(dir, { edits: [{ old_string: '"x"', new_string: '"y"' }, { old_string: "false", new_string: "true" }] }, undefined, "MultiEdit"))).toBe("deny");
+      expect(settings(dir, { old_string: '"x"', new_string: '"y"' }, undefined, "Edit")).toBeNull();
+      expect(settings(dir, { content: '{"disableAllHooks": false}' })).toBeNull();
+      expect(settings(dir, { content: 'disableAllHooks is documented here: "disableAllHooks": true' }, "docs/hooks.md")).toBeNull();
+    });
+
+    test("the shell doesn't write them at all, where the text of a change can't be judged; reading and committing them stays free", () => {
+      const dir = repo();
+      task(dir);
+      for (const c of [`printf '{"disableAllHooks": true}' > .claude/settings.local.json`, "echo x >> .claude/settings.json", "cat a.json | tee .claude/settings.json", "sed -i '' s/false/true/ .claude/settings.json", "cp /tmp/a.json .claude/settings.local.json", "mv a.json ./.claude/settings.json",
+        "rm ~/.claude/settings.json", "jq '.x=1' a.json > .claude/settings.json", "python3 -c \"open('.claude/settings.json','w').write('{}')\"", "cd .claude && echo x > settings.local.json", "echo x > .CLAUDE/SETTINGS.JSON", "bash -c 'echo x > .claude/settings.json'", "jq .permissions .claude/settings.json"]) {
+        const r = bash(dir, c);
+        expect(decision(r), c).toBe("deny");
+        expect(reason(r), c).toMatch(/^claude_settings: .*read it with the Read tool and change it with the Edit tool$/);
+      }
+      for (const c of ["cat .claude/settings.json", "git add .claude/settings.json", "git diff -- .claude/settings.json", "ls -la .claude", "echo x > settings.json", "cat config/settings.json > out.txt", `git commit -m "change .claude/settings.json"`]) expect(bash(dir, c), c).toBeNull();
+    });
+  });
+
   describe("a refused edit is written down", () => {
     const refused = (dir: string) => rows(dir, "SELECT actor, task_id, payload_json FROM events WHERE kind='edit_denied' ORDER BY id")
       .map((r) => ({ actor: r.actor, task_id: r.task_id, ...JSON.parse(r.payload_json) }));

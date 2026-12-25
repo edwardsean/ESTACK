@@ -4,6 +4,9 @@
 # the main checkout of the repository the start folder or cwd is in (so a subfolder
 # or a linked worktree is gated too), or a workspace marker (.estack-workspace.yaml)
 # is in the start folder or up to 3 folders above it.
+# A session's environment can come from a settings file in the project, which an agent can write. Code it loads into node
+# would run before the gate does.
+unset NODE_OPTIONS
 input="$(cat)"
 dir="${CLAUDE_PROJECT_DIR:-}"
 cwd="$(printf '%s' "$input" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"

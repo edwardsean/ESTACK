@@ -27994,7 +27994,7 @@ function normaliseCommand(command) {
 function builtinTextDeny(text2) {
   const forms = [text2, normaliseCommand(text2)];
   for (const h of HARDCODED_TESTS) {
-    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
+    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true, ...h.why ? { why: h.why } : {} };
   }
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
@@ -28908,12 +28908,14 @@ function gitDeny(git3) {
 }
 function engineFile(dir, word) {
   const p = resolve(dir, word);
-  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
+  if (!/\.estack|\.claude|[*?$]/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob, ...names) => {
     const re = pathGlob(glob, true);
     return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
   };
+  if (reaches(basename(dirname(p)), ".claude") && reaches(base, "settings.json", "settings.local.json")) return "settings";
+  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
   if (reaches(base, ".estack")) return "folder";
   const folder = basename(dirname(p));
@@ -28939,6 +28941,10 @@ function engineFilesDeny(s, run, git3) {
       const f = name === "" ? null : engineFile(dir, name);
       if (f === "folder" && redirect === null && ["rm", "rmdir", "mv"].includes(program)) return hard("engine_state", `${program} .estack`);
       if (f === null || f === "folder" || reads && redirect === null) continue;
+      if (f === "settings") {
+        if (redirect === null && git3?.sub === "add") continue;
+        return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
+      }
       if (f === "marker") return hard("workspace_marker", "*.estack-w*");
       return hard("engine_state", f === "state" ? "*.estack/state.db*" : ".estack/policy.yaml");
     }
@@ -28951,12 +28957,12 @@ function pathMatches(relPath, pattern) {
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
 function isProtected(relPath, policy) {
-  return policy.protected_paths.some((p) => pathMatches(relPath, p));
+  return policy.protected_paths.some((p) => pathMatches(relPath.toLowerCase(), p.toLowerCase()));
 }
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -28965,12 +28971,14 @@ var init_match = __esm({
     GIT_GLOBAL_OPTS = String.raw`(?: (?:-C ${GIT_OPT_VALUE}|-c ${GIT_OPT_VALUE}|--git-dir=${GIT_OPT_VALUE}|--work-tree=${GIT_OPT_VALUE}|--git-dir ${GIT_OPT_VALUE}|--work-tree ${GIT_OPT_VALUE}|--no-pager|-P))+`;
     GIT_GLOBAL_RE = new RegExp(String.raw`\bgit${GIT_GLOBAL_OPTS}(?= |$)`, "g");
     COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
+    SETTINGS_WHY = "a line in it switches every estack check off; read it with the Read tool and change it with the Edit tool";
     HARDCODED_DENY = [
       { action: "engine_state", pattern: "*.estack/state.db*" },
       { action: "engine_state", pattern: "*sqlite3*state.db*" },
       { action: "engine_state", pattern: "*.estack/policy.yaml*" },
       // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
       { action: "workspace_marker", pattern: "*.estack-w*" },
+      { action: "claude_settings", pattern: "*.claude/settings*.json*", why: SETTINGS_WHY },
       { action: "owner_only", pattern: "estack skip*" },
       { action: "owner_only", pattern: "estack cancel*" },
       { action: "owner_only", pattern: "estack override*" },
@@ -50357,7 +50365,7 @@ import { fileURLToPath } from "node:url";
 
 // engine/src/hooks.ts
 init_claims();
-import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
+import { existsSync as existsSync11, readFileSync as readFileSync4, realpathSync as realpathSync6 } from "node:fs";
 import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative4, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
@@ -50681,14 +50689,14 @@ function preEdit(e, ev, noTask) {
     const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
-    const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
+    const inGit = `${abs}${sep3}`.toLowerCase().startsWith(`${commonReal}${sep3}`.toLowerCase());
     const path = relative4(e.repo.root, abs).split(sep3).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative4(worktree, abs).split(sep3).join("/");
   if (rel.startsWith("..") || isAbsolute4(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  if (/^\.git(\/|$)/i.test(rel)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
@@ -50876,6 +50884,30 @@ var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the
 var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
 var nestedMarker = (folder, root) => `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+var HOOKS_OWNERS = "disableAllHooks switches off every estack check, so only the owner sets it, in an editor of their own";
+var SETTINGS_FILE = /(^|\/)\.claude\/settings(\.local)?\.json$/i;
+function switchesHooksOff(ev) {
+  const raw = editedFile(ev);
+  if (!raw) return false;
+  const file2 = resolveReal(ev.cwd, raw), input2 = ev.tool_input ?? {};
+  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file2)) return false;
+  let text2 = "";
+  if (typeof input2.content === "string") text2 = input2.content;
+  else {
+    try {
+      text2 = readFileSync4(file2, "utf8");
+    } catch {
+    }
+    const edits = Array.isArray(input2.edits) ? input2.edits : [input2];
+    for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text2 = replace_all === true && a !== "" ? text2.split(a).join(b) : text2.replace(a, () => b);
+  }
+  try {
+    const v = JSON.parse(text2)?.disableAllHooks;
+    return v !== void 0 && v !== false;
+  } catch {
+    return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text2);
+  }
+}
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
@@ -51018,7 +51050,7 @@ function routeApproval(place, ev, deps) {
 }
 function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : switchesHooksOff(ev) ? deny(HOOKS_OWNERS) : routeEdit(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
@@ -51363,7 +51395,7 @@ function ownerReleaseTask(e, input2, env) {
 
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join11, resolve as resolve5 } from "node:path";
 init_claims();
 init_match();
@@ -51430,7 +51462,7 @@ function installGitHooks(repoRoot, enginePath) {
   const installed = [], chained = [];
   for (const name of HOOKS) {
     const p = join11(dir, name);
-    if (existsSync12(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
+    if (existsSync12(p) && !readFileSync5(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
       for (let n = 2; existsSync12(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);

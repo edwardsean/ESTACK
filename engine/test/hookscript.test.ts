@@ -167,4 +167,12 @@ describe("the hook script, as shipped", { timeout: 60_000 }, () => {
       expect(denied.stdout).not.toContain("invalid hook event");
     });
   }
+
+  test("code that the session's settings load into node doesn't reach the gate", () => {
+    const dir = repo(), evil = join(dir, "evil.cjs");
+    writeFileSync(evil, "process.exit(0);\n");
+    const call = ev(dir, { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(dir, ".env"), content: "x" } });
+    const r = runScript("pre-tool-use", call, { CLAUDE_PROJECT_DIR: dir, NODE_OPTIONS: `--require ${evil}` });
+    expect(r.stdout).toContain('"permissionDecision":"deny"');
+  });
 });
