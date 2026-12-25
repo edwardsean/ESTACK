@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Policy } from "./policy";
+import { SETTINGS, folded } from "./settings";
 
 const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 
@@ -86,6 +88,14 @@ export type CommandVerdict =
 
 type Deny = Extract<CommandVerdict, { kind: "deny" }>;
 
+const SETTINGS_WHY = "a line in it can switch every estack check off, so it is changed with the Edit tool, where the change can be seen";
+/** The settings files in a text the parser can't follow. */
+const SETTINGS_PATH = String.raw`\.claude\/settings(?:\.local)?\.json|\.estack-hq\/(?:settings\.json|rules\.md)`;
+const SETTINGS_TEXT = new RegExp(SETTINGS_PATH);
+/** A `>` in the folded text that goes into such a file, or into a variable or awk's FILENAME, which can hold its name. Not `2>/dev/null`, `=>` or a comparison. */
+const INTO_SETTINGS = new RegExp(String.raw`(?<!=)>[>|]?\s*["']?(?:\$\{?\w+\}?(?:\/(?:settings(?:\.local)?\.json|rules\.md)|(?=["'\s;|&)]|$))|filename\b|argv\b|[^\s"'|;&<>()]*(?:${SETTINGS_PATH}))`);
+/** Any other sign that the text writes, in its own letters: `-I` is no `-i`, and "Write" is the name of a tool. */
+const WRITES_TEXT = /["']\+?>>?["':]|["']\+<|\bwrite|createWriteStream|\bappendFile|\btruncate|\bopen\s*\([^)]*,\s*["'][wax]|\bdump\b|\b(?:rename|copy|move|unlink|remove|replace|rm|mv|cp|tee|sponge)\b|\b(?:sed|perl|ruby|yq)\b[^;|&\n]{0,200}\s-[a-zA-Z]*i\b|--in-?place|--write\b/;
 /**
  * The built-in denials as text patterns, matched (case-insensitive) only against the text of a command the parser can't
  * follow (readCommand): there a mention is enough, as before spec 17.7. Every command it can follow meets the word
@@ -122,6 +132,7 @@ function builtinTextDeny(text: string): Deny | null {
   for (const h of HARDCODED_TESTS) {
     if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
+  if (forms.some((c) => { const f = folded(c); return SETTINGS_TEXT.test(f) && (INTO_SETTINGS.test(f) || WRITES_TEXT.test(c)); })) return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
@@ -1262,17 +1273,58 @@ export function builtinDenyParsed(parsed: ParsedCommand, raw: string): Deny | nu
 }
 
 function builtinFrom(r: Reading): Deny | null {
+  const before: Before = { values: new Map(), there: new Map() };
   for (const s of r.segments) {
     if (s.cd) continue;
-    const launch = launched(s.words);
-    const d = builtinWordDeny(s) ?? (launch === null ? null : builtinWordDeny({ ...s, words: launch }));
-    if (d) return d;
+    for (const words of filled(s.words, before.values)) {
+      const launch = launched(words), part = { ...s, words };
+      const d = builtinWordDeny(part, before) ?? (launch === null ? null : builtinWordDeny({ ...s, words: launch }, before));
+      if (d) return d;
+      remember(part, before);
+    }
   }
   for (const t of new Set(r.texts)) {
     const d = builtinTextDeny(t);
     if (d) return d;
   }
   return null;
+}
+
+/**
+ * What the parts of a command did before this one, as far as the word rules need it: what its variables hold, and the
+ * paths it made or took away. Of a `for`'s words only those that name something the rules protect are kept, or one that
+ * stands for them all. `sure` is false when a value still holds a variable or a substitution.
+ */
+interface Before { values: Map<string, { words: string[]; sure: boolean }>; there: Map<string, boolean> }
+const PROTECTED_NAME = /\.estack|\.claude|settings|state\.db|policy\.yaml|rules\.md/, MOST_WORDS = 50, LONGEST = 4096;
+const USES = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
+
+/** A part's words with what its variables were given earlier in the command: `$f`, `${f}`, `$D/state.db`. One form for each word of a `for`; the words as they stand as well when a value isn't sure. */
+function filled(words: string[], values: Before["values"]): string[][] {
+  const used = values.size === 0 ? [] : words.flatMap((w) => [...w.matchAll(USES)].flatMap((m) => values.get(m[1] ?? m[2]) ?? []));
+  if (used.length === 0) return [words];
+  const form = (i: number) => words.map((w) => {
+    const out = w.replace(USES, (whole, a, b) => { const v = values.get(a ?? b)?.words; return v === undefined ? whole : v[Math.min(i, v.length - 1)]; });
+    return out.length > Math.max(w.length, LONGEST) ? w : out;
+  });
+  return [...(used.every((v) => v.sure) ? [] : [words]), ...Array.from({ length: used.reduce((n, v) => Math.max(n, v.words.length), 1) }, (_, i) => form(i))];
+}
+
+/** Notes what a part leaves behind for the ones after it. */
+function remember({ words, dir }: Segment, { values, there }: Before): void {
+  const run = programOf(words), program = basename(words[run] ?? ""), args = words.slice(run + 1);
+  const hold = (name: string, given: string[]) => {
+    const all = given.filter((v) => v.length <= LONGEST).map((v) => v.replace(/^~(?=\/|$)|\$(?:HOME\b|\{HOME\})/g, homedir())), kept = [...new Set(all.filter((v) => PROTECTED_NAME.test(folded(v))))].slice(0, MOST_WORDS);
+    if (all.length === 0) values.delete(name); else values.set(name, { words: kept.length > 0 ? kept : [all[0]], sure: !all.some((v) => /[$`]/.test(v)) });
+  };
+  if (program === "for" && args[1] === "in") hold(args[0], args.slice(2));
+  else if (program === "" || VAR_BUILTINS.has(program)) {
+    for (const w of program === "" ? words : args) if (ASSIGNMENT.test(w)) hold(w.slice(0, w.indexOf("=")), [w.slice(w.indexOf("=") + 1)]);
+  }
+  const paths = args.filter((w) => !w.startsWith("-")).map((w) => resolve(dir, w));
+  if (["rm", "rmdir", "mv"].includes(program)) for (const p of paths) there.set(p, false);
+  if (program === "mkdir") for (const p of paths) there.set(p, true);
+  if (program === "mv" && paths.length > 1) there.set(paths[paths.length - 1], true);
 }
 
 /** estack's subcommands only the owner runs. */
@@ -1288,7 +1340,7 @@ const VAR_BUILTINS = new Set(["unset", "export", "declare", "typeset", "local", 
  * assignment, git's -c, or git config); --no-verify on git commit or push, and -n in a short-option cluster of git
  * commit; git clean -x without `-e .estack`; and a program writing the engine's own files (engineFilesDeny).
  */
-function builtinWordDeny(s: Segment): Deny | null {
+function builtinWordDeny(s: Segment, before: Before): Deny | null {
   const { words } = s;
   const run = programOf(words);
   const program = basename(words[run] ?? "");
@@ -1307,7 +1359,7 @@ function builtinWordDeny(s: Segment): Deny | null {
     return hard("disable_hooks", "core.hooksPath");
   }
   const git = gitCall(words);
-  return (git && gitDeny(git)) ?? engineFilesDeny(s, run, git);
+  return (git && gitDeny(git)) ?? engineFilesDeny(s, run, git) ?? settingsDeny(s, run, (p) => before.there.get(p) ?? (/[$`]/.test(p) ? undefined : existsSync(p)));
 }
 
 /** git commit's short options that take a value (the rest of the word, else the next word), and those that take one only in the word. */
@@ -1476,6 +1528,71 @@ function engineFilesDeny(s: Segment, run: number, git: GitCall | null): Deny | n
   return null;
 }
 
+/** Programs that write the files they name, that write into the last one they name, and what tells any other to write in place. */
+const WRITERS = new Set(["tee", "sponge", "truncate", "rm", "unlink", "shred", "dd", "ed", "ex", "vi", "vim", "nvim", "nano", "emacs"]);
+const COPIERS = new Set(["cp", "mv", "ln", "install", "rsync", "ditto"]);
+const IN_PLACE = /^--(?:in-?place(?:=.*)?|write|fix)$/;
+/** The short options for it, of the programs that have one, also behind other letters: `sed -Ei`, `perl -pi.bak`. Elsewhere `-i` and `-w` mean something else: `git diff -w`, `base64 -i`. */
+const SED = /^-[Enrsuzal]*[iI]/, PERL = /^-[pnlaswtu\d]*i/, WRITE = /^-w$/;
+const IN_PLACE_SHORT = new Map([["sed", SED], ["gsed", SED], ["perl", PERL], ["ruby", PERL], ["yq", /^-[a-zA-Z]*i$/], ["awk", /^-i$/], ["gawk", /^-i$/], ["prettier", WRITE], ["gofmt", WRITE], ["goimports", WRITE], ["shfmt", WRITE]]);
+/** Where the output goes: a short option of the programs that have one, a long one of any: `curl -sSLo f`, `sort -of`, `wget --output-document=f`. */
+const OUTPUT_SHORT = new Map([["curl", /^-[a-zA-Z]*?o(.*)$/], ["sort", /^-[a-zA-Z]*?o(.*)$/], ["base64", /^-o(.*)$/], ["wget", /^-[a-zA-Z]*?O(.*)$/]]);
+const OUTPUT_LONG = /^--?out(?:put|file)?(?:-?(?:document|file))?(?:=(.+))?$/;
+const VARIABLE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
+
+/** A file name with `*`, `?` or `[…]` in it as a test, or null for a plain one. */
+const globOf = (name: string): RegExp | null => (/[*?[]/.test(name) ? pathGlob(name.replace(/\[[^\]]+\]/g, "?"), true) : null);
+/** What a word with braces stands for: `{a,b}.md` is two words. */
+function unbraced(word: string): string[] {
+  let out = [word];
+  for (let more = word.length < 1000; more && out.length < 64;) {
+    more = false;
+    out = out.flatMap((w) => { const m = /\{([^{}]*,[^{}]*)\}/.exec(w); if (m === null) return [w]; more = true; return m[1].split(",").map((x) => w.slice(0, m.index) + x + w.slice(m.index + m[0].length)); });
+  }
+  return out;
+}
+
+/** Whether a word names one of the settings files (SETTINGS), resolved in `dir`, by a glob or with a variable as its folder too. */
+function namesSettings(dir: string, word: string): boolean {
+  const p = resolve(dir, word), base = folded(basename(p)), folder = basename(dirname(p)), glob = globOf(base);
+  return [...SETTINGS].some(([at, files]) => (folded(folder) === at || VARIABLE.test(folder)) && files.some((f) => f === base || glob?.test(f)));
+}
+
+/**
+ * A part that writes one of the settings files in one of the usual ways: a redirect into it, a program that writes what it
+ * names, one told to write in place or to put its output there, a copy or move that ends there, into its folder, or as its
+ * folder, and deleting or moving that folder with such a file in it. Reading, committing and copying it elsewhere pass,
+ * and so does a program that isn't known to write (a script given the file's name). `there` says whether a path exists
+ * when the part runs, or undefined when nobody can tell.
+ */
+function settingsDeny(s: Segment, run: number, there: (path: string) => boolean | undefined): Deny | null {
+  const { words, dir } = s, program = basename(words[run] ?? "").toLowerCase(), no = hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY), args: string[] = [];
+  for (let k = 0; k < words.length; k++) {
+    const redirect = WRITE_REDIRECT.exec(words[k]);
+    if (redirect !== null) { if (namesSettings(dir, redirect[1] || (words[++k] ?? ""))) return no; }
+    else if (/^\d*</.test(words[k])) { if (/^\d*<+$/.test(words[k])) k++; }
+    else if (k > run) args.push(words[k]);
+  }
+  const named = (w: string) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  // What git does to such a file is reading it, or bringing back what was committed.
+  if (program === "git") return null;
+  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named)) return no;
+  // A URL behind such an option is where the output comes from.
+  const output = args.map((w, i) => { const m = OUTPUT_SHORT.get(program)?.exec(w) ?? OUTPUT_LONG.exec(w); return m === null ? "" : m[1] || (args[i + 1] ?? ""); });
+  if (output.some((f) => f !== "" && !f.includes("://") && namesSettings(dir, f))) return no;
+  const filesOf = (path: string) => SETTINGS.get(folded(basename(path))), holds = (w: string) => { const p = resolve(dir, w); return filesOf(p)?.some((f) => there(join(p, f)) === true) === true; };
+  if (program === "rm" && args.some(holds)) return no;
+  if (!COPIERS.has(program)) return null;
+  const t = args.findIndex((w) => /^(?:-t|--target-directory)$/.test(w)), given = t >= 0 ? args[t + 1] : args.map((w) => /^(?:-t|--target-directory=)(.+)$/.exec(w)?.[1]).find((x) => x !== undefined);
+  const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === undefined ? plain.slice(0, -1) : plain;
+  if (to === undefined) return null;
+  if (named(to) || (program === "mv" && from.some((w) => named(w) || holds(w)))) return no;
+  const files = filesOf(resolve(dir, to));
+  // Into the folder: such a file, by its name or through braces or a glob that reach it, or a folder's whole content. As the folder, when there is none yet: anything.
+  const brings = (w: string) => /\/\.?$/.test(w) || unbraced(w).some((x) => { const name = folded(basename(x)), glob = globOf(name); return files!.some((f) => f === name || glob?.test(f)); });
+  return files && (there(resolve(dir, to)) === false || from.some(brings)) ? no : null;
+}
+
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */
 export function pathMatches(relPath: string, pattern: string): boolean {
   const re = pathGlob(pattern);
@@ -1483,8 +1600,13 @@ export function pathMatches(relPath: string, pattern: string): boolean {
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
 
+/**
+ * A file named by its own name, and estack's own two, are protected however they are spelt: a disk that doesn't tell `.ENV`
+ * from `.env` opens the same file. A folder is protected as the policy spells it, so a source folder `Secrets/` is none;
+ * the edit gate asks with the spelling on the disk.
+ */
 export function isProtected(relPath: string, policy: Policy): boolean {
-  return policy.protected_paths.some((p) => pathMatches(relPath, p));
+  return policy.protected_paths.some((p) => (!p.includes("/") || p.startsWith(".estack/") ? pathMatches(folded(relPath), folded(p)) : pathMatches(relPath, p)));
 }
 
 export function isExempt(relPath: string, policy: Policy): boolean {

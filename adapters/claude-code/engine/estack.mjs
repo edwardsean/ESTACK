@@ -12072,7 +12072,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve8) {
+function isRecursive(inst, stack, resolve9) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -12082,7 +12082,7 @@ function isRecursive(inst, stack, resolve8) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve8);
+      const answer = isRecursive(child, stack, resolve9);
       if (answer > result)
         result = answer;
     }
@@ -12093,7 +12093,7 @@ function isRecursive(inst, stack, resolve8) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve8) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve9) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -12157,7 +12157,7 @@ function isRecursive(inst, stack, resolve8) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve8 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve9 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -23357,11 +23357,11 @@ function foldObjects(members2) {
     for (const key of object3.required ?? [])
       required2.add(key);
   }
-  const folded = { type: "object", properties };
+  const folded2 = { type: "object", properties };
   if (required2.size)
-    folded.required = [...required2];
+    folded2.required = [...required2];
   if (objects.every((object3) => object3.additionalProperties === false)) {
-    folded.additionalProperties = false;
+    folded2.additionalProperties = false;
   } else {
     const constraints = [];
     for (const object3 of objects) {
@@ -23370,11 +23370,11 @@ function foldObjects(members2) {
         constraints.push(constraint);
     }
     if (constraints.length === 1)
-      folded.additionalProperties = constraints[0];
+      folded2.additionalProperties = constraints[0];
     else if (constraints.length > 1)
-      folded.additionalProperties = { allOf: constraints };
+      folded2.additionalProperties = { allOf: constraints };
   }
-  return folded;
+  return folded2;
 }
 function foldIntersection(json2) {
   const allOf = json2.allOf;
@@ -23384,9 +23384,9 @@ function foldIntersection(json2) {
     if (key in json2)
       return;
   const unions = allOf.filter((m) => UNION_KEYS.some((k) => Array.isArray(m[k])));
-  let folded = null;
+  let folded2 = null;
   if (!unions.length) {
-    folded = foldObjects(allOf);
+    folded2 = foldObjects(allOf);
   } else {
     const union2 = unions[0];
     const keyword = UNION_KEYS.find((k) => Array.isArray(union2[k]));
@@ -23396,12 +23396,12 @@ function foldIntersection(json2) {
     const branches = union2[keyword].map((branch) => foldObjects([...rest, branch]));
     if (branches.some((b) => !b))
       return;
-    folded = { [keyword]: branches };
+    folded2 = { [keyword]: branches };
   }
-  if (!folded)
+  if (!folded2)
     return;
   delete json2.allOf;
-  assignProps(json2, folded);
+  assignProps(json2, folded2);
 }
 function finalize(ctx, schema) {
   const root = ctx.seen.get(schema);
@@ -27943,9 +27943,55 @@ var init_zod = __esm({
   }
 });
 
+// engine/src/settings.ts
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+function settingsChange(cwd, raw, real2, input2) {
+  const folder = folderOf(resolve(cwd, raw)) ?? folderOf(real2);
+  if (folder === null) return null;
+  let was = "";
+  try {
+    was = readFileSync(real2, "utf8");
+  } catch {
+  }
+  let text2 = was;
+  if (typeof input2.content === "string") text2 = input2.content;
+  else {
+    const edits = Array.isArray(input2.edits) ? input2.edits : [input2];
+    for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text2 = replace_all === true && a !== "" ? text2.split(a).join(b) : text2.replace(a, () => b);
+  }
+  const read = (t) => {
+    try {
+      const v = JSON.parse(t || "{}");
+      return v && typeof v === "object" ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const now = read(text2), before = read(was);
+  if (now === null) return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text2) || /"estack@[^"]*"\s*:\s*(?!true\b)/.test(text2) ? "off" : "asks";
+  const plugins = now.enabledPlugins && typeof now.enabledPlugins === "object" ? Object.entries(now.enabledPlugins) : [];
+  if (now.disableAllHooks !== void 0 && now.disableAllHooks !== false || plugins.some(([k, v]) => k.startsWith("estack@") && v !== true)) return "off";
+  return folder === ".estack-hq" ? text2 === was ? null : "asks" : before === null || RUNS_PROGRAMS.some((k) => JSON.stringify(now[k]) !== JSON.stringify(before[k])) ? "asks" : null;
+}
+var folded, SETTINGS, folderOf, RUNS_PROGRAMS;
+var init_settings = __esm({
+  "engine/src/settings.ts"() {
+    "use strict";
+    folded = (s) => s.normalize("NFKC").replace(/[\u200C-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").toLowerCase();
+    SETTINGS = /* @__PURE__ */ new Map([[".claude", ["settings.json", "settings.local.json"]], [".estack-hq", ["settings.json", "rules.md"]]]);
+    folderOf = (path) => {
+      const p = folded(path).split("/"), folder = p.at(-2) ?? "";
+      return SETTINGS.get(folder)?.includes(p.at(-1) ?? "") ? folder : null;
+    };
+    RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
+  }
+});
+
 // engine/src/match.ts
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve as resolve2 } from "node:path";
 function pathGlob(glob, ignoreCase = false) {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
@@ -27996,6 +28042,10 @@ function builtinTextDeny(text2) {
   for (const h of HARDCODED_TESTS) {
     if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
+  if (forms.some((c) => {
+    const f = folded(c);
+    return SETTINGS_TEXT.test(f) && (INTO_SETTINGS.test(f) || WRITES_TEXT.test(c));
+  })) return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
@@ -28338,7 +28388,7 @@ function parseCommand(cwd, command, bodies = false) {
   let closedSub = false;
   const folder = (from, dir, what) => {
     if (/[$`]/.test(dir) || dir.startsWith("~")) note(`${what} ${dir}`);
-    return resolve(from, dir);
+    return resolve2(from, dir);
   };
   for (const [k, part] of parts.entries()) {
     if (part === "(") {
@@ -28439,7 +28489,7 @@ function setupTargets(segments) {
     if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
     else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
       const named2 = positionals(words.slice(i + 3))[0];
-      out.push({ kind: "workspace_init", folder: named2 === void 0 ? dir : resolve(dir, named2) });
+      out.push({ kind: "workspace_init", folder: named2 === void 0 ? dir : resolve2(dir, named2) });
     }
   }
   return out;
@@ -28467,7 +28517,7 @@ function gitInits(segments) {
     }
     const named2 = positionals(args)[0];
     const plain = unfollowed === null && ![named2 ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
-    const folders = [named2 === void 0 ? dir : resolve(dir, named2), ...gitDirs.map((d) => resolve(dir, d))];
+    const folders = [named2 === void 0 ? dir : resolve2(dir, named2), ...gitDirs.map((d) => resolve2(dir, d))];
     out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname(f)] : [f]), followed: plain });
   }
   return out;
@@ -28793,11 +28843,15 @@ function builtinDenyParsed(parsed, raw) {
   return builtinFrom(readCommand(parsed));
 }
 function builtinFrom(r) {
+  const before = { values: /* @__PURE__ */ new Map(), there: /* @__PURE__ */ new Map() };
   for (const s of r.segments) {
     if (s.cd) continue;
-    const launch = launched(s.words);
-    const d = builtinWordDeny(s) ?? (launch === null ? null : builtinWordDeny({ ...s, words: launch }));
-    if (d) return d;
+    for (const words of filled(s.words, before.values)) {
+      const launch = launched(words), part = { ...s, words };
+      const d = builtinWordDeny(part, before) ?? (launch === null ? null : builtinWordDeny({ ...s, words: launch }, before));
+      if (d) return d;
+      remember(part, before);
+    }
   }
   for (const t of new Set(r.texts)) {
     const d = builtinTextDeny(t);
@@ -28805,7 +28859,35 @@ function builtinFrom(r) {
   }
   return null;
 }
-function builtinWordDeny(s) {
+function filled(words, values) {
+  const used = values.size === 0 ? [] : words.flatMap((w) => [...w.matchAll(USES)].flatMap((m) => values.get(m[1] ?? m[2]) ?? []));
+  if (used.length === 0) return [words];
+  const form = (i) => words.map((w) => {
+    const out = w.replace(USES, (whole, a, b) => {
+      const v = values.get(a ?? b)?.words;
+      return v === void 0 ? whole : v[Math.min(i, v.length - 1)];
+    });
+    return out.length > Math.max(w.length, LONGEST) ? w : out;
+  });
+  return [...used.every((v) => v.sure) ? [] : [words], ...Array.from({ length: used.reduce((n, v) => Math.max(n, v.words.length), 1) }, (_, i) => form(i))];
+}
+function remember({ words, dir }, { values, there }) {
+  const run = programOf(words), program = basename(words[run] ?? ""), args = words.slice(run + 1);
+  const hold = (name, given) => {
+    const all = given.filter((v) => v.length <= LONGEST).map((v) => v.replace(/^~(?=\/|$)|\$(?:HOME\b|\{HOME\})/g, homedir())), kept = [...new Set(all.filter((v) => PROTECTED_NAME.test(folded(v))))].slice(0, MOST_WORDS);
+    if (all.length === 0) values.delete(name);
+    else values.set(name, { words: kept.length > 0 ? kept : [all[0]], sure: !all.some((v) => /[$`]/.test(v)) });
+  };
+  if (program === "for" && args[1] === "in") hold(args[0], args.slice(2));
+  else if (program === "" || VAR_BUILTINS.has(program)) {
+    for (const w of program === "" ? words : args) if (ASSIGNMENT.test(w)) hold(w.slice(0, w.indexOf("=")), [w.slice(w.indexOf("=") + 1)]);
+  }
+  const paths = args.filter((w) => !w.startsWith("-")).map((w) => resolve2(dir, w));
+  if (["rm", "rmdir", "mv"].includes(program)) for (const p of paths) there.set(p, false);
+  if (program === "mkdir") for (const p of paths) there.set(p, true);
+  if (program === "mv" && paths.length > 1) there.set(paths[paths.length - 1], true);
+}
+function builtinWordDeny(s, before) {
   const { words } = s;
   const run = programOf(words);
   const program = basename(words[run] ?? "");
@@ -28821,7 +28903,7 @@ function builtinWordDeny(s) {
     return hard("disable_hooks", "core.hooksPath");
   }
   const git3 = gitCall(words);
-  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3);
+  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3) ?? settingsDeny(s, run, (p) => before.there.get(p) ?? (/[$`]/.test(p) ? void 0 : existsSync(p)));
 }
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
@@ -28907,7 +28989,7 @@ function gitDeny(git3) {
   return null;
 }
 function engineFile(dir, word) {
-  const p = resolve(dir, word);
+  const p = resolve2(dir, word);
   if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob, ...names) => {
@@ -28945,26 +29027,84 @@ function engineFilesDeny(s, run, git3) {
   }
   return null;
 }
+function unbraced(word) {
+  let out = [word];
+  for (let more = word.length < 1e3; more && out.length < 64; ) {
+    more = false;
+    out = out.flatMap((w) => {
+      const m = /\{([^{}]*,[^{}]*)\}/.exec(w);
+      if (m === null) return [w];
+      more = true;
+      return m[1].split(",").map((x) => w.slice(0, m.index) + x + w.slice(m.index + m[0].length));
+    });
+  }
+  return out;
+}
+function namesSettings(dir, word) {
+  const p = resolve2(dir, word), base = folded(basename(p)), folder = basename(dirname(p)), glob = globOf(base);
+  return [...SETTINGS].some(([at, files]) => (folded(folder) === at || VARIABLE.test(folder)) && files.some((f) => f === base || glob?.test(f)));
+}
+function settingsDeny(s, run, there) {
+  const { words, dir } = s, program = basename(words[run] ?? "").toLowerCase(), no = hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY), args = [];
+  for (let k = 0; k < words.length; k++) {
+    const redirect = WRITE_REDIRECT.exec(words[k]);
+    if (redirect !== null) {
+      if (namesSettings(dir, redirect[1] || (words[++k] ?? ""))) return no;
+    } else if (/^\d*</.test(words[k])) {
+      if (/^\d*<+$/.test(words[k])) k++;
+    } else if (k > run) args.push(words[k]);
+  }
+  const named2 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  if (program === "git") return null;
+  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named2)) return no;
+  const output2 = args.map((w, i) => {
+    const m = OUTPUT_SHORT.get(program)?.exec(w) ?? OUTPUT_LONG.exec(w);
+    return m === null ? "" : m[1] || (args[i + 1] ?? "");
+  });
+  if (output2.some((f) => f !== "" && !f.includes("://") && namesSettings(dir, f))) return no;
+  const filesOf = (path) => SETTINGS.get(folded(basename(path))), holds = (w) => {
+    const p = resolve2(dir, w);
+    return filesOf(p)?.some((f) => there(join(p, f)) === true) === true;
+  };
+  if (program === "rm" && args.some(holds)) return no;
+  if (!COPIERS.has(program)) return null;
+  const t = args.findIndex((w) => /^(?:-t|--target-directory)$/.test(w)), given = t >= 0 ? args[t + 1] : args.map((w) => /^(?:-t|--target-directory=)(.+)$/.exec(w)?.[1]).find((x) => x !== void 0);
+  const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === void 0 ? plain.slice(0, -1) : plain;
+  if (to === void 0) return null;
+  if (named2(to) || program === "mv" && from.some((w) => named2(w) || holds(w))) return no;
+  const files = filesOf(resolve2(dir, to));
+  const brings = (w) => /\/\.?$/.test(w) || unbraced(w).some((x) => {
+    const name = folded(basename(x)), glob = globOf(name);
+    return files.some((f) => f === name || glob?.test(f));
+  });
+  return files && (there(resolve2(dir, to)) === false || from.some(brings)) ? no : null;
+}
 function pathMatches(relPath, pattern) {
   const re = pathGlob(pattern);
   if (pattern.includes("/")) return re.test(relPath);
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
 function isProtected(relPath, policy) {
-  return policy.protected_paths.some((p) => pathMatches(relPath, p));
+  return policy.protected_paths.some((p) => !p.includes("/") || p.startsWith(".estack/") ? pathMatches(folded(relPath), folded(p)) : pathMatches(relPath, p));
 }
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
+    init_settings();
     escapeRe = (c) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
     GIT_OPT_VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"']+)+`;
     GIT_GLOBAL_OPTS = String.raw`(?: (?:-C ${GIT_OPT_VALUE}|-c ${GIT_OPT_VALUE}|--git-dir=${GIT_OPT_VALUE}|--work-tree=${GIT_OPT_VALUE}|--git-dir ${GIT_OPT_VALUE}|--work-tree ${GIT_OPT_VALUE}|--no-pager|-P))+`;
     GIT_GLOBAL_RE = new RegExp(String.raw`\bgit${GIT_GLOBAL_OPTS}(?= |$)`, "g");
     COMMIT_NO_VERIFY = /\bgit commit\b[^|;&]*\s-[a-zA-Z]*n[a-zA-Z]*\b/;
+    SETTINGS_WHY = "a line in it can switch every estack check off, so it is changed with the Edit tool, where the change can be seen";
+    SETTINGS_PATH = String.raw`\.claude\/settings(?:\.local)?\.json|\.estack-hq\/(?:settings\.json|rules\.md)`;
+    SETTINGS_TEXT = new RegExp(SETTINGS_PATH);
+    INTO_SETTINGS = new RegExp(String.raw`(?<!=)>[>|]?\s*["']?(?:\$\{?\w+\}?(?:\/(?:settings(?:\.local)?\.json|rules\.md)|(?=["'\s;|&)]|$))|filename\b|argv\b|[^\s"'|;&<>()]*(?:${SETTINGS_PATH}))`);
+    WRITES_TEXT = /["']\+?>>?["':]|["']\+<|\bwrite|createWriteStream|\bappendFile|\btruncate|\bopen\s*\([^)]*,\s*["'][wax]|\bdump\b|\b(?:rename|copy|move|unlink|remove|replace|rm|mv|cp|tee|sponge)\b|\b(?:sed|perl|ruby|yq)\b[^;|&\n]{0,200}\s-[a-zA-Z]*i\b|--in-?place|--write\b/;
     HARDCODED_DENY = [
       { action: "engine_state", pattern: "*.estack/state.db*" },
       { action: "engine_state", pattern: "*sqlite3*state.db*" },
@@ -29167,6 +29307,10 @@ var init_match = __esm({
     SCRIPT_RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
     textForms = (texts) => [...new Set(texts.flatMap((t) => [t, normaliseCommand(t)]))];
     hard = (action, pattern, why) => ({ kind: "deny", action, pattern, hardcoded: true, ...why ? { why } : {} });
+    PROTECTED_NAME = /\.estack|\.claude|settings|state\.db|policy\.yaml|rules\.md/;
+    MOST_WORDS = 50;
+    LONGEST = 4096;
+    USES = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
     OWNER_SUBS = /* @__PURE__ */ new Set(["skip", "cancel", "override", "allow", "release", "tool"]);
     ESTACK_RUNNERS = /* @__PURE__ */ new Set(["node", "bun", "deno", "tsx", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn"]);
     VAR_BUILTINS = /* @__PURE__ */ new Set(["unset", "export", "declare", "typeset", "local", "readonly"]);
@@ -29196,12 +29340,23 @@ var init_match = __esm({
     GIT_READERS = /* @__PURE__ */ new Set(["status", "log", "diff", "show", "ls-files", "check-ignore", "check-attr", "blame", "grep"]);
     WRITE_REDIRECT = /^(?:\d*|&)(?:>>?|>\||<>)(.*)$/;
     DB_FILES = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"];
+    WRITERS = /* @__PURE__ */ new Set(["tee", "sponge", "truncate", "rm", "unlink", "shred", "dd", "ed", "ex", "vi", "vim", "nvim", "nano", "emacs"]);
+    COPIERS = /* @__PURE__ */ new Set(["cp", "mv", "ln", "install", "rsync", "ditto"]);
+    IN_PLACE = /^--(?:in-?place(?:=.*)?|write|fix)$/;
+    SED = /^-[Enrsuzal]*[iI]/;
+    PERL = /^-[pnlaswtu\d]*i/;
+    WRITE = /^-w$/;
+    IN_PLACE_SHORT = /* @__PURE__ */ new Map([["sed", SED], ["gsed", SED], ["perl", PERL], ["ruby", PERL], ["yq", /^-[a-zA-Z]*i$/], ["awk", /^-i$/], ["gawk", /^-i$/], ["prettier", WRITE], ["gofmt", WRITE], ["goimports", WRITE], ["shfmt", WRITE]]);
+    OUTPUT_SHORT = /* @__PURE__ */ new Map([["curl", /^-[a-zA-Z]*?o(.*)$/], ["sort", /^-[a-zA-Z]*?o(.*)$/], ["base64", /^-o(.*)$/], ["wget", /^-[a-zA-Z]*?O(.*)$/]]);
+    OUTPUT_LONG = /^--?out(?:put|file)?(?:-?(?:document|file))?(?:=(.+))?$/;
+    VARIABLE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
+    globOf = (name) => /[*?[]/.test(name) ? pathGlob(name.replace(/\[[^\]]+\]/g, "?"), true) : null;
   }
 });
 
 // engine/src/graph.ts
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename as basename2, join } from "node:path";
+import { appendFileSync, existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename as basename2, join as join2 } from "node:path";
 function graphifyVersion(e) {
   try {
     const r = e.exec.run("graphify", ["--version"], { cwd: e.cwd, timeoutMs: 1e4 });
@@ -29228,16 +29383,16 @@ function checkoutLabel(e, checkout) {
 }
 function writeIgnore(e, checkout) {
   const lines2 = [".estack/", ...e.policy.code_map.exclude];
-  writeFileSync(join(checkout, ".graphifyignore"), lines2.map((l) => l + "\n").join(""));
+  writeFileSync(join2(checkout, ".graphifyignore"), lines2.map((l) => l + "\n").join(""));
   appendExclude(e, checkout, [`${OUT_DIR}/`, ".graphifyignore"]);
 }
 function appendExclude(e, checkout, wanted) {
   const r = e.exec.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: checkout, timeoutMs: 1e4 });
   if (r.code !== 0) return;
-  const info = join(r.stdout.trim(), "info");
-  const file2 = join(info, "exclude");
+  const info = join2(r.stdout.trim(), "info");
+  const file2 = join2(info, "exclude");
   mkdirSync(info, { recursive: true });
-  const have = existsSync(file2) ? readFileSync(file2, "utf8") : "";
+  const have = existsSync2(file2) ? readFileSync2(file2, "utf8") : "";
   const present = new Set(have.split("\n"));
   const missing = wanted.filter((l) => !present.has(l));
   if (missing.length) appendFileSync(file2, (have === "" || have.endsWith("\n") ? "" : "\n") + missing.join("\n") + "\n");
@@ -29290,7 +29445,7 @@ function loadGraph(checkout) {
 }
 function mappedFiles(checkout) {
   try {
-    const j = JSON.parse(readFileSync(join(checkout, OUT_DIR, "estack-files.json"), "utf8"));
+    const j = JSON.parse(readFileSync2(join2(checkout, OUT_DIR, "estack-files.json"), "utf8"));
     return new Set(j.files ?? []);
   } catch {
     return null;
@@ -29331,10 +29486,10 @@ function buildGraph(e, checkout, timeoutMs = BUILD_TIMEOUT_MS) {
   if (v === null || !versionSupported(v)) {
     return fail(`Graphify ${v === null ? "is not installed" : `${v} is not supported`}; install it with: ${INSTALL_HINT}`);
   }
-  const lock = join(checkout, OUT_DIR, ".estack-build.lock");
+  const lock = join2(checkout, OUT_DIR, ".estack-build.lock");
   let locked;
   try {
-    mkdirSync(join(checkout, OUT_DIR), { recursive: true });
+    mkdirSync(join2(checkout, OUT_DIR), { recursive: true });
     locked = takeLock(lock, timeoutMs);
   } catch (x) {
     return fail(`could not take the map build lock: ${x instanceof Error ? x.message : String(x)}`);
@@ -29353,7 +29508,7 @@ function buildGraph(e, checkout, timeoutMs = BUILD_TIMEOUT_MS) {
     }
     const g = loadGraph(checkout);
     const files = [...g.files].sort();
-    const out = join(checkout, OUT_DIR, "estack-files.json");
+    const out = join2(checkout, OUT_DIR, "estack-files.json");
     writeFileSync(out + ".tmp", JSON.stringify({ built_at_commit: g.built_at_commit, graphify_version: g.graphify_version, files }));
     renameSync(out + ".tmp", out);
     return finish({ ok: true, nodes: g.nodes.size, files: files.length });
@@ -29375,7 +29530,7 @@ function suggestExcludes(e, root) {
     }
   }
   try {
-    for (const line of readFileSync(join(root, ".gitattributes"), "utf8").split("\n")) {
+    for (const line of readFileSync2(join2(root, ".gitattributes"), "utf8").split("\n")) {
       const [pattern, ...attrs] = line.trim().split(/\s+/);
       if (!pattern || pattern.startsWith("#")) continue;
       for (const a of attrs) {
@@ -29390,7 +29545,7 @@ function suggestExcludes(e, root) {
     if (!CODE_EXT.test(f)) continue;
     let head;
     try {
-      head = readFileSync(join(root, f), "utf8").slice(0, 4096).split("\n").slice(0, 5).join("\n");
+      head = readFileSync2(join2(root, f), "utf8").slice(0, 4096).split("\n").slice(0, 5).join("\n");
     } catch {
       continue;
     }
@@ -29418,7 +29573,7 @@ var init_graph = __esm({
     OUT_DIR = "graphify-out";
     readRaw = (checkout) => {
       try {
-        return JSON.parse(readFileSync(join(checkout, OUT_DIR, "graph.json"), "utf8"));
+        return JSON.parse(readFileSync2(join2(checkout, OUT_DIR, "graph.json"), "utf8"));
       } catch {
         return null;
       }
@@ -29462,8 +29617,8 @@ var init_types = __esm({
 });
 
 // engine/src/duplicates.ts
-import { readFileSync as readFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
 function normaliseName(name) {
   const n = name.toLowerCase().replace(/[_-]/g, "");
   const p = NAME_PREFIXES.find((x) => n.startsWith(x) && n.length - x.length >= 3);
@@ -29472,7 +29627,7 @@ function normaliseName(name) {
 function paramCount(checkout, file2, line) {
   let src;
   try {
-    src = readFileSync2(join2(checkout, file2), "utf8").split("\n").slice(Math.max(0, line - 1), line + 4).join("\n");
+    src = readFileSync3(join3(checkout, file2), "utf8").split("\n").slice(Math.max(0, line - 1), line + 4).join("\n");
   } catch {
     return null;
   }
@@ -29647,8 +29802,8 @@ var init_duplicates = __esm({
 });
 
 // engine/src/worktree.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync3 } from "node:fs";
+import { join as join4 } from "node:path";
 function slug(title) {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 }
@@ -29656,13 +29811,13 @@ function ensureWorktreeExclude(e) {
   appendExclude(e, e.repo.root, [`${WORKTREES_DIR}/`]);
 }
 function createWorktree(e, input2) {
-  const path = join3(input2.under, WORKTREES_DIR, input2.name);
+  const path = join4(input2.under, WORKTREES_DIR, input2.name);
   const r = runBounded(e, input2.under, "git", ["worktree", "add", "-b", input2.branch, path, input2.base], WORKTREE_ADD_TIMEOUT_MS);
   if (r.code !== 0) throw new EngineError("NOT_A_REPO", (r.stderr || r.stdout).trim() || "git worktree add failed");
   return path;
 }
 function ensureWorktree(e, input2) {
-  const path = join3(input2.under, WORKTREES_DIR, input2.name);
+  const path = join4(input2.under, WORKTREES_DIR, input2.name);
   const list = runBounded(e, input2.under, "git", ["worktree", "list", "--porcelain"]);
   const blocks = list.code !== 0 ? [] : list.stdout.split("\n\n").map((b) => {
     const lines2 = b.split("\n");
@@ -29678,7 +29833,7 @@ function ensureWorktree(e, input2) {
   const byHand = `remove it by hand (git worktree remove ${path}, then git branch -d ${input2.branch}) and start the task again`;
   const here = blocks.find((b) => b.path === path);
   if (here) {
-    if (here.prunable || !existsSync2(path)) {
+    if (here.prunable || !existsSync3(path)) {
       throw new EngineError("POLICY_INVALID", `${path} is a worktree git lists but whose folder is gone; inspect it with git worktree list, clear it with git worktree prune, and start the task again`);
     }
     if (here.locked) {
@@ -29688,7 +29843,7 @@ function ensureWorktree(e, input2) {
     if (!input2.reuse) throw new EngineError("POLICY_INVALID", `${path} already exists from earlier work that is not this task's; ${byHand}`);
     return { path, reused: true };
   }
-  if (existsSync2(path)) throw new EngineError("POLICY_INVALID", `${path} already exists and is not the worktree of ${input2.branch}; ${byHand}`);
+  if (existsSync3(path)) throw new EngineError("POLICY_INVALID", `${path} already exists and is not the worktree of ${input2.branch}; ${byHand}`);
   if (runBounded(e, input2.under, "git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code === 0) {
     const holder = blocks.find((b) => b.branch === ref);
     throw new EngineError("POLICY_INVALID", holder ? `branch ${input2.branch} is checked out in ${holder.path}, not at ${path}; remove that worktree by hand (git worktree remove ${holder.path}) and start the task again` : `branch ${input2.branch} already exists without its worktree; delete it by hand (git branch -d ${input2.branch}) and start the task again`);
@@ -29713,7 +29868,7 @@ function removeWorktree(e, task) {
   };
   if (task.cwd === "") return "missing";
   if (!task.cwd.includes(`/${WORKTREES_DIR}/`)) return keep("not engine-made");
-  if (!existsSync2(task.cwd)) return "missing";
+  if (!existsSync3(task.cwd)) return "missing";
   const list = runBounded(e, e.repo.root, "git", ["worktree", "list", "--porcelain"]);
   if (list.code !== 0) return keep("could not list worktrees");
   const nested = list.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)).some((p) => p.startsWith(task.cwd + "/"));
@@ -29723,7 +29878,7 @@ function removeWorktree(e, task) {
   const rm = runBounded(e, e.repo.root, "git", ["worktree", "remove", task.cwd]);
   if (rm.code !== 0) return keep(rm.stderr.trim());
   const parent = task.parent_id === null ? void 0 : e.db.prepare("SELECT cwd FROM tasks WHERE id = ?").get(task.parent_id);
-  const from = parent?.cwd && existsSync2(parent.cwd) ? parent.cwd : e.repo.root;
+  const from = parent?.cwd && existsSync3(parent.cwd) ? parent.cwd : e.repo.root;
   const br = runBounded(e, from, "git", ["branch", "-d", task.branch]);
   logEvent(e, ENGINE, "worktree_removed", task.id, { path: task.cwd, branch: task.branch, branch_deleted: br.code === 0 });
   return "removed";
@@ -29743,8 +29898,8 @@ var init_worktree = __esm({
 });
 
 // engine/src/plan.ts
-import { existsSync as existsSync3, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname2, isAbsolute, relative, resolve as resolve3, sep } from "node:path";
 function subjectOf(e, t) {
   const col = (sql) => e.db.prepare(sql).all(t.id).map((r) => r.v);
   return {
@@ -29756,13 +29911,13 @@ function subjectOf(e, t) {
   };
 }
 function realish(p) {
-  if (existsSync3(p)) return realpathSync2(p);
+  if (existsSync4(p)) return realpathSync2(p);
   const up = dirname2(p);
-  return up === p ? p : resolve2(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
+  return up === p ? p : resolve3(realish(up), p.slice(up.length).replace(/^[\\/]+/, ""));
 }
 function areaPath(checkout, path) {
   const root = realish(checkout);
-  const rel = relative(root, realish(resolve2(root, path))).split(sep).join("/");
+  const rel = relative(root, realish(resolve3(root, path))).split(sep).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
     throw new EngineError("POLICY_INVALID", `${path} is outside the checkout ${checkout}; give a path inside it`);
   }
@@ -29969,7 +30124,7 @@ function retireWorker(e, t, actor) {
   if (!parent) {
     throw new EngineError("TASK_CLOSED", `task ${t.id} is open and is not a worker; only a planned task or an open worker can be withdrawn (the owner cancels it with ${ownerCommand(e, "estack cancel")})`);
   }
-  const where = existsSync3(parent.cwd) ? parent.cwd : e.repo.root;
+  const where = existsSync4(parent.cwd) ? parent.cwd : e.repo.root;
   const head = runBounded(e, where, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${t.branch}^{commit}`]);
   const sha = head.code === 0 ? head.stdout.trim() : "";
   if (sha && sha !== t.base_sha && runBounded(e, where, "git", ["merge-base", "--is-ancestor", sha, `refs/heads/${parent.branch}`]).code === 0) {
@@ -30115,8 +30270,8 @@ var init_plan = __esm({
 });
 
 // engine/src/claims.ts
-import { existsSync as existsSync4 } from "node:fs";
-import { basename as basename3, isAbsolute as isAbsolute2, join as join4 } from "node:path";
+import { existsSync as existsSync5 } from "node:fs";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join5 } from "node:path";
 function isClaimExempt(e, path) {
   return isExempt(path, e.policy) || e.policy.claims.exempt.some((p) => pathMatches(path, p));
 }
@@ -30221,7 +30376,7 @@ function syncMerged(e, opts = {}) {
   const todo = rows.map((task) => ({
     task,
     hasClaims: e.db.prepare("SELECT 1 FROM claims WHERE task_id = ? AND status = 'active'").get(task.id) !== void 0,
-    hasTree: task.cwd.includes(`/${WORKTREES_DIR}/`) && existsSync4(task.cwd)
+    hasTree: task.cwd.includes(`/${WORKTREES_DIR}/`) && existsSync5(task.cwd)
   })).filter((x) => x.hasClaims || x.hasTree);
   const check2 = opts.check ?? mergeCheck(opts.budget_ms ?? SYNC_BUDGET_MS);
   for (const { task, hasClaims, hasTree } of todo) {
@@ -30257,9 +30412,9 @@ function claimStatus(e, rawPath) {
     "SELECT task_id, reason, by, at FROM claim_grants WHERE claim_id = ? AND path = ? ORDER BY id"
   ).all(held.claim_id, path);
   const out = { path, holder: { task_id: task.id, title: task.title, goal: task.goal, cwd: task.cwd }, diff: "", grants };
-  if (!existsSync4(task.cwd)) return { ...out, note: `the holder's worktree is gone (${task.cwd}), so its changes cannot be shown` };
+  if (!existsSync5(task.cwd)) return { ...out, note: `the holder's worktree is gone (${task.cwd}), so its changes cannot be shown` };
   const tracked = runBounded(e, task.cwd, "git", ["ls-files", "--error-unmatch", "--", path], HOOK_GIT_TIMEOUT_MS).code === 0;
-  const fresh = !tracked && existsSync4(join4(task.cwd, path));
+  const fresh = !tracked && existsSync5(join5(task.cwd, path));
   const r = fresh ? runBounded(e, task.cwd, "git", ["diff", "--no-index", "--no-color", "--", "/dev/null", path], HOOK_GIT_TIMEOUT_MS) : runBounded(e, task.cwd, "git", ["diff", "--no-color", task.base_sha, "--", path], HOOK_GIT_TIMEOUT_MS);
   if (r.code !== 0 && !(fresh && r.code === 1)) return { ...out, note: `could not read the holder's changes: ${r.stderr.trim()}` };
   out.diff = r.stdout.length > MAX_CLAIM_DIFF ? `${r.stdout.slice(0, MAX_CLAIM_DIFF)}
@@ -30376,7 +30531,7 @@ function keptWorktrees(e) {
   return rows.map((r) => {
     const kept = JSON.parse(r.p);
     return { task_id: r.task_id, title: r.title, path: typeof kept.path === "string" ? kept.path : r.path, reason: String(kept.reason ?? "") };
-  }).filter((k) => existsSync4(k.path));
+  }).filter((k) => existsSync5(k.path));
 }
 var ENGINE2, iso, SYNC_BUDGET_MS, MAX_CLAIM_DIFF;
 var init_claims = __esm({
@@ -30398,7 +30553,7 @@ var init_claims = __esm({
 });
 
 // engine/src/outcomes.ts
-import { existsSync as existsSync5 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 function holderAtGrant(e, g) {
   const rows = e.db.prepare("SELECT payload_json p FROM events WHERE kind = 'claim_granted' AND task_id = ? ORDER BY id").all(g.task_id);
   for (const r of rows) {
@@ -30408,7 +30563,7 @@ function holderAtGrant(e, g) {
   return e.db.prepare("SELECT task_id FROM claims WHERE id = ?").get(g.claim_id)?.task_id;
 }
 function changedFiles(e, t) {
-  if (!t.cwd || !existsSync5(t.cwd)) return null;
+  if (!t.cwd || !existsSync6(t.cwd)) return null;
   const run = (args) => e.exec.run("git", args, { cwd: t.cwd, timeoutMs: HOOK_GIT_TIMEOUT_MS });
   const diff = run(["diff", "--name-only", t.base_sha]);
   if (diff.code !== 0) return null;
@@ -30434,7 +30589,7 @@ function featureMerged(e, c, f) {
 function conflicted(e, c, g, holder, grantee) {
   const features = [...new Map([featureOf(e, grantee), featureOf(e, holder)].map((f) => [f.id, f])).values()];
   for (const f of features) {
-    if (!f.cwd || !existsSync5(f.cwd)) continue;
+    if (!f.cwd || !existsSync6(f.cwd)) continue;
     const r = e.exec.run("git", ["-C", f.cwd, "diff", "--name-only", "--diff-filter=U"], { cwd: e.cwd, timeoutMs: HOOK_GIT_TIMEOUT_MS });
     if (r.code === 0 && r.stdout.split("\n").includes(g.path)) return true;
   }
@@ -30499,7 +30654,7 @@ function mergeConflicts(e, cwd, branch, head) {
 }
 function mergeConflictGrants(e, worker, feature, head) {
   try {
-    const paths = new Set(mergeConflicts(e, feature.cwd && existsSync5(feature.cwd) ? feature.cwd : e.repo.root, feature.branch, head));
+    const paths = new Set(mergeConflicts(e, feature.cwd && existsSync6(feature.cwd) ? feature.cwd : e.repo.root, feature.branch, head));
     if (paths.size === 0) return [];
     const inside = /* @__PURE__ */ new Set([
       worker.id,
@@ -31364,8 +31519,8 @@ var init_tasks = __esm({
 
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync6, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute3, join as join5, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync7, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute3, join as join6, resolve as resolve4 } from "node:path";
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -31392,7 +31547,7 @@ function commonRoot(dir) {
   }
 }
 function nearestFolder(path) {
-  let p = resolve3(path);
+  let p = resolve4(path);
   while (!isDir(p)) {
     const up = dirname3(p);
     if (up === p) break;
@@ -31406,7 +31561,7 @@ function listMembers(root) {
   for (const name of readdirSync(base)) {
     let real2;
     try {
-      real2 = realpathSync3(join5(base, name));
+      real2 = realpathSync3(join6(base, name));
     } catch {
       continue;
     }
@@ -31420,7 +31575,7 @@ function findWorkspace(start, here) {
   while (dirs.length <= MARKER_LEVELS && dirname3(dirs.at(-1)) !== dirs.at(-1)) dirs.push(dirname3(dirs.at(-1)));
   for (let level = dirs.length - 1; level >= 0; level--) {
     const dir = dirs[level];
-    if (!existsSync6(join5(dir, WORKSPACE_MARKER))) continue;
+    if (!existsSync7(join6(dir, WORKSPACE_MARKER))) continue;
     if (level === 0 && here !== void 0 ? here.kind === "outside" : commonRoot(dir) === null) return { root: dir, members: listMembers(dir) };
   }
   return null;
@@ -31440,7 +31595,7 @@ function memberOf(ws, root) {
 function resolveRepo(ws, repo) {
   let member = ws.members.find((m) => m.name === repo) ?? null;
   if (!member) {
-    const t = targetOf(isAbsolute3(repo) ? repo : join5(ws.root, repo));
+    const t = targetOf(isAbsolute3(repo) ? repo : join6(ws.root, repo));
     if (t.kind === "repo") member = memberOf(ws, t.root);
   }
   if (!member) {
@@ -31467,9 +31622,9 @@ function workspaceBelow(root) {
       }
       for (const d of entries) {
         if (!d.isDirectory() || d.name.startsWith(".") || d.name === "node_modules") continue;
-        const sub = join5(dir, d.name);
-        if (existsSync6(join5(sub, ".git"))) continue;
-        if (existsSync6(join5(sub, WORKSPACE_MARKER))) return sub;
+        const sub = join6(dir, d.name);
+        if (existsSync7(join6(sub, ".git"))) continue;
+        if (existsSync7(join6(sub, WORKSPACE_MARKER))) return sub;
         next.push(sub);
       }
     }
@@ -31485,8 +31640,8 @@ function initWorkspace(folder) {
   }
   const outer = enclosingWorkspace(root);
   if (outer !== null) throw new EngineError("BAD_INPUT", `${root} is already inside the workspace ${outer}`);
-  const marker = join5(root, WORKSPACE_MARKER);
-  const created = !existsSync6(marker);
+  const marker = join6(root, WORKSPACE_MARKER);
+  const created = !existsSync7(marker);
   if (created) {
     const inner = workspaceBelow(root);
     if (inner !== null) {
@@ -31520,8 +31675,8 @@ var init_workspace = __esm({
         super("NOT_A_REPO", message);
       }
     };
-    setUp = (root) => existsSync6(join5(root, ".estack", "policy.yaml"));
-    isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join5(real2, ".git"));
+    setUp = (root) => existsSync7(join6(root, ".estack", "policy.yaml"));
+    isMemberRoot = (base, real2) => dirname3(real2) === base && isDir(join6(real2, ".git"));
     notSetUpReason = (root) => `estack: not set up in ${root}. Agents can't change this repository from this session; setting it up is the owner's decision.`;
     needsTaskReason = (root) => `estack: needs a task in ${root}. This session can't start one there; do this work in a session started in that repository.`;
   }
@@ -31529,8 +31684,8 @@ var init_workspace = __esm({
 
 // engine/src/repo.ts
 import { execFileSync } from "node:child_process";
-import { existsSync as existsSync7, realpathSync as realpathSync4 } from "node:fs";
-import { dirname as dirname4, join as join6 } from "node:path";
+import { existsSync as existsSync8, realpathSync as realpathSync4 } from "node:fs";
+import { dirname as dirname4, join as join7 } from "node:path";
 function findRepo(cwd) {
   let common;
   try {
@@ -31549,8 +31704,8 @@ function findRepo(cwd) {
   return repoAt(realpathSync4(dirname4(common)));
 }
 function repoAt(root) {
-  const estackDir = join6(root, ".estack");
-  return { root, estackDir, optedIn: existsSync7(join6(estackDir, "policy.yaml")) };
+  const estackDir = join7(root, ".estack");
+  return { root, estackDir, optedIn: existsSync8(join7(estackDir, "policy.yaml")) };
 }
 var init_repo = __esm({
   "engine/src/repo.ts"() {
@@ -31571,8 +31726,8 @@ var init_review_paths = __esm({
 });
 
 // engine/src/policy.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join8 } from "node:path";
 function parsePolicy(yamlText) {
   let raw;
   try {
@@ -31591,7 +31746,7 @@ function parsePolicy(yamlText) {
 }
 function loadPolicy(repo) {
   if (!repo.optedIn) throw new EngineError("NOT_OPTED_IN", "not an estack repository: run /estack:setup");
-  return parsePolicy(readFileSync3(join7(repo.estackDir, "policy.yaml"), "utf8"));
+  return parsePolicy(readFileSync4(join8(repo.estackDir, "policy.yaml"), "utf8"));
 }
 function defaultPolicyYaml(opts) {
   return `
@@ -31642,12 +31797,12 @@ function initRepo(cwd, opts = {}) {
     [".gitignore", "state.db*\n"]
   ];
   for (const [name, content] of files) {
-    const p = join7(repo.estackDir, name);
-    if (existsSync8(p)) continue;
+    const p = join8(repo.estackDir, name);
+    if (existsSync9(p)) continue;
     writeFileSync3(p, content);
     created.push(`.estack/${name}`);
   }
-  openDb(join7(repo.estackDir, "state.db")).close();
+  openDb(join8(repo.estackDir, "state.db")).close();
   return { created };
 }
 var import_yaml, DEFAULT_CLAIMS_EXEMPT, strings, PolicySchema, DEFAULT_POLICY_YAML, DEFAULT_BRIEF_MD;
@@ -31716,7 +31871,7 @@ Things agents must not change or build.
 });
 
 // engine/src/engine.ts
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 function ownerCommand(e, command) {
   if (e.member === void 0) return command;
   const at = command.indexOf(" --");
@@ -31730,7 +31885,7 @@ function openEngineAt(root, deps = {}) {
 }
 function openRepo(repo, cwd, deps) {
   const policy = loadPolicy(repo);
-  const db = openDb(join8(repo.estackDir, "state.db"));
+  const db = openDb(join9(repo.estackDir, "state.db"));
   return { db, policy, repo, exec: deps.exec ?? realExec, now: deps.now ?? (() => /* @__PURE__ */ new Date()), cwd };
 }
 var init_engine = __esm({
@@ -40281,7 +40436,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
+            await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error62) {
@@ -40298,7 +40453,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve8, reject) => {
+        return new Promise((resolve9, reject) => {
           const earlyReject = (error62) => {
             reject(error62);
           };
@@ -40376,7 +40531,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject(parseResult.error);
               } else {
-                resolve8(parseResult.data);
+                resolve9(parseResult.data);
               }
             } catch (error62) {
               reject(error62);
@@ -40638,12 +40793,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve8, reject) => {
+        return new Promise((resolve9, reject) => {
           if (signal.aborted) {
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve8, interval);
+          const timeoutId = setTimeout(resolve9, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -43670,7 +43825,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve8.call(this, root, ref);
+      let _sch = resolve9.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -43697,7 +43852,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve8(root, ref) {
+    function resolve9(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -44561,7 +44716,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve8(baseURI, relativeURI, options) {
+    function resolve9(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -44952,7 +45107,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve8,
+      resolve: resolve9,
       resolveComponent,
       equal,
       serialize,
@@ -49111,7 +49266,7 @@ var init_mcp = __esm({
         let task = createTaskResult.task;
         const pollInterval = task.pollInterval ?? 5e3;
         while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-          await new Promise((resolve8) => setTimeout(resolve8, pollInterval));
+          await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
           const updatedTask = await extra.taskStore.getTask(taskId);
           if (!updatedTask) {
             throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -49720,12 +49875,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve8) => {
+        return new Promise((resolve9) => {
           const json2 = serializeMessage(message);
           if (this._stdout.write(json2)) {
-            resolve8();
+            resolve9();
           } else {
-            this._stdout.once("drain", resolve8);
+            this._stdout.once("drain", resolve9);
           }
         });
       }
@@ -49734,15 +49889,15 @@ var init_stdio2 = __esm({
 });
 
 // engine/src/codemap.ts
-import { existsSync as existsSync13, realpathSync as realpathSync7 } from "node:fs";
-import { isAbsolute as isAbsolute5, relative as relative5, resolve as resolve6, sep as sep4 } from "node:path";
+import { existsSync as existsSync14, realpathSync as realpathSync7 } from "node:fs";
+import { isAbsolute as isAbsolute5, relative as relative5, resolve as resolve7, sep as sep4 } from "node:path";
 function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative5(root, real(resolve6(root, path))).split(sep4).join("/");
+  const rel = relative5(root, real(resolve7(root, path))).split(sep4).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
@@ -49758,7 +49913,7 @@ function contextFor(g, label, area, claims = []) {
     const s = g.nodes.get(ed.source);
     const t = g.nodes.get(ed.target);
     if (!s || !t) continue;
-    if (inArea(s) && !inArea(t) && USES.has(ed.relation)) {
+    if (inArea(s) && !inArea(t) && USES2.has(ed.relation)) {
       uses.set(`${t.name}\0${t.file}`, { ...hitOf(t), relation: ed.relation, confidence: ed.confidence });
     } else if (!inArea(s) && inArea(t) && USED_BY.has(ed.relation)) {
       usedBy.set(`${s.name}\0${s.file}`, { symbol: s.name, file: ed.file, line: ed.line, relation: ed.relation, confidence: ed.confidence });
@@ -49928,7 +50083,7 @@ function taskContext(e, v, area, actor) {
     return { map_note: `code map unavailable: ${x instanceof Error ? x.message : String(x)}` };
   }
 }
-var MAX_LIST, MAX_MATCHES, USES, USED_BY, CALLERS, FILLER, otherHit, hitOf, real, othersWork, RESULT_CAP;
+var MAX_LIST, MAX_MATCHES, USES2, USED_BY, CALLERS, FILLER, otherHit, hitOf, real, othersWork, RESULT_CAP;
 var init_codemap = __esm({
   "engine/src/codemap.ts"() {
     "use strict";
@@ -49938,13 +50093,13 @@ var init_codemap = __esm({
     init_types();
     MAX_LIST = 40;
     MAX_MATCHES = 15;
-    USES = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
+    USES2 = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
     USED_BY = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "inherits", "references"]);
     CALLERS = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "references", "inherits"]);
     FILLER = new Set("the and for with from into this that some any are its function helper method code thing way something".split(" "));
     otherHit = (o) => ({ symbol: o.node.name, file: `${taskLabel(o.task_id)}${o.node.file}`, line: o.node.line, task_id: o.task_id });
     hitOf = (n) => ({ symbol: n.name, file: n.file, line: n.line });
-    real = (p) => existsSync13(p) ? realpathSync7(p) : p;
+    real = (p) => existsSync14(p) ? realpathSync7(p) : p;
     othersWork = (e, caller) => inProgressFunctions(e, caller);
     RESULT_CAP = 2e4;
   }
@@ -49961,10 +50116,10 @@ __export(mcp_exports, {
 });
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync as existsSync14 } from "node:fs";
-import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join12 } from "node:path";
+import { existsSync as existsSync15 } from "node:fs";
+import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join13 } from "node:path";
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join12(dirname6(own2), repo));
+  const t = targetOf(isAbsolute6(repo) ? repo : join13(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -50149,7 +50304,7 @@ function runTool(cwd, name, input2) {
   return { isError: r.isError === true, text: r.content[0].text };
 }
 function inChild(bundle, cwd, token, name, args) {
-  return new Promise((resolve8) => {
+  return new Promise((resolve9) => {
     const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: { ...process.env, [TOOL_TOKEN]: token } });
     let out = "", err = "";
     child.stdout.setEncoding("utf8").on("data", (d) => {
@@ -50160,14 +50315,14 @@ function inChild(bundle, cwd, token, name, args) {
     });
     child.stdin.on("error", () => {
     });
-    child.on("error", (x) => resolve8(text(`internal error: ${x.message}`, true)));
+    child.on("error", (x) => resolve9(text(`internal error: ${x.message}`, true)));
     child.on("close", (code) => {
       try {
         const r = JSON.parse(out);
         if (typeof r.text !== "string") throw new Error("no text");
-        resolve8(text(r.text, r.isError === true));
+        resolve9(text(r.text, r.isError === true));
       } catch {
-        resolve8(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
+        resolve9(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
       }
     });
     child.stdin.end(JSON.stringify(args));
@@ -50180,7 +50335,7 @@ function createServer(cwd, deps = {}) {
   const token = randomBytes2(16).toString("hex");
   for (const [name, def] of Object.entries(TOOLS)) {
     const own2 = handlers[name];
-    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => existsSync14(bundle) ? inChild(bundle, cwd, token, name, args) : own2(args) : own2);
+    server.registerTool(name, def, bundle !== null && IN_CHILD.has(name) ? (args) => existsSync15(bundle) ? inChild(bundle, cwd, token, name, args) : own2(args) : own2);
   }
   return server;
 }
@@ -50352,13 +50507,13 @@ var init_mcp2 = __esm({
 // engine/src/cli.ts
 init_engine();
 import { readSync as readSync2, realpathSync as realpathSync8, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join13, resolve as resolve7 } from "node:path";
+import { join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/hooks.ts
 init_claims();
-import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative4, resolve as resolve4, sep as sep3 } from "node:path";
+import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join11, relative as relative4, resolve as resolve5, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50421,8 +50576,8 @@ init_engine();
 
 // engine/src/hqhooks.ts
 init_handover();
-import { existsSync as existsSync9 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync10 } from "node:fs";
+import { join as join10 } from "node:path";
 init_place();
 init_tasks();
 function hqHook(name, ws, ev, deps) {
@@ -50480,8 +50635,8 @@ function sessionStart(ws, ev, deps) {
     } catch (x) {
       lines2.push(`${m.name}: estack can't read it (${(x instanceof Error ? x.message : String(x)).replace(/\s*\n\s*/g, " ")})`);
     }
-    const brief = join9(m.root, ".estack", "brief.md");
-    if (existsSync9(brief)) briefs.push(`brief: ${brief}`);
+    const brief = join10(m.root, ".estack", "brief.md");
+    if (existsSync10(brief)) briefs.push(`brief: ${brief}`);
   }
   const bare = ws.members.filter((m) => !m.set_up).map((m) => m.name);
   if (bare.length) lines2.push(`not set up (agents can't change these here): ${bare.join(", ")}`);
@@ -50530,7 +50685,7 @@ function compactLines(ws, ev, deps) {
     if (fresh && (!shared || fresh.created_at > shared.created_at)) shared = fresh;
     const bodies = fresh ? fresh.tasks : open2.map((v) => buildTaskBody(e, v, {}, { session_id: ev.session_id }, true));
     return bodies.map((t) => {
-      const b = { ...t, files: t.files.map((f) => /^\+\d+ more$/.test(f) ? f : join9(t.task.cwd, f)) };
+      const b = { ...t, files: t.files.map((f) => /^\+\d+ more$/.test(f) ? f : join10(t.task.cwd, f)) };
       repoOf.set(b, m.name);
       return b;
     });
@@ -50543,7 +50698,7 @@ function compactLines(ws, ev, deps) {
 
 // engine/src/mapfirst.ts
 init_graph();
-import { existsSync as existsSync10, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync11, statSync as statSync3 } from "node:fs";
 import { relative as relative3, sep as sep2 } from "node:path";
 init_tasks();
 init_types();
@@ -50563,7 +50718,7 @@ function preRead(e, ev) {
     const isRead = ev.tool_name === "Read";
     const abs = readPath(ev);
     if (abs === null) return null;
-    const top = runBounded(e, existsSync10(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
+    const top = runBounded(e, existsSync11(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();
     if (workerSession) {
@@ -50603,6 +50758,7 @@ function preRead(e, ev) {
 init_match();
 init_place();
 init_review();
+init_settings();
 init_tasks();
 init_types();
 init_workspace();
@@ -50639,20 +50795,33 @@ function consumeOverride(e, action, ref) {
   });
 }
 function resolveReal(cwd, p) {
-  const abs = resolve4(cwd, p);
+  const abs = resolve5(cwd, p);
   let d = abs;
   const rest = [];
-  while (!existsSync11(d)) {
+  while (!existsSync12(d)) {
     const up = dirname5(d);
     if (up === d) return abs;
     rest.unshift(d.slice(up.length + 1));
     d = up;
   }
-  return join10(realpathSync6(d), ...rest);
+  return join11(realpathSync6(d), ...rest);
+}
+function onDisk(abs) {
+  let d = abs;
+  const rest = [];
+  while (!existsSync12(d) && dirname5(d) !== d) {
+    rest.unshift(basename7(d));
+    d = dirname5(d);
+  }
+  try {
+    return join11(realpathSync6.native(d), ...rest);
+  } catch {
+    return abs;
+  }
 }
 function nearestDir(p) {
   let d = dirname5(p);
-  while (!existsSync11(d)) {
+  while (!existsSync12(d)) {
     const up = dirname5(d);
     if (up === d) break;
     d = up;
@@ -50681,14 +50850,15 @@ function preEdit(e, ev, noTask) {
     const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
-    const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
+    const inGit = `${abs}${sep3}`.toLowerCase().startsWith(`${commonReal}${sep3}`.toLowerCase());
     const path = relative4(e.repo.root, abs).split(sep3).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const rel = relative4(worktree, abs).split(sep3).join("/");
-  if (rel.startsWith("..") || isAbsolute4(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  const given = relative4(worktree, abs).split(sep3).join("/");
+  if (given.startsWith("..") || isAbsolute4(given)) return null;
+  const spelt = relative4(onDisk(worktree), onDisk(abs)).split(sep3).join("/"), rel = spelt.startsWith("..") || isAbsolute4(spelt) ? given : spelt;
+  if (/^\.git(\/|$)/.test(folded(rel))) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
@@ -50876,6 +51046,13 @@ var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the
 var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
 var nestedMarker = (folder, root) => `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
+var HOOKS_OWNERS = "this would switch estack's checks off (disableAllHooks, or estack under enabledPlugins), so only the owner sets it, in an editor of their own";
+function editGate(place, ev, deps) {
+  if (isMarker(ev)) return deny(MARKER_OWNERS);
+  const raw = editedFile(ev), change = raw ? settingsChange(ev.cwd, raw, resolveReal(ev.cwd, raw), ev.tool_input ?? {}) : null;
+  if (change === "off") return deny(HOOKS_OWNERS);
+  return routeEdit(place, ev, deps) ?? (change === "asks" ? pre("ask", "claude_settings needs the owner's approval (pattern .claude/settings*.json): it changes which programs run with every call") : null);
+}
 function isMarker(ev) {
   const raw = editedFile(ev);
   if (!raw) return false;
@@ -51018,7 +51195,7 @@ function routeApproval(place, ev, deps) {
 }
 function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return editGate(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
@@ -51096,7 +51273,7 @@ function handoverLines(e, ev) {
       ];
     }
     const pending = pendingHandovers(e, checkoutOf(e, ev.cwd));
-    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync11(join10(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
+    const n = pendingHandovers(e).filter((h) => !(h.checkout && existsSync12(join11(h.checkout, WORKSPACE_MARKER)))).length - pending.length;
     const elsewhere = n > 0 ? [`estack: ${n} handover${n === 1 ? " is" : "s are"} waiting in ${n === 1 ? "another worktree" : "other worktrees"} of this repository; this session is not told to take ${n === 1 ? "it" : "them"}. "estack handovers" lists them; resume one by handover_id only if the owner asks.`] : [];
     if (pending.length === 1 && stillRunning(e, pending[0]) === null) {
       const h = pending[0];
@@ -51363,8 +51540,8 @@ function ownerReleaseTask(e, input2, env) {
 
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join11, resolve as resolve5 } from "node:path";
+import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join12, resolve as resolve6 } from "node:path";
 init_claims();
 init_match();
 init_tasks();
@@ -51425,14 +51602,14 @@ function installGitHooks(repoRoot, enginePath) {
   const hp = cfg.status === 0 ? cfg.stdout.trim() : "";
   if (hp) return { installed: [], chained: [], skipped: `core.hooksPath is set (${hp})` };
   const r = runGit(repoRoot, ["rev-parse", "--git-path", "hooks"]);
-  const dir = resolve5(repoRoot, r);
+  const dir = resolve6(repoRoot, r);
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join11(dir, name);
-    if (existsSync12(p) && !readFileSync4(p, "utf8").includes(MANAGED_MARK)) {
+    const p = join12(dir, name);
+    if (existsSync13(p) && !readFileSync5(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
-      for (let n = 2; existsSync12(dest); n++) dest = `${p}.estack-prev.${n}`;
+      for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);
       chained.push(name);
     }
@@ -51462,7 +51639,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync12(resolve5(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync13(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
   const git3 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -51732,7 +51909,7 @@ function dispatch(cmd, rest, io) {
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
-      const enginePath = opt.engine !== void 0 ? resolve7(io.cwd, opt.engine) : runningBundle();
+      const enginePath = opt.engine !== void 0 ? resolve8(io.cwd, opt.engine) : runningBundle();
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -51751,7 +51928,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync5(join13(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join14(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
@@ -51834,7 +52011,7 @@ function dispatch(cmd, rest, io) {
       const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
       if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
       try {
-        const r = initWorkspace(resolve7(io.cwd, pos[0] ?? "."));
+        const r = initWorkspace(resolve8(io.cwd, pos[0] ?? "."));
         if (bool.has("json")) {
           io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
           return 0;

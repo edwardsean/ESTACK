@@ -17,6 +17,7 @@ import {
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { noteAuthor } from "./review";
+import { folded, settingsChange } from "./settings";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, checkoutName, defaultBranch, listOpen, pushReadiness, noteRefusal, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
@@ -83,6 +84,17 @@ export function resolveReal(cwd: string, p: string): string {
   return join(realpathSync(d), ...rest);
 }
 
+/**
+ * A path as the disk spells it, as far as it exists: a Mac opens `.ENV` and `.env` as the same file. What doesn't exist yet
+ * keeps the spelling it was given.
+ */
+function onDisk(abs: string): string {
+  let d = abs;
+  const rest: string[] = [];
+  while (!existsSync(d) && dirname(d) !== d) { rest.unshift(basename(d)); d = dirname(d); }
+  try { return join(realpathSync.native(d), ...rest); } catch { return abs; }
+}
+
 export function nearestDir(p: string): string {
   let d = dirname(p);
   while (!existsSync(d)) {
@@ -129,14 +141,16 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     const common = runBounded(e, dir, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], HOOK_GIT_TIMEOUT_MS);
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync(common.stdout.trim());
-    const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
+    // A disk that doesn't tell .GIT from .git opens the same folder under either name.
+    const inGit = `${abs}${sep}`.toLowerCase().startsWith(`${commonReal}${sep}`.toLowerCase());
     const path = relative(e.repo.root, abs).split(sep).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const rel = relative(worktree, abs).split(sep).join("/");
-  if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  const given = relative(worktree, abs).split(sep).join("/");
+  if (given.startsWith("..") || isAbsolute(given)) return null;
+  const spelt = relative(onDisk(worktree), onDisk(abs)).split(sep).join("/"), rel = spelt.startsWith("..") || isAbsolute(spelt) ? given : spelt;
+  if (/^\.git(\/|$)/.test(folded(rel))) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
@@ -401,6 +415,15 @@ const nestedMarker = (folder: string, root: string) =>
   `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
 
+const HOOKS_OWNERS = "this would switch estack's checks off (disableAllHooks, or estack under enabledPlugins), so only the owner sets it, in an editor of their own";
+/** The edit gate, with Claude Code's own settings looked at first. */
+function editGate(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  if (isMarker(ev)) return deny(MARKER_OWNERS);
+  const raw = editedFile(ev), change = raw ? settingsChange(ev.cwd, raw, resolveReal(ev.cwd, raw), ev.tool_input ?? {}) : null;
+  if (change === "off") return deny(HOOKS_OWNERS);
+  return routeEdit(place, ev, deps) ?? (change === "asks" ? pre("ask", "claude_settings needs the owner's approval (pattern .claude/settings*.json): it changes which programs run with every call") : null);
+}
+
 /** Whether a file tool's path is a workspace marker, by its name or (through a symlink) the file it reaches. */
 function isMarker(ev: HookEvent): boolean {
   const raw = editedFile(ev);
@@ -608,7 +631,7 @@ function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): Hoo
 export function preToolUse(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const tool = ev.tool_name ?? "";
   // The marker decides which sessions a workspace covers, so only the owner makes or changes it (R28).
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return editGate(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {
