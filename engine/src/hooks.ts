@@ -402,26 +402,44 @@ const nestedMarker = (folder: string, root: string) =>
   `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
 
-const HOOKS_OWNERS = "disableAllHooks switches off every estack check, so only the owner sets it, in an editor of their own";
+const HOOKS_OWNERS = "this would switch estack's checks off (disableAllHooks, or estack under enabledPlugins), so only the owner sets it, in an editor of their own";
 /** Claude Code's own settings, in a project or the owner's home. */
 const SETTINGS_FILE = /(^|\/)\.claude\/settings(\.local)?\.json$/i;
+/** What in them decides which programs run beside an agent's own calls. */
+const RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
 
-/** Whether a file tool's call would leave Claude Code's hooks switched off in one of those files. */
-function switchesHooksOff(ev: HookEvent): boolean {
+/**
+ * What a file tool's call would do to those files: `off` when estack's checks would no longer run, `asks` when it changes
+ * which programs run with every call, null when neither, or when it writes another file. Judged by what the file would hold.
+ */
+function settingsChange(ev: HookEvent): "off" | "asks" | null {
   const raw = editedFile(ev);
-  if (!raw) return false;
+  if (!raw) return null;
   const file = resolveReal(ev.cwd, raw), input = ev.tool_input ?? {};
-  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file)) return false;
-  let text = "";
+  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file)) return null;
+  let was = "";
+  try { was = readFileSync(file, "utf8"); } catch { /* a new file */ }
+  let text = was;
   if (typeof input.content === "string") text = input.content;
   else {
-    try { text = readFileSync(file, "utf8"); } catch { /* a new file */ }
     const edits = (Array.isArray(input.edits) ? input.edits : [input]) as { old_string?: unknown; new_string?: unknown; replace_all?: unknown }[];
     for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text = replace_all === true && a !== "" ? text.split(a).join(b) : text.replace(a, () => b);
   }
-  // A file with comments doesn't parse, so its text is searched instead.
-  try { const v = (JSON.parse(text) as { disableAllHooks?: unknown } | null)?.disableAllHooks; return v !== undefined && v !== false; }
-  catch { return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text); }
+  const read = (t: string): Record<string, unknown> | null => { try { const v = JSON.parse(t || "{}"); return v && typeof v === "object" ? v as Record<string, unknown> : null; } catch { return null; } };
+  const now = read(text), before = read(was);
+  // With comments in it a file doesn't parse, so its text is searched instead.
+  if (now === null) return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text) || /"estack@[^"]*"\s*:\s*(?!true\b)/.test(text) ? "off" : "asks";
+  const plugins = now.enabledPlugins && typeof now.enabledPlugins === "object" ? Object.entries(now.enabledPlugins) : [];
+  if (now.disableAllHooks !== undefined && now.disableAllHooks !== false || plugins.some(([k, v]) => k.startsWith("estack@") && v !== true)) return "off";
+  return before === null || RUNS_PROGRAMS.some((k) => JSON.stringify(now[k]) !== JSON.stringify(before[k])) ? "asks" : null;
+}
+
+/** The edit gate, with Claude Code's own settings looked at first. */
+function editGate(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
+  if (isMarker(ev)) return deny(MARKER_OWNERS);
+  const change = settingsChange(ev);
+  if (change === "off") return deny(HOOKS_OWNERS);
+  return routeEdit(place, ev, deps) ?? (change === "asks" ? pre("ask", "claude_settings needs the owner's approval (pattern .claude/settings*.json): it changes which programs run with every call") : null);
 }
 
 /** Whether a file tool's path is a workspace marker, by its name or (through a symlink) the file it reaches. */
@@ -631,7 +649,7 @@ function routeApproval(place: ActivePlace, ev: HookEvent, deps: EngineDeps): Hoo
 export function preToolUse(place: ActivePlace, ev: HookEvent, deps: HookDeps): HookOutput {
   const tool = ev.tool_name ?? "";
   // The marker decides which sessions a workspace covers, so only the owner makes or changes it (R28).
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : switchesHooksOff(ev) ? deny(HOOKS_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return editGate(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {

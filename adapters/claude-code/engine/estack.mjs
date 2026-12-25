@@ -50884,29 +50884,44 @@ var NAME_THE_REPO = "name the repository: git -C <checkout> push, or cd into the
 var ownersCall = (folder) => `setting up estack in ${folder} is the owner's decision: start Claude Code there and run /estack:setup, or run it in a terminal`;
 var nestedMarker = (folder, root) => `${folder} is already inside the workspace ${root}; marking it is not allowed, and the workspace marker is the owner's`;
 var MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
-var HOOKS_OWNERS = "disableAllHooks switches off every estack check, so only the owner sets it, in an editor of their own";
+var HOOKS_OWNERS = "this would switch estack's checks off (disableAllHooks, or estack under enabledPlugins), so only the owner sets it, in an editor of their own";
 var SETTINGS_FILE = /(^|\/)\.claude\/settings(\.local)?\.json$/i;
-function switchesHooksOff(ev) {
+var RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
+function settingsChange(ev) {
   const raw = editedFile(ev);
-  if (!raw) return false;
+  if (!raw) return null;
   const file2 = resolveReal(ev.cwd, raw), input2 = ev.tool_input ?? {};
-  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file2)) return false;
-  let text2 = "";
+  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file2)) return null;
+  let was = "";
+  try {
+    was = readFileSync4(file2, "utf8");
+  } catch {
+  }
+  let text2 = was;
   if (typeof input2.content === "string") text2 = input2.content;
   else {
-    try {
-      text2 = readFileSync4(file2, "utf8");
-    } catch {
-    }
     const edits = Array.isArray(input2.edits) ? input2.edits : [input2];
     for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text2 = replace_all === true && a !== "" ? text2.split(a).join(b) : text2.replace(a, () => b);
   }
-  try {
-    const v = JSON.parse(text2)?.disableAllHooks;
-    return v !== void 0 && v !== false;
-  } catch {
-    return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text2);
-  }
+  const read = (t) => {
+    try {
+      const v = JSON.parse(t || "{}");
+      return v && typeof v === "object" ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const now = read(text2), before = read(was);
+  if (now === null) return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text2) || /"estack@[^"]*"\s*:\s*(?!true\b)/.test(text2) ? "off" : "asks";
+  const plugins = now.enabledPlugins && typeof now.enabledPlugins === "object" ? Object.entries(now.enabledPlugins) : [];
+  if (now.disableAllHooks !== void 0 && now.disableAllHooks !== false || plugins.some(([k, v]) => k.startsWith("estack@") && v !== true)) return "off";
+  return before === null || RUNS_PROGRAMS.some((k) => JSON.stringify(now[k]) !== JSON.stringify(before[k])) ? "asks" : null;
+}
+function editGate(place, ev, deps) {
+  if (isMarker(ev)) return deny(MARKER_OWNERS);
+  const change = settingsChange(ev);
+  if (change === "off") return deny(HOOKS_OWNERS);
+  return routeEdit(place, ev, deps) ?? (change === "asks" ? pre("ask", "claude_settings needs the owner's approval (pattern .claude/settings*.json): it changes which programs run with every call") : null);
 }
 function isMarker(ev) {
   const raw = editedFile(ev);
@@ -51050,7 +51065,7 @@ function routeApproval(place, ev, deps) {
 }
 function preToolUse(place, ev, deps) {
   const tool = ev.tool_name ?? "";
-  if (EDIT_TOOLS.has(tool)) return isMarker(ev) ? deny(MARKER_OWNERS) : switchesHooksOff(ev) ? deny(HOOKS_OWNERS) : routeEdit(place, ev, deps);
+  if (EDIT_TOOLS.has(tool)) return editGate(place, ev, deps);
   if (tool === "Bash") return routeBash(place, ev, deps);
   if (READ_TOOLS.has(tool)) return routeRead(ev, deps);
   if (tool.startsWith(MCP_PREFIX)) {

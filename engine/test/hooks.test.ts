@@ -139,11 +139,11 @@ describe("hooks", () => {
     test("a file tool that would leave disableAllHooks on is denied, in any of those files", () => {
       const dir = repo(), home = tempDir("estack-home-");
       task(dir);
-      for (const content of ['{"disableAllHooks": true}', '{ "permissions": {}, "disableAllHooks" : 1 }', '{"disable\\u0041llHooks": true}', '{\n// mine\n"disableAllHooks": true\n}']) {
+      for (const content of ['{"disableAllHooks": true}', '{"enabledPlugins": {"estack@inline": false}}', '{"enabledPlugins": {"other@x": true, "estack@estack": null}}', '{ /* mine */ "enabledPlugins": {"estack@inline": false} }', '{ "permissions": {}, "disableAllHooks" : 1 }', '{"disable\\u0041llHooks": true}', '{\n// mine\n"disableAllHooks": true\n}']) {
         for (const file of [".claude/settings.json", ".claude/settings.local.json", "sub/.CLAUDE/Settings.json"]) {
           const r = settings(dir, { content }, file);
           expect(decision(r), content).toBe("deny");
-          expect(reason(r)).toContain("disableAllHooks switches off every estack check");
+          expect(reason(r)).toContain("this would switch estack's checks off");
         }
         expect(decision(pre(dir, { tool_name: "Write", tool_input: { file_path: join(home, ".claude/settings.json"), content } }))).toBe("deny");
       }
@@ -159,6 +159,23 @@ describe("hooks", () => {
       expect(settings(dir, { old_string: '"x"', new_string: '"y"' }, undefined, "Edit")).toBeNull();
       expect(settings(dir, { content: '{"disableAllHooks": false}' })).toBeNull();
       expect(settings(dir, { content: 'disableAllHooks is documented here: "disableAllHooks": true' }, "docs/hooks.md")).toBeNull();
+    });
+
+    test("a change of the programs that run with every call asks the owner; anything else in the file doesn't", () => {
+      const dir = repo(), file = join(dir, ".claude/settings.json");
+      task(dir);
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(file, '{"permissions": {"allow": ["Bash(ls)"]}, "env": {"A": "1"}}');
+      const put = (v: object) => settings(dir, { content: JSON.stringify(v) }, ".claude/settings.json"), kept = { env: { A: "1" } };
+      for (const v of [{ ...kept, hooks: { PreToolUse: [] } }, { env: { A: "1", PATH: "/tmp/x" } }, {}, { ...kept, enabledPlugins: { "estack@estack": true } }]) {
+        const r = put(v);
+        expect(decision(r), JSON.stringify(v)).toBe("ask");
+        expect(reason(r)).toMatch(/^claude_settings needs the owner's approval \(pattern /);
+      }
+      expect(put({ ...kept, permissions: { allow: ["Bash(ls)", "Bash(pwd)"] } })).toBeNull();
+      const r = settings(repo(), { content: '{"hooks": {}}' }, ".claude/settings.json");      // without a task the edit rule comes first
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain("start_task");
     });
 
     test("the shell doesn't write them at all, where the text of a change can't be judged; reading and committing them stays free", () => {
