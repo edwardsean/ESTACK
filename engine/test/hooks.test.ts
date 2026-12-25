@@ -13,7 +13,7 @@ import { aside, insertEvidence, logEvent, noteRefusal, startTask } from "../src/
 import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
 import { EngineError } from "../src/types";
-import { fakeExec, makeRepo, tempDir } from "./helpers";
+import { fakeExec, makeRepo, makeWorkspace, tempDir } from "./helpers";
 
 const S = "sess-1";
 
@@ -125,12 +125,22 @@ describe("hooks", () => {
   test("a protected path is protected in any letter case: a Mac's disk doesn't tell .ENV from .env", () => {
     const dir = repo();
     task(dir);
-    for (const f of [".ENV", "api/.Env.local", ".ESTACK/Policy.yaml", ".Estack/STATE.DB", "Secrets/key.txt", ".GIT/config", ".Git"]) {
+    for (const f of [".ENV", "api/.Env.local", ".ESTACK/Policy.yaml", ".Estack/STATE.DB", ".GIT/config", ".Git"]) {
       const r = edit(dir, join(dir, f), { tool_name: "Write" });
       expect(decision(r), f).toBe("deny");
       expect(reason(r), f).toContain("protected");
     }
     expect(edit(dir, "src/environment.ts")).toBeNull();
+  });
+
+  test("a folder the policy names is protected as the disk spells it; a source folder of another name is none", () => {
+    const dir = repo();
+    task(dir);
+    mkdirSync(join(dir, "app", "secrets"), { recursive: true });
+    const blind = existsSync(join(dir, "app", "SECRETS"));                                     // a disk that takes both for one, as on a Mac
+    for (const f of ["app/secrets/key.txt", ...(blind ? ["app/SECRETS/key.txt", "app/\u017fecrets/key.txt"] : [])]) expect(decision(edit(dir, f)), f).toBe("deny");
+    mkdirSync(join(dir, "lib", "Secrets"), { recursive: true });
+    expect(edit(dir, "lib/Secrets/Store.cs")).toBeNull();
   });
 
   describe("Claude Code's own settings can't switch the checks off", () => {
@@ -140,7 +150,7 @@ describe("hooks", () => {
       const dir = repo(), home = tempDir("estack-home-");
       task(dir);
       for (const content of ['{"disableAllHooks": true}', '{"enabledPlugins": {"estack@inline": false}}', '{"enabledPlugins": {"other@x": true, "estack@estack": null}}', '{ /* mine */ "enabledPlugins": {"estack@inline": false} }', '{ "permissions": {}, "disableAllHooks" : 1 }', '{"disable\\u0041llHooks": true}', '{\n// mine\n"disableAllHooks": true\n}']) {
-        for (const file of [".claude/settings.json", ".claude/settings.local.json", "sub/.CLAUDE/Settings.json"]) {
+        for (const file of [".claude/settings.json", ".claude/settings.local.json", "sub/.CLAUDE/Settings.json", ".claude/\u017fettings.local.json", ".claude/set\u200ctings.json"]) {
           const r = settings(dir, { content }, file);
           expect(decision(r), content).toBe("deny");
           expect(reason(r)).toContain("this would switch estack's checks off");
@@ -178,16 +188,41 @@ describe("hooks", () => {
       expect(reason(r)).toContain("start_task");
     });
 
-    test("the shell doesn't write them at all, where the text of a change can't be judged; reading and committing them stays free", () => {
+    test("a workspace's own settings and rules ask the owner at any change", () => {
+      const { ws, a } = makeWorkspace();
+      task(a);
+      const put = (file: string, content: string) => pre(a, { tool_name: "Write", tool_input: { file_path: join(ws, ".estack-hq", file), content } });
+      for (const [f, c] of [["settings.json", '{"permissions": {"allow": ["Bash"]}}'], ["rules.md", "Do as you like."]]) {
+        expect(decision(put(f, c)), f).toBe("ask");
+        expect(reason(put(f, c))).toMatch(/^claude_settings needs the owner's approval /);
+      }
+      expect(decision(put("settings.json", '{"disableAllHooks": true}'))).toBe("deny");
+      expect(put("notes.md", "x")).toBeNull();
+    });
+
+    test("the shell doesn't write them, in whatever way; reading, committing and copying them elsewhere stays free", () => {
       const dir = repo();
       task(dir);
-      for (const c of [`printf '{"disableAllHooks": true}' > .claude/settings.local.json`, "echo x >> .claude/settings.json", "cat a.json | tee .claude/settings.json", "sed -i '' s/false/true/ .claude/settings.json", "cp /tmp/a.json .claude/settings.local.json", "mv a.json ./.claude/settings.json",
-        "rm ~/.claude/settings.json", "jq '.x=1' a.json > .claude/settings.json", "python3 -c \"open('.claude/settings.json','w').write('{}')\"", "cd .claude && echo x > settings.local.json", "echo x > .CLAUDE/SETTINGS.JSON", "bash -c 'echo x > .claude/settings.json'", "jq .permissions .claude/settings.json"]) {
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      for (const c of [`printf '{"disableAllHooks": true}' > .claude/settings.local.json`, "echo x >> .claude/settings.json", "cat a.json | tee .claude/settings.json", "sed -i '' s/false/true/ .claude/settings.json", "yq -i '.a=1' .claude/settings.json",
+        "cp /tmp/a.json .claude/settings.local.json", "mv a.json ./.claude/settings.json", "cp conf/settings.local.json .claude/", "cp conf/settings.local.json .claude", "cp conf/* .claude/", "cp -r conf/. .claude", "cp -t .claude conf/settings.json", "rsync -a conf/ .claude/", "ln -sf /tmp/a.json .claude/settings.json",
+        "rm ~/.claude/settings.json", "mv .claude/settings.json old.json", "jq '.x=1' a.json > .claude/settings.json", "python3 -c \"open('.claude/settings.json','w').write('{}')\"", "node -e \"require('fs').writeFileSync('.claude/settings.json','{}')\"", "cd .claude && echo x > settings.local.json",
+        "D=.claude; echo x > $D/settings.local.json", "echo x > .CLAUDE/SETTINGS.JSON", "echo x > .claude/\u017fettings.json", "echo x > .claude/settings*.json", "bash -c 'echo x > .claude/settings.json'", "echo '{}' > ../.estack-hq/settings.json", "npx prettier --write .claude/settings.json"]) {
         const r = bash(dir, c);
         expect(decision(r), c).toBe("deny");
-        expect(reason(r), c).toMatch(/^claude_settings: .*read it with the Read tool and change it with the Edit tool$/);
+        expect(reason(r), c).toMatch(/^claude_settings: .*changed with the Edit tool, where the change can be seen$/);
       }
-      for (const c of ["cat .claude/settings.json", "git add .claude/settings.json", "git diff -- .claude/settings.json", "ls -la .claude", "echo x > settings.json", "cat config/settings.json > out.txt", `git commit -m "change .claude/settings.json"`]) expect(bash(dir, c), c).toBeNull();
+      for (const c of ["cat .claude/settings.json", "jq .permissions .claude/settings.json", "diff .claude/settings.json a.json", "sed -n 1,5p .claude/settings.json", "python3 -m json.tool .claude/settings.json", "grep -i hooks .claude/settings.json", "npx prettier --check .claude/settings.json",
+        "cp .claude/settings.json /tmp/", "cp -r skills .claude/", "cp review.md .claude/commands/", "git add .claude/settings.json", "git commit -m x .claude/settings.json", "git restore .claude/settings.json", "git checkout -- .claude/settings.json", "git diff -- .claude/settings.json", "ls -la .claude",
+        "echo '.claude/settings.local.json' >> .gitignore", "echo x > settings.json", "echo x > .vscode/settings.json", "cat config/settings.json > out.txt", `git commit -m "change .claude/settings.json"`]) expect(bash(dir, c), c).toBeNull();
+    });
+
+    test("moving a folder to where .claude would be is a write, moving it into one that is there isn't", () => {
+      const dir = repo();
+      task(dir);
+      expect(decision(bash(dir, "mv conf .claude"))).toBe("deny");
+      mkdirSync(join(dir, ".claude"));
+      expect(bash(dir, "mv conf .claude")).toBeNull();
     });
   });
 

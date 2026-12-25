@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import type { Policy } from "./policy";
+import { SETTINGS, folded } from "./settings";
 
 const escapeRe = (c: string) => c.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&");
 
@@ -86,19 +88,21 @@ export type CommandVerdict =
 
 type Deny = Extract<CommandVerdict, { kind: "deny" }>;
 
-const SETTINGS_WHY = "a line in it switches every estack check off; read it with the Read tool and change it with the Edit tool";
+const SETTINGS_WHY = "a line in it can switch every estack check off, so it is changed with the Edit tool, where the change can be seen";
+/** The settings files in a text the parser can't follow, and a sign that it writes, rather than reads. */
+const SETTINGS_TEXT = /\.claude\/settings(?:\.local)?\.json|\.estack-hq\/(?:settings\.json|rules\.md)/;
+const WRITES_TEXT = />|\bwrite|\bopen\s*\([^)]*,\s*["'][wax]|\bdump\b|\b(?:rename|copy|move|unlink|remove|replace|rm|mv|cp|tee|sponge)\b|(?:^|\s)-i\b|--in-?place|--write\b|disableAllHooks|enabledPlugins/;
 /**
  * The built-in denials as text patterns, matched (case-insensitive) only against the text of a command the parser can't
  * follow (readCommand): there a mention is enough, as before spec 17.7. Every command it can follow meets the word
  * rules (builtinWordDeny) instead.
  */
-export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string; why?: string }> = [
+export const HARDCODED_DENY: ReadonlyArray<{ action: string; pattern: string }> = [
   { action: "engine_state", pattern: "*.estack/state.db*" },
   { action: "engine_state", pattern: "*sqlite3*state.db*" },
   { action: "engine_state", pattern: "*.estack/policy.yaml*" },
   // `.estack-w`, not the whole name, so a glob such as `cp .estack-w* ..` that reaches the marker is caught too.
   { action: "workspace_marker", pattern: "*.estack-w*" },
-  { action: "claude_settings", pattern: "*.claude/settings*.json*", why: SETTINGS_WHY },
   { action: "owner_only", pattern: "estack skip*" },
   { action: "owner_only", pattern: "estack cancel*" },
   { action: "owner_only", pattern: "estack override*" },
@@ -122,8 +126,9 @@ const HARDCODED_TESTS = HARDCODED_DENY.map((h) => ({ ...h, test: commandGlob(`*$
 function builtinTextDeny(text: string): Deny | null {
   const forms = [text, normaliseCommand(text)];
   for (const h of HARDCODED_TESTS) {
-    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true, ...(h.why ? { why: h.why } : {}) };
+    if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
+  if (forms.some((c) => SETTINGS_TEXT.test(folded(c)) && WRITES_TEXT.test(c))) return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
@@ -1309,7 +1314,7 @@ function builtinWordDeny(s: Segment): Deny | null {
     return hard("disable_hooks", "core.hooksPath");
   }
   const git = gitCall(words);
-  return (git && gitDeny(git)) ?? engineFilesDeny(s, run, git);
+  return (git && gitDeny(git)) ?? engineFilesDeny(s, run, git) ?? settingsDeny(s, run);
 }
 
 /** git commit's short options that take a value (the rest of the word, else the next word), and those that take one only in the word. */
@@ -1428,21 +1433,18 @@ const DB_FILES = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"
 
 /**
  * Which of the engine's own files a word names, resolved in `dir`: `state` (.estack/state.db*), `policy`
- * (.estack/policy.yaml), `marker` (.estack-workspace.yaml) or `folder` (.estack itself), or null; and `settings`, Claude
- * Code's own (.claude/settings.json and settings.local.json), where one line switches the hooks off. A glob counts when it
+ * (.estack/policy.yaml), `marker` (.estack-workspace.yaml) or `folder` (.estack itself), or null. A glob counts when it
  * can reach one (a dot name only by a glob that starts with `.`, as the shell globs), and a variable as the folder
  * (`$D/state.db`) can be .estack (ruling R8). Nothing under .estack/worktrees/, a worker's working copy, counts.
  */
-function engineFile(dir: string, word: string): "state" | "policy" | "marker" | "folder" | "settings" | null {
+function engineFile(dir: string, word: string): "state" | "policy" | "marker" | "folder" | null {
   const p = resolve(dir, word);
-  if (!/\.estack|\.claude|[*?$]/i.test(p)) return null;
+  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   const base = basename(p);
   const reaches = (glob: string, ...names: string[]) => {
     const re = pathGlob(glob, true);
     return names.some((n) => (glob.startsWith(".") || !n.startsWith(".")) && re.test(n));
   };
-  if (reaches(basename(dirname(p)), ".claude") && reaches(base, "settings.json", "settings.local.json")) return "settings";
-  if (!/\.estack|[*?$]/i.test(p) || /\/\.estack\/worktrees(\/|$)/i.test(p)) return null;
   if (base.toLowerCase().includes(".estack-w") || reaches(base, ".estack-workspace.yaml")) return "marker";
   if (reaches(base, ".estack")) return "folder";
   const folder = basename(dirname(p));
@@ -1474,15 +1476,48 @@ function engineFilesDeny(s: Segment, run: number, git: GitCall | null): Deny | n
       const f = name === "" ? null : engineFile(dir, name);
       if (f === "folder" && redirect === null && ["rm", "rmdir", "mv"].includes(program)) return hard("engine_state", `${program} .estack`);
       if (f === null || f === "folder" || (reads && redirect === null)) continue;
-      if (f === "settings") {
-        if (redirect === null && git?.sub === "add") continue;
-        return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
-      }
       if (f === "marker") return hard("workspace_marker", "*.estack-w*");
       return hard("engine_state", f === "state" ? "*.estack/state.db*" : ".estack/policy.yaml");
     }
   }
   return null;
+}
+
+/** Programs that write the files they name, that write into the last one they name, and what tells any other to write in place. */
+const WRITERS = new Set(["tee", "sponge", "truncate", "rm", "unlink", "shred", "dd", "ed", "ex", "vi", "vim", "nvim", "nano", "emacs"]);
+const COPIERS = new Set(["cp", "mv", "ln", "install", "rsync", "ditto"]);
+const IN_PLACE = /^(?:-i(?:[^-].*)?|--in-?place.*|--write|-w|--fix)$/i;
+const VARIABLE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
+
+/** Whether a word names one of the settings files (SETTINGS), resolved in `dir`, by a glob or with a variable as its folder too. */
+function namesSettings(dir: string, word: string): boolean {
+  const p = resolve(dir, word), base = folded(basename(p)), folder = basename(dirname(p)), glob = /[*?[]/.test(base) ? pathGlob(base, true) : null;
+  return Object.entries(SETTINGS).some(([at, files]) => (folded(folder) === at || VARIABLE.test(folder)) && files.some((f) => f === base || glob?.test(f)));
+}
+
+/**
+ * A part that writes one of the settings files: a redirect into it, a program that writes what it names, one told to write
+ * in place, or a copy or move that ends there, into its folder, or as its folder. Reading, committing and copying it
+ * elsewhere pass.
+ */
+function settingsDeny(s: Segment, run: number): Deny | null {
+  const { words, dir } = s, program = basename(words[run] ?? "").toLowerCase(), no = hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY), args: string[] = [];
+  for (let k = 0; k < words.length; k++) {
+    const redirect = WRITE_REDIRECT.exec(words[k]);
+    if (redirect !== null) { if (namesSettings(dir, redirect[1] || (words[++k] ?? ""))) return no; }
+    else if (/^\d*</.test(words[k])) { if (/^\d*<+$/.test(words[k])) k++; }
+    else if (k > run) args.push(words[k]);
+  }
+  const named = (w: string) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  if ((WRITERS.has(program) || (!READERS.has(program) && args.some((w) => IN_PLACE.test(w)))) && args.some(named)) return no;
+  if (!COPIERS.has(program)) return null;
+  const t = args.findIndex((w) => /^(?:-t|--target-directory)$/.test(w)), given = t >= 0 ? args[t + 1] : args.map((w) => /^(?:-t|--target-directory=)(.+)$/.exec(w)?.[1]).find((x) => x !== undefined);
+  const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === undefined ? plain.slice(0, -1) : plain;
+  if (to === undefined) return null;
+  if (named(to) || (program === "mv" && from.some(named))) return no;
+  const files = SETTINGS[folded(basename(resolve(dir, to)))];
+  // Into the folder: such a file, or whatever a glob or a folder's content brings. As the folder, when there is none yet: anything.
+  return files && (!existsSync(resolve(dir, to)) || from.some((w) => /[*?[]|\/\.?$/.test(w) || files.includes(folded(basename(w))))) ? no : null;
 }
 
 /** relPath is relative to the worktree root, uses `/`, no leading `./`. A pattern without `/` matches the basename at any depth. */
@@ -1492,9 +1527,13 @@ export function pathMatches(relPath: string, pattern: string): boolean {
   return re.test(relPath.slice(relPath.lastIndexOf("/") + 1));
 }
 
-/** In any letter case: a disk that doesn't tell `.ENV` from `.env` would open the same file. */
+/**
+ * A file named by its own name, and estack's own two, are protected however they are spelt: a disk that doesn't tell `.ENV`
+ * from `.env` opens the same file. A folder is protected as the policy spells it, so a source folder `Secrets/` is none;
+ * the edit gate asks with the spelling on the disk.
+ */
 export function isProtected(relPath: string, policy: Policy): boolean {
-  return policy.protected_paths.some((p) => pathMatches(relPath.toLowerCase(), p.toLowerCase()));
+  return policy.protected_paths.some((p) => (!p.includes("/") || p.startsWith(".estack/") ? pathMatches(folded(relPath), folded(p)) : pathMatches(relPath, p)));
 }
 
 export function isExempt(relPath: string, policy: Policy): boolean {

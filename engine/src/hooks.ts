@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkEdit, heldMessage } from "./claims";
 import { contextRatio } from "./context";
@@ -17,6 +17,7 @@ import {
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { noteAuthor } from "./review";
+import { folded, settingsChange } from "./settings";
 import { HOOK_GIT_TIMEOUT_MS, bindWorker, checkoutName, defaultBranch, listOpen, pushReadiness, noteRefusal, runBounded, logEvent, tx, type TaskView } from "./tasks";
 import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
@@ -83,6 +84,17 @@ export function resolveReal(cwd: string, p: string): string {
   return join(realpathSync(d), ...rest);
 }
 
+/**
+ * A path as the disk spells it, as far as it exists: a Mac opens `.ENV` and `.env` as the same file. What doesn't exist yet
+ * keeps the spelling it was given.
+ */
+function onDisk(abs: string): string {
+  let d = abs;
+  const rest: string[] = [];
+  while (!existsSync(d) && dirname(d) !== d) { rest.unshift(basename(d)); d = dirname(d); }
+  try { return join(realpathSync.native(d), ...rest); } catch { return abs; }
+}
+
 export function nearestDir(p: string): string {
   let d = dirname(p);
   while (!existsSync(d)) {
@@ -135,9 +147,10 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const rel = relative(worktree, abs).split(sep).join("/");
-  if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  if (/^\.git(\/|$)/i.test(rel)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  const given = relative(worktree, abs).split(sep).join("/");
+  if (given.startsWith("..") || isAbsolute(given)) return null;
+  const spelt = relative(onDisk(worktree), onDisk(abs)).split(sep).join("/"), rel = spelt.startsWith("..") || isAbsolute(spelt) ? given : spelt;
+  if (/^\.git(\/|$)/.test(folded(rel))) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
@@ -403,41 +416,10 @@ const nestedMarker = (folder: string, root: string) =>
 const MARKER_OWNERS = "the workspace marker is the owner's: run estack workspace init in a terminal";
 
 const HOOKS_OWNERS = "this would switch estack's checks off (disableAllHooks, or estack under enabledPlugins), so only the owner sets it, in an editor of their own";
-/** Claude Code's own settings, in a project or the owner's home. */
-const SETTINGS_FILE = /(^|\/)\.claude\/settings(\.local)?\.json$/i;
-/** What in them decides which programs run beside an agent's own calls. */
-const RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
-
-/**
- * What a file tool's call would do to those files: `off` when estack's checks would no longer run, `asks` when it changes
- * which programs run with every call, null when neither, or when it writes another file. Judged by what the file would hold.
- */
-function settingsChange(ev: HookEvent): "off" | "asks" | null {
-  const raw = editedFile(ev);
-  if (!raw) return null;
-  const file = resolveReal(ev.cwd, raw), input = ev.tool_input ?? {};
-  if (!SETTINGS_FILE.test(raw) && !SETTINGS_FILE.test(file)) return null;
-  let was = "";
-  try { was = readFileSync(file, "utf8"); } catch { /* a new file */ }
-  let text = was;
-  if (typeof input.content === "string") text = input.content;
-  else {
-    const edits = (Array.isArray(input.edits) ? input.edits : [input]) as { old_string?: unknown; new_string?: unknown; replace_all?: unknown }[];
-    for (const { old_string: a, new_string: b, replace_all } of edits) if (typeof a === "string" && typeof b === "string") text = replace_all === true && a !== "" ? text.split(a).join(b) : text.replace(a, () => b);
-  }
-  const read = (t: string): Record<string, unknown> | null => { try { const v = JSON.parse(t || "{}"); return v && typeof v === "object" ? v as Record<string, unknown> : null; } catch { return null; } };
-  const now = read(text), before = read(was);
-  // With comments in it a file doesn't parse, so its text is searched instead.
-  if (now === null) return /disableAllHooks["']?\s*:\s*(?!false\b)/.test(text) || /"estack@[^"]*"\s*:\s*(?!true\b)/.test(text) ? "off" : "asks";
-  const plugins = now.enabledPlugins && typeof now.enabledPlugins === "object" ? Object.entries(now.enabledPlugins) : [];
-  if (now.disableAllHooks !== undefined && now.disableAllHooks !== false || plugins.some(([k, v]) => k.startsWith("estack@") && v !== true)) return "off";
-  return before === null || RUNS_PROGRAMS.some((k) => JSON.stringify(now[k]) !== JSON.stringify(before[k])) ? "asks" : null;
-}
-
 /** The edit gate, with Claude Code's own settings looked at first. */
 function editGate(place: ActivePlace, ev: HookEvent, deps: EngineDeps): HookOutput {
   if (isMarker(ev)) return deny(MARKER_OWNERS);
-  const change = settingsChange(ev);
+  const raw = editedFile(ev), change = raw ? settingsChange(ev.cwd, raw, resolveReal(ev.cwd, raw), ev.tool_input ?? {}) : null;
   if (change === "off") return deny(HOOKS_OWNERS);
   return routeEdit(place, ev, deps) ?? (change === "asks" ? pre("ask", "claude_settings needs the owner's approval (pattern .claude/settings*.json): it changes which programs run with every call") : null);
 }
