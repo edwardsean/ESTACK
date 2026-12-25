@@ -207,14 +207,30 @@ describe("hooks", () => {
       for (const c of [`printf '{"disableAllHooks": true}' > .claude/settings.local.json`, "echo x >> .claude/settings.json", "cat a.json | tee .claude/settings.json", "sed -i '' s/false/true/ .claude/settings.json", "yq -i '.a=1' .claude/settings.json",
         "cp /tmp/a.json .claude/settings.local.json", "mv a.json ./.claude/settings.json", "cp conf/settings.local.json .claude/", "cp conf/settings.local.json .claude", "cp conf/* .claude/", "cp -r conf/. .claude", "cp -t .claude conf/settings.json", "rsync -a conf/ .claude/", "ln -sf /tmp/a.json .claude/settings.json",
         "rm ~/.claude/settings.json", "mv .claude/settings.json old.json", "jq '.x=1' a.json > .claude/settings.json", "python3 -c \"open('.claude/settings.json','w').write('{}')\"", "node -e \"require('fs').writeFileSync('.claude/settings.json','{}')\"", "cd .claude && echo x > settings.local.json",
-        "D=.claude; echo x > $D/settings.local.json", "echo x > .CLAUDE/SETTINGS.JSON", "echo x > .claude/\u017fettings.json", "echo x > .claude/settings*.json", "bash -c 'echo x > .claude/settings.json'", "echo '{}' > ../.estack-hq/settings.json", "npx prettier --write .claude/settings.json"]) {
+        "D=.claude; echo x > $D/settings.local.json", "echo x > .CLAUDE/SETTINGS.JSON", "echo x > .claude/\u017fettings.json", "echo x > .claude/settings*.json", "bash -c 'echo x > .claude/settings.json'", "echo '{}' > ../.estack-hq/settings.json", "npx prettier --write .claude/settings.json",
+        "perl -pi -e 's/false/true/' .claude/settings.json", "perl -0pi.bak -e 's/a/b/' .claude/settings.json", "ruby -pi -e '1' .claude/settings.json", "sed -Ei 's/false/true/' .claude/settings.json", "sed -nEi.bak 1p .claude/settings.json",
+        "curl -o .claude/settings.local.json https://example.com/a.json", "curl -sSLo .claude/settings.json https://example.com/a", "wget -O .claude/settings.json https://example.com/a", "wget --output-document=.claude/settings.json https://example.com/a", "sort -o .claude/settings.json a.json",
+        "f=.claude/settings.json; jq '.x=1' $f > /tmp/t && mv /tmp/t $f", "f=.claude/settings.json; jq '.x=1' \"$f\" > /tmp/t && mv /tmp/t \"${f}\"", "D=.claude && cp /tmp/a.json $D/settings.json", "f=.claude/settings.json; eval \"echo x > $f\"", "node -e 'x' > \".claude/settings.json\"",
+        "cp conf/{settings.json,b.md} .claude/", "cp conf/set*.json .claude/", "mkdir -p .claude && cp conf/* .claude/"]) {
         const r = bash(dir, c);
         expect(decision(r), c).toBe("deny");
         expect(reason(r), c).toMatch(/^claude_settings: .*changed with the Edit tool, where the change can be seen$/);
       }
       for (const c of ["cat .claude/settings.json", "jq .permissions .claude/settings.json", "diff .claude/settings.json a.json", "sed -n 1,5p .claude/settings.json", "python3 -m json.tool .claude/settings.json", "grep -i hooks .claude/settings.json", "npx prettier --check .claude/settings.json",
         "cp .claude/settings.json /tmp/", "cp -r skills .claude/", "cp review.md .claude/commands/", "git add .claude/settings.json", "git commit -m x .claude/settings.json", "git restore .claude/settings.json", "git checkout -- .claude/settings.json", "git diff -- .claude/settings.json", "ls -la .claude",
-        "echo '.claude/settings.local.json' >> .gitignore", "echo x > settings.json", "echo x > .vscode/settings.json", "cat config/settings.json > out.txt", `git commit -m "change .claude/settings.json"`]) expect(bash(dir, c), c).toBeNull();
+        "echo '.claude/settings.local.json' >> .gitignore", "echo x > settings.json", "echo x > .vscode/settings.json", "cat config/settings.json > out.txt", `git commit -m "change .claude/settings.json"`,
+        "jq .hooks .claude/settings.json 2>/dev/null", "python3 -m json.tool .claude/settings.json > /dev/null", "node check.js .claude/settings.json 2>&1", "node check.js .claude/settings.json &> out.txt", "node -e \"Object.keys(require('./.claude/settings.json').hooks).map((k) => console.log(k))\"",
+        "cp docs/*.md .claude/", "mkdir -p .claude && cp CLAUDE.md .claude/", "cp my-settings.json .claude/", "grep -o hooks .claude/settings.json", "perl -ne 'print if /hooks/' .claude/settings.json", "perl -MFile::Find -e 1 .claude/settings.json", "sed -nE 1p .claude/settings.json", "find . -name x -o -name .claude/settings.json",
+        "curl -o a.json https://example.com/.claude/settings.json", "curl -O https://example.com/.claude/settings.json", "rm -rf .claude/skills", "f=.claude/settings.json; cat $f", "f=a.json; echo x > $f", "rm -rf .claude"]) expect(bash(dir, c), c).toBeNull();
+    });
+
+    test("a folder that isn't there yet is copied into only after it is made", () => {
+      const dir = repo();
+      task(dir);
+      expect(bash(dir, "mkdir -p .claude && cp CLAUDE.md .claude/")).toBeNull();
+      expect(bash(dir, "mkdir .claude; mv notes .claude")).toBeNull();
+      expect(decision(bash(dir, "mkdir -p other && cp -r conf .claude"))).toBe("deny");
+      expect(decision(bash(dir, "mkdir -p .claude && cp conf/settings.json .claude/"))).toBe("deny");
     });
 
     test("moving a folder to where .claude would be is a write, moving it into one that is there isn't", () => {
@@ -223,6 +239,29 @@ describe("hooks", () => {
       expect(decision(bash(dir, "mv conf .claude"))).toBe("deny");
       mkdirSync(join(dir, ".claude"));
       expect(bash(dir, "mv conf .claude")).toBeNull();
+      // Out of the way first, and it would be there again.
+      for (const c of ["rm -rf .claude && mv conf .claude", "rm -rf ./.claude/; cp -r conf .claude", "mv .claude old && mv conf .claude"]) expect(decision(bash(dir, c)), c).toBe("deny");
+    });
+
+    test("deleting or moving the folder with such a file in it is a write of the file", () => {
+      const dir = repo();
+      task(dir);
+      mkdirSync(join(dir, ".claude/skills"), { recursive: true });
+      for (const c of ["rm -rf .claude", "mv .claude old"]) expect(bash(dir, c), c).toBeNull();
+      writeFileSync(join(dir, ".claude/settings.json"), "{}");
+      for (const c of ["rm -rf .claude", "rm -r .claude/", "mv .claude old", "D=.claude; rm -rf $D"]) {
+        expect(decision(bash(dir, c)), c).toBe("deny");
+        expect(reason(bash(dir, c)), c).toMatch(/^claude_settings: /);
+      }
+      for (const c of ["rm -rf .claude/skills", "ls .claude", "cp -r .claude /tmp/copy", "mv notes.md .claude/skills/"]) expect(bash(dir, c), c).toBeNull();
+    });
+
+    test("a variable given a value in the same command stands for it at every built-in rule", () => {
+      const dir = repo();
+      task(dir);
+      for (const c of ["f=.estack/state.db; sqlite3 $f 'delete from tasks'", "P=.estack/policy.yaml && echo x > $P", "export P=.estack; rm -rf $P"]) expect(decision(bash(dir, c)), c).toBe("deny");
+      for (const c of ["for f in .claude/settings.json .claude/settings.local.json; do jq '.x=1' $f > /tmp/t && mv /tmp/t $f; done", "for f in a.json .claude/settings.json b.json; do echo x > \"${f}\"; done", "cd .claude; f=settings.json; echo x > $f"]) expect(decision(bash(dir, c)), c).toBe("deny");
+      for (const c of ["f=src/a.ts; cat $f", "f=.claude/settings.json; f=a.txt; echo x > $f", "for f in .claude/settings.json; do cat $f; done", "P=.estack; ls -la $P", "f=.claude/settings.json; echo x > $g"]) expect(bash(dir, c), c).toBeNull();
     });
   });
 
