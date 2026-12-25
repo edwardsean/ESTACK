@@ -9,7 +9,7 @@ import { recordOverride, skipStep } from "../src/owner";
 import { initRepo } from "../src/policy";
 import { realExec, type Exec } from "../src/exec";
 import { preCommit, prePush } from "../src/githooks";
-import { insertEvidence, logEvent, startTask } from "../src/tasks";
+import { aside, insertEvidence, logEvent, noteRefusal, startTask } from "../src/tasks";
 import { runCheck } from "../src/checks";
 import { consumeHandover, saveSessionHandover, type HandoverInput } from "../src/handover";
 import { EngineError } from "../src/types";
@@ -131,7 +131,7 @@ describe("hooks", () => {
       const r = edit(dir, "src/a.ts");
       expect(decision(r)).toBe("deny");
       expect(reason(r)).toContain("start_task");
-      expect(refused(dir)).toEqual([{ actor: `${S}/main`, task_id: null, path: "src/a.ts", reason: "no_task" }]);
+      expect(refused(dir)).toEqual([{ actor: `${S}/main`, task_id: null, path: "src/a.ts", reason: "no_task", checkout: "." }]);
     });
 
     test("a protected path and git's own files", () => {
@@ -154,6 +154,24 @@ describe("hooks", () => {
       expect(JSON.stringify(refused(dir))).not.toContain("secret words");
     });
 
+    test("an agent counts apart from its session, and again only after ten minutes; a clock set back changes nothing", () => {
+      const dir = repo();
+      const at = (iso: string, o: Partial<HookEvent> = {}) => runHook("pre-tool-use", ev(dir, { tool_name: "Edit", tool_input: { file_path: "src/a.ts" }, ...o }), { ...deps, now: () => new Date(iso) });
+      at("2026-12-25T08:00:00Z"); at("2026-12-25T08:01:00Z", { agent_id: "a1" }); at("2026-12-25T08:02:00Z", { agent_id: "a1" });
+      expect(refused(dir).map((x) => x.actor)).toEqual([`${S}/main`, `${S}/a1`]);
+      at("2026-12-25T07:00:00Z", { agent_id: "a1" });
+      expect(refused(dir)).toHaveLength(3);
+    });
+
+    test("the same path in another checkout is its own refusal, named from the main checkout", () => {
+      const dir = repo(), wt = join(tempDir("estack-wt-"), "wt");
+      execFileSync("git", ["worktree", "add", "-b", "feat", wt], { cwd: dir, stdio: "ignore" });
+      edit(dir, "src/a.ts"); edit(wt, "src/a.ts"); edit(wt, ".git"); edit(dir, join(dir, ".git", "hooks", "pre-push"));
+      const got = refused(dir), other = got[1].checkout as string;
+      expect(got.map((x) => [x.checkout, x.path, x.reason])).toEqual([[".", "src/a.ts", "no_task"], [other, "src/a.ts", "no_task"], [other, ".git", "protected"], [".", ".git/hooks/pre-push", "protected"]]);
+      expect(other).toMatch(/^\.\.\/.*wt$/);
+    });
+
     test("an allowed edit, an exempt path and a read write nothing", () => {
       const dir = repo();
       task(dir);
@@ -174,8 +192,20 @@ describe("hooks", () => {
       lock.close();
       expect(decision(r)).toBe("deny");
       expect(reason(r)).toContain("start_task");
-      expect(took).toBeLessThan(1500);
       expect(refused(dir)).toEqual([]);
+      const t1 = Date.now();
+      edit(dir, "src/a.ts");
+      expect(took - (Date.now() - t1)).toBeLessThan(700);      // the note waits a tenth of a second, not the hook's 3.5
+    });
+
+    test("after a note, a decision waits for the database as long as before", () => {
+      const e = openEngine(repo(), deps), wait = () => Number(Object.values(e.db.prepare("PRAGMA busy_timeout").get() as object)[0]), was = wait();
+      try {
+        noteRefusal(e, { session_id: S }, "edit_denied", { path: "a", reason: "no_task", checkout: "." });
+        expect(wait()).toBe(was);
+        aside(e, () => { expect(wait()).toBe(100); throw new Error("anything"); });
+        expect(wait()).toBe(was);
+      } finally { e.db.close(); }
     });
   });
 

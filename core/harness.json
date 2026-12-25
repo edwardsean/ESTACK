@@ -12,25 +12,25 @@
       "id": "plan",
       "name": "Plan",
       "does": "Drawn first, like a floor plan",
-      "more": "An architect draws two shapes and picks one. A hard one is tried three ways, and a judge decides."
+      "more": "An architect draws two shapes and picks one. A hard one is tried three ways, and the best is chosen."
     },
     {
       "id": "reuse_check",
       "name": "What exists",
       "does": "Used again, not built again",
-      "more": "An explorer searches your code before anything new is written."
+      "more": "The main agent has to search your code itself before anything new is written."
     },
     {
       "id": "implement",
       "name": "Build",
       "does": "Part by part, each on its own copy",
-      "more": "Builders work side by side. No two of them change the same file."
+      "more": "Builders work side by side. estack keeps two of them off the same code file."
     },
     {
       "id": "test",
       "name": "Test",
-      "does": "For everything that changed",
-      "more": "The engine runs the tests itself and keeps the result."
+      "does": "Run by the engine, not by the agent",
+      "more": "The result is kept with the feature."
     },
     {
       "id": "verify",
@@ -41,14 +41,14 @@
     {
       "id": "review",
       "name": "Review",
-      "does": "Every change is read",
-      "more": "By an agent that had no hand in it. What changes afterwards is read again."
+      "does": "Every change of code is read",
+      "more": "By an agent that had no hand in it. Code that changes later is read again, tests and texts are not."
     },
     {
       "id": "pr",
       "name": "Pull request",
-      "does": "Ready, with its proof",
-      "more": "The branch leaves your computer and waits for you."
+      "does": "Open, with its proof",
+      "more": "The branch leaves your computer and waits for you. The review can still be going on."
     },
     {
       "id": "live",
@@ -63,16 +63,16 @@
       "name": "Yours: the plan",
       "owner": true,
       "before": "reuse_check",
-      "stops": "A bigger change before you have seen its plan.",
-      "blind": "This gate has no lock. The main agent has to wait for your yes."
+      "stops": "A big plan in several phases, until you say yes. Smaller plans go ahead without asking.",
+      "blind": "This gate has no lock. The main agent has to keep to it by itself."
     },
     {
       "id": "edit",
       "name": "No task, no edit",
       "owner": false,
       "before": "implement",
-      "stops": "An edit without an open task, and every edit to secrets, rules and git's own files.",
-      "blind": "A file written by a shell command. The check at the commit still sees it."
+      "stops": "Changing code without an open task, and any edit to .env files, secrets folders, git or estack's rules.",
+      "blind": "Files written by a shell command. The commit check finds them later, but not a file git ignores."
     },
     {
       "id": "check",
@@ -80,7 +80,7 @@
       "owner": false,
       "before": "verify",
       "stops": "A test that an agent only says has passed. The engine runs it and reads the result.",
-      "blind": "A wrong expected value in a test. The review has to find it."
+      "blind": "A wrong expected value in a test. Nobody else reads a change that touches only tests, so look at it yourself."
     },
     {
       "id": "review",
@@ -96,7 +96,7 @@
       "owner": false,
       "before": "pr",
       "stops": "A push of any other commit, and every push into the main branch.",
-      "blind": "What you push yourself. Your own terminal is never checked."
+      "blind": "What you push yourself, and a push hidden in a script when other git hooks are set up."
     },
     {
       "id": "merge",
@@ -111,8 +111,8 @@
       "name": "Yours: the release",
       "owner": true,
       "before": "live",
-      "stops": "Deploy, publish and database changes, until you say yes.",
-      "blind": "A release script with an unusual name, until you add it to the rules."
+      "stops": "The commands it knows for deploying, publishing and changing a database, until you say yes.",
+      "blind": "Commands it does not know, such as your own scripts or another tool. Add those to the rules."
     }
   ]
 }

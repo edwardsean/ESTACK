@@ -295,7 +295,8 @@ export function activityAfter(e: Engine, h: Handover): string | null {
     "SELECT id FROM events WHERE kind = 'handover_saved' AND json_extract(payload_json, '$.id') = ? ORDER BY id LIMIT 1",
   ).get(h.id) as { id: number } | undefined;
   if (!saved) return null;
-  const row = e.db.prepare("SELECT at FROM events WHERE id > ? AND actor LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1")
+  // A refused edit is no work: a session that only tried one has not gone on.
+  const row = e.db.prepare("SELECT at FROM events WHERE id > ? AND actor LIKE ? ESCAPE '\\' AND kind <> 'edit_denied' ORDER BY id DESC LIMIT 1")
     .get(saved.id, `${h.from_session.replace(/[\\%_]/g, "\\$&")}/%`) as { at: string } | undefined;
   return row?.at ?? null;
 }

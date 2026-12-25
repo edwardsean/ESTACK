@@ -30850,6 +30850,7 @@ ${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? 
 
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
+import { relative as relative2 } from "node:path";
 function tx(e, fn) {
   e.db.exec("BEGIN IMMEDIATE");
   try {
@@ -30872,6 +30873,13 @@ function aside(e, note) {
   } finally {
     e.db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
   }
+}
+function noteRefusal(e, actor, kind, payload) {
+  aside(e, () => {
+    const at = iso2(e), since2 = new Date(e.now().getTime() - NOTE_ONCE_MS).toISOString(), who = actorId(actor), body = JSON.stringify(payload);
+    e.db.prepare(`INSERT INTO events (at, actor, kind, task_id, payload_json) SELECT ?, ?, ?, NULL, ?
+      WHERE NOT EXISTS (SELECT 1 FROM events WHERE kind = ? AND actor = ? AND at > ? AND at <= ? AND payload_json = ?)`).run(at, who, kind, body, kind, who, since2, at, body);
+  });
 }
 function view(e, id) {
   const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
@@ -31327,7 +31335,7 @@ function completeStep(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
-var iso2, ASIDE_BUSY_MS, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting, PR_URL;
+var iso2, ASIDE_BUSY_MS, checkoutName, NOTE_ONCE_MS, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting, PR_URL;
 var init_tasks = __esm({
   "engine/src/tasks.ts"() {
     "use strict";
@@ -31341,6 +31349,8 @@ var init_tasks = __esm({
     init_weakened();
     iso2 = (e) => e.now().toISOString();
     ASIDE_BUSY_MS = 100;
+    checkoutName = (e, checkout) => relative2(e.repo.root, checkout) || ".";
+    NOTE_ONCE_MS = 10 * 60 * 1e3;
     EVIDENCE_TIMEOUT_MS = 3e4;
     HOOK_GIT_TIMEOUT_MS = 5e3;
     workerSteps = (steps) => steps.map((s) => s === "pr" ? "merge" : s);
@@ -32011,7 +32021,7 @@ function activityAfter(e, h) {
     "SELECT id FROM events WHERE kind = 'handover_saved' AND json_extract(payload_json, '$.id') = ? ORDER BY id LIMIT 1"
   ).get(h.id);
   if (!saved) return null;
-  const row = e.db.prepare("SELECT at FROM events WHERE id > ? AND actor LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1").get(saved.id, `${h.from_session.replace(/[\\%_]/g, "\\$&")}/%`);
+  const row = e.db.prepare("SELECT at FROM events WHERE id > ? AND actor LIKE ? ESCAPE '\\' AND kind <> 'edit_denied' ORDER BY id DESC LIMIT 1").get(saved.id, `${h.from_session.replace(/[\\%_]/g, "\\$&")}/%`);
   return row?.at ?? null;
 }
 function pendingHandovers(e, checkout, opts = {}) {
@@ -44587,50 +44597,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative5, options, skipNormalization) {
+    function resolveComponent(base, relative6, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize(base, options), options);
-        relative5 = parse5(serialize(relative5, options), options);
+        relative6 = parse5(serialize(relative6, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative5.scheme) {
-        target.scheme = relative5.scheme;
-        target.userinfo = relative5.userinfo;
-        target.host = relative5.host;
-        target.port = relative5.port;
-        target.path = removeDotSegments(relative5.path || "");
-        target.query = relative5.query;
+      if (!options.tolerant && relative6.scheme) {
+        target.scheme = relative6.scheme;
+        target.userinfo = relative6.userinfo;
+        target.host = relative6.host;
+        target.port = relative6.port;
+        target.path = removeDotSegments(relative6.path || "");
+        target.query = relative6.query;
       } else {
-        if (relative5.userinfo !== void 0 || relative5.host !== void 0 || relative5.port !== void 0) {
-          target.userinfo = relative5.userinfo;
-          target.host = relative5.host;
-          target.port = relative5.port;
-          target.path = removeDotSegments(relative5.path || "");
-          target.query = relative5.query;
+        if (relative6.userinfo !== void 0 || relative6.host !== void 0 || relative6.port !== void 0) {
+          target.userinfo = relative6.userinfo;
+          target.host = relative6.host;
+          target.port = relative6.port;
+          target.path = removeDotSegments(relative6.path || "");
+          target.query = relative6.query;
         } else {
-          if (!relative5.path) {
+          if (!relative6.path) {
             target.path = base.path;
-            if (relative5.query !== void 0) {
-              target.query = relative5.query;
+            if (relative6.query !== void 0) {
+              target.query = relative6.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative5.path[0] === "/") {
-              target.path = removeDotSegments(relative5.path);
+            if (relative6.path[0] === "/") {
+              target.path = removeDotSegments(relative6.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative5.path;
+                target.path = "/" + relative6.path;
               } else if (!base.path) {
-                target.path = relative5.path;
+                target.path = relative6.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative5.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative6.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative5.query;
+            target.query = relative6.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -44638,7 +44648,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative5.fragment;
+      target.fragment = relative6.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -49725,14 +49735,14 @@ var init_stdio2 = __esm({
 
 // engine/src/codemap.ts
 import { existsSync as existsSync13, realpathSync as realpathSync7 } from "node:fs";
-import { isAbsolute as isAbsolute5, relative as relative4, resolve as resolve6, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute5, relative as relative5, resolve as resolve6, sep as sep4 } from "node:path";
 function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative4(root, real(resolve6(root, path))).split(sep4).join("/");
+  const rel = relative5(root, real(resolve6(root, path))).split(sep4).join("/");
   if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
@@ -50348,7 +50358,7 @@ import { fileURLToPath } from "node:url";
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync11, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join10, relative as relative4, resolve as resolve4, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50534,7 +50544,7 @@ function compactLines(ws, ev, deps) {
 // engine/src/mapfirst.ts
 init_graph();
 import { existsSync as existsSync10, statSync as statSync3 } from "node:fs";
-import { relative as relative2, sep as sep2 } from "node:path";
+import { relative as relative3, sep as sep2 } from "node:path";
 init_tasks();
 init_types();
 var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep"]);
@@ -50573,7 +50583,7 @@ function preRead(e, ev) {
     if (!task) return null;
     const mapped = mappedFiles(checkout);
     if (!mapped) return null;
-    const rel = relative2(checkout, abs).split(sep2).join("/") || ".";
+    const rel = relative3(checkout, abs).split(sep2).join("/") || ".";
     if (isRead && !mapped.has(rel)) return null;
     const by = actorId(actorOf(ev));
     const searched = e.db.prepare(
@@ -50655,14 +50665,8 @@ function editedFile(ev) {
   return raw || null;
 }
 var startTaskHint = (worktree, rel) => `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
-var EDIT_NOTE_MS = 10 * 60 * 1e3;
-function denyEdit(e, ev, path, why, message) {
-  aside(e, () => {
-    const since2 = new Date(e.now().getTime() - EDIT_NOTE_MS).toISOString();
-    const known = e.db.prepare(`SELECT 1 FROM events WHERE kind = 'edit_denied' AND actor = ? AND at >= ?
-      AND json_extract(payload_json, '$.path') = ? LIMIT 1`).get(actorId(actorOf(ev)), since2, path);
-    if (!known) logEvent(e, actorOf(ev), "edit_denied", null, { path, reason: why });
-  });
+function denyEdit(e, ev, checkout, path, reason, message) {
+  noteRefusal(e, actorOf(ev), "edit_denied", { path: path.slice(0, 500), reason, checkout: checkoutName(e, checkout) });
   return deny(message);
 }
 function preEdit(e, ev, noTask) {
@@ -50678,14 +50682,14 @@ function preEdit(e, ev, noTask) {
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
     const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
-    const path = relative3(e.repo.root, abs).split(sep3).join("/");
-    return inGit ? denyEdit(e, ev, path, "protected", `${path} is protected (git directory)`) : null;
+    const path = relative4(e.repo.root, abs).split(sep3).join("/");
+    return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const rel = relative3(worktree, abs).split(sep3).join("/");
+  const rel = relative4(worktree, abs).split(sep3).join("/");
   if (rel.startsWith("..") || isAbsolute4(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, rel, "protected", `${rel} is protected (git directory)`);
-  if (isProtected(rel, e.policy)) return denyEdit(e, ev, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
+  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
     `SELECT t.id FROM tasks t JOIN task_bindings b ON b.task_id = t.id
@@ -50699,7 +50703,7 @@ function preEdit(e, ev, noTask) {
     for (const t of e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ?").all(worktree)) noteAuthor(e, Number(t.id), actorOf(ev));
     return null;
   }
-  return denyEdit(e, ev, rel, "no_task", noTask(worktree, rel));
+  return denyEdit(e, ev, worktree, rel, "no_task", noTask(worktree, rel));
 }
 function recordAsk(e, ev, taskId, action, command) {
   const id = ev.tool_use_id;
@@ -51473,6 +51477,9 @@ function preCommit(e, cwd) {
   }
   return lost.length > 0 ? lost.join("\n") : null;
 }
+function refusalKind(message) {
+  return /^commit touches protected /.test(message) ? "protected" : /^no (open )?estack task /.test(message) ? "no_task" : /^pushing into /.test(message) ? "default_branch" : / is pushed under its own name, /.test(message) ? "other_name" : / was added after verify; /.test(message) ? "changed_commit" : /\bverify\b/.test(message) ? "unverified" : "held";
+}
 var ZEROS = /^0+$/;
 function prePush(e, cwd, stdin) {
   let main2 = null;
@@ -51545,7 +51552,7 @@ var USAGE = `usage: estack <command>
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
   tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
-var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events"];
+var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
 var Usage = class extends Error {
 };
 var runHookDeny = (reason) => ({
@@ -51774,7 +51781,7 @@ function dispatch(cmd, rest, io) {
       try {
         const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
-        aside(e, () => logEvent(e, { session_id: "git" }, "git_denied", null, { hook: name, message: msg.split("\n")[0].slice(0, 200) }));
+        noteRefusal(e, { session_id: "git" }, "git_denied", { hook: name, reason: refusalKind(msg), checkout: checkoutName(e, e.cwd) });
         io.err(`estack: ${msg}
 `);
         return 1;

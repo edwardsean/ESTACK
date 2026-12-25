@@ -16,7 +16,7 @@ import { main } from "../src/cli";
 import { runHook } from "../src/hooks";
 import { createServer } from "../src/mcp";
 import { initRepo } from "../src/policy";
-import { completeStep, logEvent, startTask, type EvidenceInput } from "../src/tasks";
+import { completeStep, logEvent, noteRefusal, startTask, type EvidenceInput } from "../src/tasks";
 import { EngineError, type Actor } from "../src/types";
 import { findWorkspace } from "../src/workspace";
 import { makeMember, makeRepo, makeWorkspace, fakeExec, tempDir } from "./helpers";
@@ -241,6 +241,17 @@ describe("handover assembly", () => {
     saveTaskHandover(e, a.task.id, {}, cto);
     saveSessionHandover(e, { goal: "g" }, cto);
     consumeHandover(e, fresh);
+    expect(pendingHandovers(e)).toEqual([]);
+  });
+
+  test("a refused edit is no work: the handover still waits", () => {
+    const { e } = setup();
+    const h = saveSessionHandover(e, { goal: "g", plan: ["next"] }, cto);
+    const before = pendingHandovers(e).map((x) => x.id);
+    expect(before).toEqual([h.id]);
+    noteRefusal(e, cto, "edit_denied", { path: "src/a.ts", reason: "no_task", checkout: "." });
+    expect(pendingHandovers(e).map((x) => x.id)).toEqual(before);
+    logEvent(e, cto, "evidence", null, {});
     expect(pendingHandovers(e)).toEqual([]);
   });
 

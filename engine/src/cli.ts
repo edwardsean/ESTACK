@@ -6,7 +6,7 @@ import { openEngine } from "./engine";
 import { runHook, type HookEvent } from "./hooks";
 import { runCheck } from "./checks";
 import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelease, ownerReleaseTask, recordOverride, skipStep } from "./owner";
-import { preCommit, prePush, installGitHooks } from "./githooks";
+import { preCommit, prePush, installGitHooks, refusalKind } from "./githooks";
 import { afterCommit } from "./duplicates";
 import { defaultPolicyYaml, initRepo, loadPolicy } from "./policy";
 import { realExec, runningBundle, TOOL_TOKEN, type Exec } from "./exec";
@@ -18,7 +18,7 @@ import {
 } from "./graph";
 import { activeClaims, keptWorktrees, strayWorktrees } from "./claims";
 import { refreshStatus } from "./outcomes";
-import { aside, listOpen, logEvent } from "./tasks";
+import { checkoutName, listOpen, noteRefusal } from "./tasks";
 import { plannedTasks, startingTasks } from "./plan";
 import { EngineError } from "./types";
 import { placeOf, withEngine, withMember, workspaceStatus } from "./place";
@@ -49,7 +49,7 @@ const USAGE = `usage: estack <command>
 `;
 
 /** What this engine supports (spec 17.8); a name is added when a feature the studio depends on lands. */
-const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events"];
+const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
 
 class Usage extends Error {}
 
@@ -265,7 +265,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
         const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
         // Noted for whoever asks later what the gate stops.
-        aside(e, () => logEvent(e, { session_id: "git" }, "git_denied", null, { hook: name, message: msg.split("\n")[0].slice(0, 200) }));
+        noteRefusal(e, { session_id: "git" }, "git_denied", { hook: name, reason: refusalKind(msg), checkout: checkoutName(e, e.cwd) });
         io.err(`estack: ${msg}\n`);
         return 1;
       } finally {

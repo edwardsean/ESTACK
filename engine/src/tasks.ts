@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { relative } from "node:path";
 import { passClaims, releaseClaims, releaseOnClose, removeOnClose, removeWorktreeLogged, syncMerged } from "./claims";
 import { mergeConflictGrants, recordMergeConflicts, recordOutcomes } from "./outcomes";
 import { busy } from "./db";
@@ -54,6 +55,22 @@ export function aside(e: Engine, note: () => void): void {
   } catch { /* the decision stands without its note */ } finally {
     e.db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
   }
+}
+
+/** A checkout as the notes name it: seen from the main one, so that no note holds the owner's own folders. */
+export const checkoutName = (e: Engine, checkout: string): string => relative(e.repo.root, checkout) || ".";
+
+/** A note that says the same as an earlier one is left out for this long. */
+const NOTE_ONCE_MS = 10 * 60 * 1000;
+
+/** Note a refusal beside it, once in ten minutes for the same one. A single statement, so that several hooks at once leave one note. */
+export function noteRefusal(e: Engine, actor: Actor, kind: "edit_denied" | "git_denied", payload: Record<string, string>): void {
+  aside(e, () => {
+    const at = iso(e), since = new Date(e.now().getTime() - NOTE_ONCE_MS).toISOString(), who = actorId(actor), body = JSON.stringify(payload);
+    e.db.prepare(`INSERT INTO events (at, actor, kind, task_id, payload_json) SELECT ?, ?, ?, NULL, ?
+      WHERE NOT EXISTS (SELECT 1 FROM events WHERE kind = ? AND actor = ? AND at > ? AND at <= ? AND payload_json = ?)`)
+      .run(at, who, kind, body, kind, who, since, at, body);
+  });
 }
 
 function view(e: Engine, id: number): TaskView {

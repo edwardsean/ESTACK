@@ -17,8 +17,8 @@ import {
 } from "./match";
 import { placeOf, startFolder, withMember, withRoot, type EngineDeps, type Place } from "./place";
 import { noteAuthor } from "./review";
-import { HOOK_GIT_TIMEOUT_MS, aside, bindWorker, defaultBranch, listOpen, pushReadiness, runBounded, logEvent, tx, type TaskView } from "./tasks";
-import { EngineError, actorId, type Actor, type Task } from "./types";
+import { HOOK_GIT_TIMEOUT_MS, bindWorker, checkoutName, defaultBranch, listOpen, pushReadiness, noteRefusal, runBounded, logEvent, tx, type TaskView } from "./tasks";
+import { EngineError, type Actor, type Task } from "./types";
 import { WORKSPACE_MARKER, enclosingWorkspace, memberOf, needsTaskReason, notSetUpReason, targetOf, type Workspace } from "./workspace";
 
 export interface HookEvent {
@@ -105,17 +105,9 @@ type NoTask = (worktree: string, rel: string) => string;
 const startTaskHint: NoTask = (worktree, rel) =>
   `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
 
-/** The same refused edit within this time is one note. */
-const EDIT_NOTE_MS = 10 * 60 * 1000;
-
-/** Refuse an edit, and note its path and the reason for whoever asks later what the gate stops. Never what was to be written. */
-function denyEdit(e: Engine, ev: HookEvent, path: string, why: "no_task" | "protected", message: string): HookOutput {
-  aside(e, () => {
-    const since = new Date(e.now().getTime() - EDIT_NOTE_MS).toISOString();
-    const known = e.db.prepare(`SELECT 1 FROM events WHERE kind = 'edit_denied' AND actor = ? AND at >= ?
-      AND json_extract(payload_json, '$.path') = ? LIMIT 1`).get(actorId(actorOf(ev)), since, path);
-    if (!known) logEvent(e, actorOf(ev), "edit_denied", null, { path, reason: why });
-  });
+/** Refuse an edit, and note its path, the reason and the checkout for whoever asks later what the gate stops. Never what was to be written. */
+function denyEdit(e: Engine, ev: HookEvent, checkout: string, path: string, reason: "no_task" | "protected", message: string): HookOutput {
+  noteRefusal(e, actorOf(ev), "edit_denied", { path: path.slice(0, 500), reason, checkout: checkoutName(e, checkout) });
   return deny(message);
 }
 
@@ -139,13 +131,13 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     const commonReal = realpathSync(common.stdout.trim());
     const inGit = abs === commonReal || abs.startsWith(commonReal + sep);
     const path = relative(e.repo.root, abs).split(sep).join("/");
-    return inGit ? denyEdit(e, ev, path, "protected", `${path} is protected (git directory)`) : null;
+    return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative(worktree, abs).split(sep).join("/");
   if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, rel, "protected", `${rel} is protected (git directory)`);
-  if (isProtected(rel, e.policy)) return denyEdit(e, ev, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
+  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
+  if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
     `SELECT t.id FROM tasks t JOIN task_bindings b ON b.task_id = t.id
@@ -160,7 +152,7 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
     for (const t of e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ?").all(worktree)) noteAuthor(e, Number(t.id), actorOf(ev));
     return null;
   }
-  return denyEdit(e, ev, rel, "no_task", noTask(worktree, rel));
+  return denyEdit(e, ev, worktree, rel, "no_task", noTask(worktree, rel));
 }
 
 /** Record a call's ask once: a busy database re-runs the whole hook, and the call's first run may already have written it. */
