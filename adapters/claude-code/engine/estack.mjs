@@ -51478,7 +51478,7 @@ function preCommit(e, cwd) {
   return lost.length > 0 ? lost.join("\n") : null;
 }
 function refusalKind(message) {
-  return /^commit touches protected /.test(message) ? "protected" : /^no (open )?estack task /.test(message) ? "no_task" : /^pushing into /.test(message) ? "default_branch" : / is pushed under its own name, /.test(message) ? "other_name" : / was added after verify; /.test(message) ? "changed_commit" : /\bverify\b/.test(message) ? "unverified" : "held";
+  return / is held by task #\d+ /.test(message) ? "held" : /^commit touches protected /.test(message) ? "protected" : /^no (open )?estack task /.test(message) ? "no_task" : /^pushing into /.test(message) ? "default_branch" : / is pushed under its own name, /.test(message) ? "other_name" : / was added after verify; /.test(message) ? "changed_commit" : "unverified";
 }
 var ZEROS = /^0+$/;
 function prePush(e, cwd, stdin) {

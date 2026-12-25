@@ -135,7 +135,7 @@ describe("git hooks", { timeout: 60_000 }, () => {
 
   test("each kind of refusal has its reason", () => {
     const sha = "a".repeat(40), said: [string, string][] = [["commit touches protected .env", "protected"], ["no open estack task for /Users/x/app", "no_task"], ["no estack task for branch feat", "no_task"], [intoDefault("main"), "default_branch"],
-      ["feat is pushed under its own name, not into prod; push it as feat, or the owner pushes it there", "other_name"], [changedCommit(sha), "changed_commit"], [failedVerify(3, sha), "unverified"], ["branch feat has no verify evidence (task #3)", "unverified"], ["src/a.ts is held by task #2 (goal: g); report to your CTO", "held"]];
+      ["feat is pushed under its own name, not into prod; push it as feat, or the owner pushes it there", "other_name"], [changedCommit(sha), "changed_commit"], [failedVerify(3, sha), "unverified"], ["branch feat has no verify evidence (task #3)", "unverified"], ["src/a.ts is held by task #2 (goal: g); report to your CTO", "held"], ["src/verify.ts is held by task #2 (goal: verify every order); report to your CTO", "held"]];
     for (const [message, reason] of said) expect(refusalKind(message), message).toBe(reason);
   });
 

@@ -139,8 +139,8 @@ export function preCommit(e: Engine, cwd: string): string | null {
 
 /** The kind of a git hook's refusal, for its note. The message can hold the owner's folders and stays out of it. */
 export function refusalKind(message: string): "protected" | "no_task" | "held" | "default_branch" | "other_name" | "changed_commit" | "unverified" {
-  return /^commit touches protected /.test(message) ? "protected" : /^no (open )?estack task /.test(message) ? "no_task" : /^pushing into /.test(message) ? "default_branch"
-    : / is pushed under its own name, /.test(message) ? "other_name" : / was added after verify; /.test(message) ? "changed_commit" : /\bverify\b/.test(message) ? "unverified" : "held";
+  return / is held by task #\d+ /.test(message) ? "held" : /^commit touches protected /.test(message) ? "protected" : /^no (open )?estack task /.test(message) ? "no_task" : /^pushing into /.test(message) ? "default_branch"
+    : / is pushed under its own name, /.test(message) ? "other_name" : / was added after verify; /.test(message) ? "changed_commit" : "unverified";
 }
 
 const ZEROS = /^0+$/;

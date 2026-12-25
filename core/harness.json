@@ -18,13 +18,13 @@
       "id": "reuse_check",
       "name": "What exists",
       "does": "Used again, not built again",
-      "more": "The main agent has to search your code itself before anything new is written."
+      "more": "Before the build counts, the agent notes what exists. With the code map on, it must have searched itself."
     },
     {
       "id": "implement",
       "name": "Build",
       "does": "Part by part, each on its own copy",
-      "more": "Builders work side by side. estack keeps two of them off the same code file."
+      "more": "Builders work side by side. One code file belongs to one of them, unless a second is let in."
     },
     {
       "id": "test",
@@ -41,14 +41,14 @@
     {
       "id": "review",
       "name": "Review",
-      "does": "Every change of code is read",
-      "more": "By an agent that had no hand in it. Code that changes later is read again, tests and texts are not."
+      "does": "Another agent reads the code",
+      "more": "The feature can't close without it. Code changed later is read again. Tests and texts need no review."
     },
     {
       "id": "pr",
       "name": "Pull request",
       "does": "Open, with its proof",
-      "more": "The branch leaves your computer and waits for you. The review can still be going on."
+      "more": "It waits for you. The review may not have started yet, so look before you merge."
     },
     {
       "id": "live",
@@ -63,7 +63,7 @@
       "name": "Yours: the plan",
       "owner": true,
       "before": "reuse_check",
-      "stops": "A big plan in several phases, until you say yes. Smaller plans go ahead without asking.",
+      "stops": "A plan written for several pull requests, until you say yes. Other work goes ahead without asking.",
       "blind": "This gate has no lock. The main agent has to keep to it by itself."
     },
     {
@@ -71,8 +71,8 @@
       "name": "No task, no edit",
       "owner": false,
       "before": "implement",
-      "stops": "Changing code without an open task, and any edit to .env files, secrets folders, git or estack's rules.",
-      "blind": "Files written by a shell command. The commit check finds them later, but not a file git ignores."
+      "stops": "Code changes outside docs without an open task, and edits to .env, secrets folders, git or estack's rules.",
+      "blind": "Shell commands and other tools. The commit check misses .git, ignored files, and repos with their own hooks."
     },
     {
       "id": "check",
@@ -87,7 +87,7 @@
       "name": "Nobody reviews their own work",
       "owner": false,
       "before": "review",
-      "stops": "A review by anybody who edited or committed here.",
+      "stops": "A review by anybody who edited code or committed here.",
       "blind": "An agent that changed files only by shell command."
     },
     {
@@ -96,7 +96,7 @@
       "owner": false,
       "before": "pr",
       "stops": "A push of any other commit, and every push into the main branch.",
-      "blind": "What you push yourself, and a push hidden in a script when other git hooks are set up."
+      "blind": "Your own pushes, other tools such as GitHub's, and a script's push where other git hooks are set up."
     },
     {
       "id": "merge",
