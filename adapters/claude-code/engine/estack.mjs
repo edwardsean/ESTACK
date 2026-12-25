@@ -27979,10 +27979,10 @@ var init_settings = __esm({
   "engine/src/settings.ts"() {
     "use strict";
     folded = (s) => s.normalize("NFKC").replace(/[\u200C-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").toLowerCase();
-    SETTINGS = { ".claude": ["settings.json", "settings.local.json"], ".estack-hq": ["settings.json", "rules.md"] };
+    SETTINGS = /* @__PURE__ */ new Map([[".claude", ["settings.json", "settings.local.json"]], [".estack-hq", ["settings.json", "rules.md"]]]);
     folderOf = (path) => {
       const p = folded(path).split("/"), folder = p.at(-2) ?? "";
-      return SETTINGS[folder]?.includes(p.at(-1) ?? "") ? folder : null;
+      return SETTINGS.get(folder)?.includes(p.at(-1) ?? "") ? folder : null;
     };
     RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
   }
@@ -28042,7 +28042,10 @@ function builtinTextDeny(text2) {
   for (const h of HARDCODED_TESTS) {
     if (forms.some((c) => h.test(c))) return { kind: "deny", action: h.action, pattern: h.pattern, hardcoded: true };
   }
-  if (forms.map(folded).some((c) => SETTINGS_TEXT.test(c) && WRITES_TEXT.test(c))) return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
+  if (forms.some((c) => {
+    const f = folded(c);
+    return SETTINGS_TEXT.test(f) && (INTO_SETTINGS.test(f) || WRITES_TEXT.test(c));
+  })) return hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY);
   if (forms.some((c) => COMMIT_NO_VERIFY.test(c))) {
     return { kind: "deny", action: "disable_hooks", pattern: "git commit -n", hardcoded: true };
   }
@@ -28857,24 +28860,23 @@ function builtinFrom(r) {
   return null;
 }
 function filled(words, values) {
-  if (values.size === 0) return [words];
-  let forms = 1;
-  const at = (i) => words.map((w) => w.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (whole, a, b) => {
-    const known = values.get(a ?? b);
-    if (known === void 0) return whole;
-    forms = Math.max(forms, known.length);
-    return known[Math.min(i, known.length - 1)];
-  }));
-  const out = [at(0)];
-  while (out.length < forms) out.push(at(out.length));
-  return out;
+  const used = values.size === 0 ? [] : words.flatMap((w) => [...w.matchAll(USES)].flatMap((m) => values.get(m[1] ?? m[2]) ?? []));
+  if (used.length === 0) return [words];
+  const form = (i) => words.map((w) => {
+    const out = w.replace(USES, (whole, a, b) => {
+      const v = values.get(a ?? b)?.words;
+      return v === void 0 ? whole : v[Math.min(i, v.length - 1)];
+    });
+    return out.length > Math.max(w.length, LONGEST) ? w : out;
+  });
+  return [...used.every((v) => v.sure) ? [] : [words], ...Array.from({ length: used.reduce((n, v) => Math.max(n, v.words.length), 1) }, (_, i) => form(i))];
 }
 function remember({ words, dir }, { values, there }) {
   const run = programOf(words), program = basename(words[run] ?? ""), args = words.slice(run + 1);
   const hold = (name, given) => {
-    const kept = given.filter((v) => PROTECTED_NAME.test(folded(v)));
-    if (kept.length > 0) values.set(name, kept);
-    else values.delete(name);
+    const all = given.filter((v) => v.length <= LONGEST).map((v) => v.replace(/^~(?=\/|$)|\$(?:HOME\b|\{HOME\})/g, homedir())), kept = [...new Set(all.filter((v) => PROTECTED_NAME.test(folded(v))))].slice(0, MOST_WORDS);
+    if (all.length === 0) values.delete(name);
+    else values.set(name, { words: kept.length > 0 ? kept : [all[0]], sure: !all.some((v) => /[$`]/.test(v)) });
   };
   if (program === "for" && args[1] === "in") hold(args[0], args.slice(2));
   else if (program === "" || VAR_BUILTINS.has(program)) {
@@ -28901,7 +28903,7 @@ function builtinWordDeny(s, before) {
     return hard("disable_hooks", "core.hooksPath");
   }
   const git3 = gitCall(words);
-  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3) ?? settingsDeny(s, run, (p) => before.there.get(p) ?? existsSync(p));
+  return (git3 && gitDeny(git3)) ?? engineFilesDeny(s, run, git3) ?? settingsDeny(s, run, (p) => before.there.get(p) ?? (/[$`]/.test(p) ? void 0 : existsSync(p)));
 }
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
@@ -29025,9 +29027,22 @@ function engineFilesDeny(s, run, git3) {
   }
   return null;
 }
+function unbraced(word) {
+  let out = [word];
+  for (let more = word.length < 1e3; more && out.length < 64; ) {
+    more = false;
+    out = out.flatMap((w) => {
+      const m = /\{([^{}]*,[^{}]*)\}/.exec(w);
+      if (m === null) return [w];
+      more = true;
+      return m[1].split(",").map((x) => w.slice(0, m.index) + x + w.slice(m.index + m[0].length));
+    });
+  }
+  return out;
+}
 function namesSettings(dir, word) {
-  const p = resolve2(dir, word), base = folded(basename(p)), folder = basename(dirname(p)), glob = /[*?[]/.test(base) ? pathGlob(base, true) : null;
-  return Object.entries(SETTINGS).some(([at, files]) => (folded(folder) === at || VARIABLE.test(folder)) && files.some((f) => f === base || glob?.test(f)));
+  const p = resolve2(dir, word), base = folded(basename(p)), folder = basename(dirname(p)), glob = globOf(base);
+  return [...SETTINGS].some(([at, files]) => (folded(folder) === at || VARIABLE.test(folder)) && files.some((f) => f === base || glob?.test(f)));
 }
 function settingsDeny(s, run, there) {
   const { words, dir } = s, program = basename(words[run] ?? "").toLowerCase(), no = hard("claude_settings", ".claude/settings*.json", SETTINGS_WHY), args = [];
@@ -29039,15 +29054,17 @@ function settingsDeny(s, run, there) {
       if (/^\d*<+$/.test(words[k])) k++;
     } else if (k > run) args.push(words[k]);
   }
-  const named2 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1)), read = READERS.has(program);
-  if ((WRITERS.has(program) || !read && args.some((w) => IN_PLACE.test(w) || IN_PLACE_BEHIND.get(program)?.test(w))) && args.some(named2)) return no;
-  if (!read && args.some((w, i) => {
-    const to2 = OUTPUT_WITH.exec(w)?.[1], next = OUTPUT.test(w) ? args[i + 1] : void 0;
-    return [to2, next].some((f) => f !== void 0 && !f.includes("://") && namesSettings(dir, f));
-  })) return no;
-  const holds = (w) => {
+  const named2 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  if (program === "git") return null;
+  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named2)) return no;
+  const output2 = args.map((w, i) => {
+    const m = OUTPUT_SHORT.get(program)?.exec(w) ?? OUTPUT_LONG.exec(w);
+    return m === null ? "" : m[1] || (args[i + 1] ?? "");
+  });
+  if (output2.some((f) => f !== "" && !f.includes("://") && namesSettings(dir, f))) return no;
+  const filesOf = (path) => SETTINGS.get(folded(basename(path))), holds = (w) => {
     const p = resolve2(dir, w);
-    return SETTINGS[folded(basename(p))]?.some((f) => there(join(p, f))) === true;
+    return filesOf(p)?.some((f) => there(join(p, f)) === true) === true;
   };
   if (program === "rm" && args.some(holds)) return no;
   if (!COPIERS.has(program)) return null;
@@ -29055,12 +29072,12 @@ function settingsDeny(s, run, there) {
   const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === void 0 ? plain.slice(0, -1) : plain;
   if (to === void 0) return null;
   if (named2(to) || program === "mv" && from.some((w) => named2(w) || holds(w))) return no;
-  const files = SETTINGS[folded(basename(resolve2(dir, to)))];
-  const brings = (w) => {
-    const name = folded(basename(w)), glob = /[*?[]/.test(name) ? pathGlob(name, true) : null;
-    return /\/\.?$/.test(w) || files.some((f) => f === name || glob?.test(f) || w.includes("{") && folded(w).includes(f));
-  };
-  return files && (!there(resolve2(dir, to)) || from.some(brings)) ? no : null;
+  const files = filesOf(resolve2(dir, to));
+  const brings = (w) => /\/\.?$/.test(w) || unbraced(w).some((x) => {
+    const name = folded(basename(x)), glob = globOf(name);
+    return files.some((f) => f === name || glob?.test(f));
+  });
+  return files && (there(resolve2(dir, to)) === false || from.some(brings)) ? no : null;
 }
 function pathMatches(relPath, pattern) {
   const re = pathGlob(pattern);
@@ -29073,7 +29090,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, IN_PLACE_BEHIND, OUTPUT, OUTPUT_WITH, VARIABLE;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29086,14 +29103,8 @@ var init_match = __esm({
     SETTINGS_WHY = "a line in it can switch every estack check off, so it is changed with the Edit tool, where the change can be seen";
     SETTINGS_PATH = String.raw`\.claude\/settings(?:\.local)?\.json|\.estack-hq\/(?:settings\.json|rules\.md)`;
     SETTINGS_TEXT = new RegExp(SETTINGS_PATH);
-    WRITES_TEXT = new RegExp([
-      String.raw`(?<!=)>[>|]?\s*["']?(?:\$|filename\b|argv\b|[^\s"'|;&<>()]*(?:${SETTINGS_PATH}))`,
-      String.raw`["']\+?>>?["':]|["']\+<`,
-      String.raw`(?:\b|create)write|\bappendfile|\btruncate|\bopen\s*\([^)]*,\s*["'][wax]|\bdump\b`,
-      String.raw`\b(?:rename|copy|move|unlink|remove|replace|rm|mv|cp|tee|sponge)\b`,
-      String.raw`(?:^|\s)-i\b|--in-?place|--write\b`,
-      "disableallhooks|enabledplugins"
-    ].join("|"));
+    INTO_SETTINGS = new RegExp(String.raw`(?<!=)>[>|]?\s*["']?(?:\$\{?\w+\}?(?:\/(?:settings(?:\.local)?\.json|rules\.md)|(?=["'\s;|&)]|$))|filename\b|argv\b|[^\s"'|;&<>()]*(?:${SETTINGS_PATH}))`);
+    WRITES_TEXT = /["']\+?>>?["':]|["']\+<|\bwrite|createWriteStream|\bappendFile|\btruncate|\bopen\s*\([^)]*,\s*["'][wax]|\bdump\b|\b(?:rename|copy|move|unlink|remove|replace|rm|mv|cp|tee|sponge)\b|\b(?:sed|perl|ruby|yq)\b[^;|&\n]{0,200}\s-[a-zA-Z]*i\b|--in-?place|--write\b/;
     HARDCODED_DENY = [
       { action: "engine_state", pattern: "*.estack/state.db*" },
       { action: "engine_state", pattern: "*sqlite3*state.db*" },
@@ -29297,6 +29308,9 @@ var init_match = __esm({
     textForms = (texts) => [...new Set(texts.flatMap((t) => [t, normaliseCommand(t)]))];
     hard = (action, pattern, why) => ({ kind: "deny", action, pattern, hardcoded: true, ...why ? { why } : {} });
     PROTECTED_NAME = /\.estack|\.claude|settings|state\.db|policy\.yaml|rules\.md/;
+    MOST_WORDS = 50;
+    LONGEST = 4096;
+    USES = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
     OWNER_SUBS = /* @__PURE__ */ new Set(["skip", "cancel", "override", "allow", "release", "tool"]);
     ESTACK_RUNNERS = /* @__PURE__ */ new Set(["node", "bun", "deno", "tsx", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn"]);
     VAR_BUILTINS = /* @__PURE__ */ new Set(["unset", "export", "declare", "typeset", "local", "readonly"]);
@@ -29328,11 +29342,15 @@ var init_match = __esm({
     DB_FILES = ["state.db", "state.db-wal", "state.db-shm", "state.db-journal"];
     WRITERS = /* @__PURE__ */ new Set(["tee", "sponge", "truncate", "rm", "unlink", "shred", "dd", "ed", "ex", "vi", "vim", "nvim", "nano", "emacs"]);
     COPIERS = /* @__PURE__ */ new Set(["cp", "mv", "ln", "install", "rsync", "ditto"]);
-    IN_PLACE = /^(?:-i(?:[^-].*)?|--in-?place.*|--write|-w|--fix)$/i;
-    IN_PLACE_BEHIND = /* @__PURE__ */ new Map([["sed", /^-[Enrsuzal]*i/i], ["gsed", /^-[Enrsuzal]*i/i], ["perl", /^-[pnlaswtu\d]*i/], ["ruby", /^-[pnlaswtu\d]*i/]]);
-    OUTPUT = /^(?:-[a-zA-Z]*[oO]|--out(?:put)?(?:-?(?:document|file))?)$/;
-    OUTPUT_WITH = /^(?:-[oO]|--out[a-z-]*=)(.+)$/;
+    IN_PLACE = /^--(?:in-?place(?:=.*)?|write|fix)$/;
+    SED = /^-[Enrsuzal]*[iI]/;
+    PERL = /^-[pnlaswtu\d]*i/;
+    WRITE = /^-w$/;
+    IN_PLACE_SHORT = /* @__PURE__ */ new Map([["sed", SED], ["gsed", SED], ["perl", PERL], ["ruby", PERL], ["yq", /^-[a-zA-Z]*i$/], ["awk", /^-i$/], ["gawk", /^-i$/], ["prettier", WRITE], ["gofmt", WRITE], ["goimports", WRITE], ["shfmt", WRITE]]);
+    OUTPUT_SHORT = /* @__PURE__ */ new Map([["curl", /^-[a-zA-Z]*?o(.*)$/], ["sort", /^-[a-zA-Z]*?o(.*)$/], ["base64", /^-o(.*)$/], ["wget", /^-[a-zA-Z]*?O(.*)$/]]);
+    OUTPUT_LONG = /^--?out(?:put|file)?(?:-?(?:document|file))?(?:=(.+))?$/;
     VARIABLE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
+    globOf = (name) => /[*?[]/.test(name) ? pathGlob(name.replace(/\[[^\]]+\]/g, "?"), true) : null;
   }
 });
 
@@ -49895,7 +49913,7 @@ function contextFor(g, label, area, claims = []) {
     const s = g.nodes.get(ed.source);
     const t = g.nodes.get(ed.target);
     if (!s || !t) continue;
-    if (inArea(s) && !inArea(t) && USES.has(ed.relation)) {
+    if (inArea(s) && !inArea(t) && USES2.has(ed.relation)) {
       uses.set(`${t.name}\0${t.file}`, { ...hitOf(t), relation: ed.relation, confidence: ed.confidence });
     } else if (!inArea(s) && inArea(t) && USED_BY.has(ed.relation)) {
       usedBy.set(`${s.name}\0${s.file}`, { symbol: s.name, file: ed.file, line: ed.line, relation: ed.relation, confidence: ed.confidence });
@@ -50065,7 +50083,7 @@ function taskContext(e, v, area, actor) {
     return { map_note: `code map unavailable: ${x instanceof Error ? x.message : String(x)}` };
   }
 }
-var MAX_LIST, MAX_MATCHES, USES, USED_BY, CALLERS, FILLER, otherHit, hitOf, real, othersWork, RESULT_CAP;
+var MAX_LIST, MAX_MATCHES, USES2, USED_BY, CALLERS, FILLER, otherHit, hitOf, real, othersWork, RESULT_CAP;
 var init_codemap = __esm({
   "engine/src/codemap.ts"() {
     "use strict";
@@ -50075,7 +50093,7 @@ var init_codemap = __esm({
     init_types();
     MAX_LIST = 40;
     MAX_MATCHES = 15;
-    USES = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
+    USES2 = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "imports_from", "inherits", "references"]);
     USED_BY = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "inherits", "references"]);
     CALLERS = /* @__PURE__ */ new Set(["calls", "indirect_call", "imports", "references", "inherits"]);
     FILLER = new Set("the and for with from into this that some any are its function helper method code thing way something".split(" "));

@@ -5,8 +5,8 @@ import { resolve } from "node:path";
 export const folded = (s: string): string => s.normalize("NFKC").replace(/[\u200C-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").toLowerCase();
 
 /** The settings that say what runs beside an agent's calls, by their folder: Claude Code's own, in a project or the owner's home, and a workspace's for its sessions. */
-export const SETTINGS: Readonly<Record<string, readonly string[]>> = { ".claude": ["settings.json", "settings.local.json"], ".estack-hq": ["settings.json", "rules.md"] };
-const folderOf = (path: string): string | null => { const p = folded(path).split("/"), folder = p.at(-2) ?? ""; return SETTINGS[folder]?.includes(p.at(-1) ?? "") ? folder : null; };
+export const SETTINGS: ReadonlyMap<string, readonly string[]> = new Map([[".claude", ["settings.json", "settings.local.json"]], [".estack-hq", ["settings.json", "rules.md"]]]);
+const folderOf = (path: string): string | null => { const p = folded(path).split("/"), folder = p.at(-2) ?? ""; return SETTINGS.get(folder)?.includes(p.at(-1) ?? "") ? folder : null; };
 
 /** What in Claude Code's settings decides which programs run beside an agent's own calls. */
 const RUNS_PROGRAMS = ["hooks", "env", "enabledPlugins"];
