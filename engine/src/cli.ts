@@ -18,7 +18,7 @@ import {
 } from "./graph";
 import { activeClaims, keptWorktrees, strayWorktrees } from "./claims";
 import { refreshStatus } from "./outcomes";
-import { listOpen } from "./tasks";
+import { aside, listOpen, logEvent } from "./tasks";
 import { plannedTasks, startingTasks } from "./plan";
 import { EngineError } from "./types";
 import { placeOf, withEngine, withMember, workspaceStatus } from "./place";
@@ -264,6 +264,8 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       try {
         const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
+        // Noted for whoever asks later what the gate stops.
+        aside(e, () => logEvent(e, { session_id: "git" }, "git_denied", null, { hook: name, message: msg.split("\n")[0].slice(0, 200) }));
         io.err(`estack: ${msg}\n`);
         return 1;
       } finally {

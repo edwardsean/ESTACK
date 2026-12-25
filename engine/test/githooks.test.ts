@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -104,6 +105,17 @@ describe("git hooks", { timeout: 60_000 }, () => {
     const r = spawnSync("git", ["commit", "--allow-empty", "-m", "x"], { cwd: dir, env: { ...process.env, HOME: home, CLAUDECODE: "" }, encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(r.stderr).not.toContain("engine not found");
+  });
+
+  test("what a git hook refuses is written down", () => {
+    const { dir } = setup();
+    const noted = () => { const db = new DatabaseSync(join(dir, ".estack", "state.db")); try { return db.prepare("SELECT payload_json FROM events WHERE kind = 'git_denied' ORDER BY id").all().map((r) => JSON.parse(String(r.payload_json))); } finally { db.close(); } };
+    stage(dir, "src/a.ts");
+    expect(gitTry(dir, true, "commit", "-m", "x").status).not.toBe(0);
+    expect(noted()).toEqual([{ hook: "pre-commit", message: expect.stringContaining("no open estack task") }]);
+    // The owner's own commit is never checked, so it leaves no note.
+    expect(gitTry(dir, false, "commit", "-m", "x").status).toBe(0);
+    expect(noted()).toHaveLength(1);
   });
 
   test("an existing hook is chained and still runs", () => {

@@ -1,0 +1,118 @@
+{
+  "about": "The steps and gates of estack in plain words, for a program that shows them. `before` names the step a gate stands in front of.",
+  "version": 1,
+  "steps": [
+    {
+      "id": "ask",
+      "name": "You ask",
+      "does": "What you want, and when it is done",
+      "more": "The main agent says your goal in its own words and takes a playbook. A small change skips the plan."
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "does": "Drawn first, like a floor plan",
+      "more": "An architect draws two shapes and picks one. A hard one is tried three ways, and a judge decides."
+    },
+    {
+      "id": "reuse_check",
+      "name": "What exists",
+      "does": "Used again, not built again",
+      "more": "An explorer searches your code before anything new is written."
+    },
+    {
+      "id": "implement",
+      "name": "Build",
+      "does": "Part by part, each on its own copy",
+      "more": "Builders work side by side. No two of them change the same file."
+    },
+    {
+      "id": "test",
+      "name": "Test",
+      "does": "For everything that changed",
+      "more": "The engine runs the tests itself and keeps the result."
+    },
+    {
+      "id": "verify",
+      "name": "Verify",
+      "does": "The whole check, on one exact commit",
+      "more": "The commit's number is kept with the result. A pass after a failure is marked as shaky."
+    },
+    {
+      "id": "review",
+      "name": "Review",
+      "does": "Every change is read",
+      "more": "By an agent that had no hand in it. What changes afterwards is read again."
+    },
+    {
+      "id": "pr",
+      "name": "Pull request",
+      "does": "Ready, with its proof",
+      "more": "The branch leaves your computer and waits for you."
+    },
+    {
+      "id": "live",
+      "name": "Live",
+      "does": "One storey more",
+      "more": "Merged first, then running on a server. Both steps are yours."
+    }
+  ],
+  "gates": [
+    {
+      "id": "plan",
+      "name": "Yours: the plan",
+      "owner": true,
+      "before": "reuse_check",
+      "stops": "A bigger change before you have seen its plan.",
+      "blind": "This gate has no lock. The main agent has to wait for your yes."
+    },
+    {
+      "id": "edit",
+      "name": "No task, no edit",
+      "owner": false,
+      "before": "implement",
+      "stops": "An edit without an open task, and every edit to secrets, rules and git's own files.",
+      "blind": "A file written by a shell command. The check at the commit still sees it."
+    },
+    {
+      "id": "check",
+      "name": "The engine runs the check itself",
+      "owner": false,
+      "before": "verify",
+      "stops": "A test that an agent only says has passed. The engine runs it and reads the result.",
+      "blind": "A wrong expected value in a test. The review has to find it."
+    },
+    {
+      "id": "review",
+      "name": "Nobody reviews their own work",
+      "owner": false,
+      "before": "review",
+      "stops": "A review by anybody who edited or committed here.",
+      "blind": "An agent that changed files only by shell command."
+    },
+    {
+      "id": "push",
+      "name": "Only the commit that passed",
+      "owner": false,
+      "before": "pr",
+      "stops": "A push of any other commit, and every push into the main branch.",
+      "blind": "What you push yourself. Your own terminal is never checked."
+    },
+    {
+      "id": "merge",
+      "name": "Yours: the merge",
+      "owner": true,
+      "before": "live",
+      "stops": "A merge without your yes.",
+      "blind": "A merge command it does not know."
+    },
+    {
+      "id": "release",
+      "name": "Yours: the release",
+      "owner": true,
+      "before": "live",
+      "stops": "Deploy, publish and database changes, until you say yes.",
+      "blind": "A release script with an unusual name, until you add it to the rules."
+    }
+  ]
+}

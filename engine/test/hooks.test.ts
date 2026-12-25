@@ -122,6 +122,63 @@ describe("hooks", () => {
     }
   });
 
+  describe("a refused edit is written down", () => {
+    const refused = (dir: string) => rows(dir, "SELECT actor, task_id, payload_json FROM events WHERE kind='edit_denied' ORDER BY id")
+      .map((r) => ({ actor: r.actor, task_id: r.task_id, ...JSON.parse(r.payload_json) }));
+
+    test("without a task: the path and the reason, and the edit is denied as before", () => {
+      const dir = repo();
+      const r = edit(dir, "src/a.ts");
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain("start_task");
+      expect(refused(dir)).toEqual([{ actor: `${S}/main`, task_id: null, path: "src/a.ts", reason: "no_task" }]);
+    });
+
+    test("a protected path and git's own files", () => {
+      const dir = repo();
+      task(dir);
+      for (const f of [".estack/policy.yaml", "api/.env", ".git/config"]) expect(decision(edit(dir, join(dir, f)))).toBe("deny");
+      expect(refused(dir).map((x) => [x.path, x.reason])).toEqual([[".estack/policy.yaml", "protected"], ["api/.env", "protected"], [".git/config", "protected"]]);
+    });
+
+    test("the same edit tried again is one row; another file, another session or ten minutes later is a new one", () => {
+      const dir = repo();
+      const at = (iso: string, file: string, o: Partial<HookEvent> = {}) => decision(runHook("pre-tool-use", ev(dir, { tool_name: "Edit", tool_input: { file_path: file, new_string: "secret words" }, ...o }), { ...deps, now: () => new Date(iso) }) as any);
+      expect(at("2026-12-25T08:00:00Z", "src/a.ts")).toBe("deny");
+      expect(at("2026-12-25T08:09:00Z", "src/a.ts")).toBe("deny");
+      expect(refused(dir)).toHaveLength(1);
+      at("2026-12-25T08:09:00Z", "src/b.ts");
+      at("2026-12-25T08:09:00Z", "src/a.ts", { session_id: "sess-2" });
+      at("2026-12-25T08:11:00Z", "src/a.ts");
+      expect(refused(dir).map((x) => [x.actor, x.path])).toEqual([[`${S}/main`, "src/a.ts"], [`${S}/main`, "src/b.ts"], ["sess-2/main", "src/a.ts"], [`${S}/main`, "src/a.ts"]]);
+      expect(JSON.stringify(refused(dir))).not.toContain("secret words");
+    });
+
+    test("an allowed edit, an exempt path and a read write nothing", () => {
+      const dir = repo();
+      task(dir);
+      expect(edit(dir, "src/a.ts")).toBeNull();
+      expect(edit(dir, "README.md")).toBeNull();
+      pre(dir, { tool_name: "Read", tool_input: { file_path: "api/.env" } });
+      expect(refused(dir)).toEqual([]);
+    });
+
+    test("a locked database: the same refusal, at once, without the row", () => {
+      const dir = repo();
+      const lock = new DatabaseSync(join(dir, ".estack", "state.db"));
+      lock.exec("BEGIN IMMEDIATE");
+      const t0 = Date.now();
+      const r = edit(dir, "src/a.ts");
+      const took = Date.now() - t0;
+      lock.exec("ROLLBACK");
+      lock.close();
+      expect(decision(r)).toBe("deny");
+      expect(reason(r)).toContain("start_task");
+      expect(took).toBeLessThan(1500);
+      expect(refused(dir)).toEqual([]);
+    });
+  });
+
   test("a write into a linked worktree's gitdir is denied", () => {
     const dir = repo();
     const wt = join(tempDir("estack-wt-"), "wt");

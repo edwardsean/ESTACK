@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { passClaims, releaseClaims, releaseOnClose, removeOnClose, removeWorktreeLogged, syncMerged } from "./claims";
 import { mergeConflictGrants, recordMergeConflicts, recordOutcomes } from "./outcomes";
+import { busy } from "./db";
 import type { Engine } from "./engine";
 import type { ExecResult } from "./exec";
 import { areaPath, claimInfo, gateStart, heldInArea, releaseStale, type HeldInArea } from "./plan";
@@ -37,6 +38,22 @@ export function tx<T>(e: Engine, fn: () => T): T {
 export function logEvent(e: Engine, actor: Actor, kind: string, task_id: number | null, payload: unknown): void {
   e.db.prepare("INSERT INTO events (at, actor, kind, task_id, payload_json) VALUES (?, ?, ?, ?, ?)")
     .run(iso(e), actorId(actor), kind, task_id, JSON.stringify(payload));
+}
+
+/** How long a note beside a refusal waits for a busy database. */
+const ASIDE_BUSY_MS = 100;
+
+/**
+ * Write a note beside what a call decides, never in its way: it hardly waits for a busy database, and a note that can't
+ * be written is left out.
+ */
+export function aside(e: Engine, note: () => void): void {
+  try {
+    e.db.exec(`PRAGMA busy_timeout=${ASIDE_BUSY_MS}`);
+    note();
+  } catch { /* the decision stands without its note */ } finally {
+    e.db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
+  }
 }
 
 function view(e: Engine, id: number): TaskView {

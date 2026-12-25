@@ -30864,6 +30864,15 @@ function tx(e, fn) {
 function logEvent(e, actor, kind, task_id, payload) {
   e.db.prepare("INSERT INTO events (at, actor, kind, task_id, payload_json) VALUES (?, ?, ?, ?, ?)").run(iso2(e), actorId(actor), kind, task_id, JSON.stringify(payload));
 }
+function aside(e, note) {
+  try {
+    e.db.exec(`PRAGMA busy_timeout=${ASIDE_BUSY_MS}`);
+    note();
+  } catch {
+  } finally {
+    e.db.exec(`PRAGMA busy_timeout=${busy.timeoutMs}`);
+  }
+}
 function view(e, id) {
   const task = e.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
   if (!task) throw new EngineError("NO_TASK", `no task with id ${id}`);
@@ -31318,18 +31327,20 @@ function completeStep(e, input2) {
   recordOutcomes(e, { remote: false });
   return result;
 }
-var iso2, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting, PR_URL;
+var iso2, ASIDE_BUSY_MS, EVIDENCE_TIMEOUT_MS, HOOK_GIT_TIMEOUT_MS, workerSteps, FEATURE_KEY_RE, HOOK_FETCH_TIMEOUT_MS, STALE_CLAIM_MS, alreadyStarting, PR_URL;
 var init_tasks = __esm({
   "engine/src/tasks.ts"() {
     "use strict";
     init_claims();
     init_outcomes();
+    init_db();
     init_plan();
     init_worktree();
     init_types();
     init_review();
     init_weakened();
     iso2 = (e) => e.now().toISOString();
+    ASIDE_BUSY_MS = 100;
     EVIDENCE_TIMEOUT_MS = 3e4;
     HOOK_GIT_TIMEOUT_MS = 5e3;
     workerSteps = (steps) => steps.map((s) => s === "pr" ? "merge" : s);
@@ -50644,6 +50655,16 @@ function editedFile(ev) {
   return raw || null;
 }
 var startTaskHint = (worktree, rel) => `No open estack task for this session in ${worktree}. Start one with the start_task tool (title, type, goal, done_check) before editing ${rel}.`;
+var EDIT_NOTE_MS = 10 * 60 * 1e3;
+function denyEdit(e, ev, path, why, message) {
+  aside(e, () => {
+    const since2 = new Date(e.now().getTime() - EDIT_NOTE_MS).toISOString();
+    const known = e.db.prepare(`SELECT 1 FROM events WHERE kind = 'edit_denied' AND actor = ? AND at >= ?
+      AND json_extract(payload_json, '$.path') = ? LIMIT 1`).get(actorId(actorOf(ev)), since2, path);
+    if (!known) logEvent(e, actorOf(ev), "edit_denied", null, { path, reason: why });
+  });
+  return deny(message);
+}
 function preEdit(e, ev, noTask) {
   const raw = editedFile(ev);
   if (!raw) return null;
@@ -50657,13 +50678,14 @@ function preEdit(e, ev, noTask) {
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
     const inGit = abs === commonReal || abs.startsWith(commonReal + sep3);
-    return inGit ? deny(`${relative3(e.repo.root, abs).split(sep3).join("/")} is protected (git directory)`) : null;
+    const path = relative3(e.repo.root, abs).split(sep3).join("/");
+    return inGit ? denyEdit(e, ev, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
   const rel = relative3(worktree, abs).split(sep3).join("/");
   if (rel.startsWith("..") || isAbsolute4(rel)) return null;
-  if (rel === ".git" || rel.startsWith(".git/")) return deny(`${rel} is protected (git directory)`);
-  if (isProtected(rel, e.policy)) return deny(`${rel} is protected by .estack/policy.yaml`);
+  if (rel === ".git" || rel.startsWith(".git/")) return denyEdit(e, ev, rel, "protected", `${rel} is protected (git directory)`);
+  if (isProtected(rel, e.policy)) return denyEdit(e, ev, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
   const bound = e.db.prepare(
     `SELECT t.id FROM tasks t JOIN task_bindings b ON b.task_id = t.id
@@ -50677,7 +50699,7 @@ function preEdit(e, ev, noTask) {
     for (const t of e.db.prepare("SELECT id FROM tasks WHERE status = 'open' AND cwd = ?").all(worktree)) noteAuthor(e, Number(t.id), actorOf(ev));
     return null;
   }
-  return deny(noTask(worktree, rel));
+  return denyEdit(e, ev, rel, "no_task", noTask(worktree, rel));
 }
 function recordAsk(e, ev, taskId, action, command) {
   const id = ev.tool_use_id;
@@ -51752,6 +51774,7 @@ function dispatch(cmd, rest, io) {
       try {
         const msg = name === "pre-commit" ? preCommit(e, io.cwd) : prePush(e, io.cwd, io.stdin ?? readStdin());
         if (msg === null) return 0;
+        aside(e, () => logEvent(e, { session_id: "git" }, "git_denied", null, { hook: name, message: msg.split("\n")[0].slice(0, 200) }));
         io.err(`estack: ${msg}
 `);
         return 1;
