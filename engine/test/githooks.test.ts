@@ -1,10 +1,12 @@
+import { DatabaseSync } from "node:sqlite";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "../src/cli";
 import { openEngine } from "../src/engine";
-import { installGitHooks } from "../src/githooks";
+import { installGitHooks, refusalKind } from "../src/githooks";
+import { changedCommit, failedVerify, intoDefault } from "../src/hooks";
 import { runHook } from "../src/hooks";
 import { recordOverride, skipStep } from "../src/owner";
 import { insertEvidence, startTask } from "../src/tasks";
@@ -104,6 +106,37 @@ describe("git hooks", { timeout: 60_000 }, () => {
     const r = spawnSync("git", ["commit", "--allow-empty", "-m", "x"], { cwd: dir, env: { ...process.env, HOME: home, CLAUDECODE: "" }, encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(r.stderr).not.toContain("engine not found");
+  });
+
+  test("what a git hook refuses is written down", () => {
+    const { dir } = setup();
+    const noted = () => { const db = new DatabaseSync(join(dir, ".estack", "state.db")); try { return db.prepare("SELECT payload_json FROM events WHERE kind = 'git_denied' ORDER BY id").all().map((r) => JSON.parse(String(r.payload_json))); } finally { db.close(); } };
+    stage(dir, "src/a.ts");
+    expect(gitTry(dir, true, "commit", "-m", "x").status).not.toBe(0);
+    expect(noted()).toEqual([{ hook: "pre-commit", reason: "no_task", checkout: "." }]);
+    expect(gitTry(dir, true, "commit", "-m", "again").status).not.toBe(0);
+    expect(noted()).toHaveLength(1);
+    // The owner's own commit is never checked, so it leaves no note.
+    expect(gitTry(dir, false, "commit", "-m", "x").status).toBe(0);
+    expect(noted()).toHaveLength(1);
+    git(dir, "checkout", "-q", "-b", "feat");
+    expect(gitTry(dir, true, "push", "origin", "feat").status).not.toBe(0);
+    expect(noted()[1]).toEqual({ hook: "pre-push", reason: "no_task", checkout: "." });
+    // A locked database: refused all the same, without the note.
+    stage(dir, "src/b.ts");
+    const lock = new DatabaseSync(join(dir, ".estack", "state.db"));
+    lock.exec("DELETE FROM events WHERE kind = 'git_denied'"); lock.exec("BEGIN IMMEDIATE");
+    const r = gitTry(dir, true, "commit", "-m", "y");
+    lock.exec("ROLLBACK"); lock.close();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("no open estack task");
+    expect(noted()).toEqual([]);
+  });
+
+  test("each kind of refusal has its reason", () => {
+    const sha = "a".repeat(40), said: [string, string][] = [["commit touches protected .env", "protected"], ["no open estack task for /Users/x/app", "no_task"], ["no estack task for branch feat", "no_task"], [intoDefault("main"), "default_branch"],
+      ["feat is pushed under its own name, not into prod; push it as feat, or the owner pushes it there", "other_name"], [changedCommit(sha), "changed_commit"], [failedVerify(3, sha), "unverified"], ["branch feat has no verify evidence (task #3)", "unverified"], ["src/a.ts is held by task #2 (goal: g); report to your CTO", "held"], ["src/verify.ts is held by task #2 (goal: verify every order); report to your CTO", "held"]];
+    for (const [message, reason] of said) expect(refusalKind(message), message).toBe(reason);
   });
 
   test("an existing hook is chained and still runs", () => {

@@ -1,0 +1,118 @@
+{
+  "about": "The steps and gates of estack in plain words, for a program that shows them. `before` names the step a gate stands in front of.",
+  "version": 1,
+  "steps": [
+    {
+      "id": "ask",
+      "name": "You ask",
+      "does": "What you want, and when it is done",
+      "more": "The main agent says your goal in its own words and takes a playbook. A small change skips the plan."
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "does": "Drawn first, like a floor plan",
+      "more": "An architect draws two shapes and picks one. A hard one is tried three ways, and the best is chosen."
+    },
+    {
+      "id": "reuse_check",
+      "name": "What exists",
+      "does": "Used again, not built again",
+      "more": "Before the build counts, the agent notes what exists. With the code map on, it must have searched itself."
+    },
+    {
+      "id": "implement",
+      "name": "Build",
+      "does": "Part by part, each on its own copy",
+      "more": "Builders work side by side. One code file belongs to one of them, unless a second is let in."
+    },
+    {
+      "id": "test",
+      "name": "Test",
+      "does": "Run by the engine, not by the agent",
+      "more": "The result is kept with the feature."
+    },
+    {
+      "id": "verify",
+      "name": "Verify",
+      "does": "The whole check, on one exact commit",
+      "more": "The commit's number is kept with the result. A pass after a failure is marked as shaky."
+    },
+    {
+      "id": "review",
+      "name": "Review",
+      "does": "Another agent reads the code",
+      "more": "The feature can't close without it. Code changed later is read again. Tests and texts need no review."
+    },
+    {
+      "id": "pr",
+      "name": "Pull request",
+      "does": "Open, with its proof",
+      "more": "It waits for you. The review may not have started yet, so look before you merge."
+    },
+    {
+      "id": "live",
+      "name": "Live",
+      "does": "One storey more",
+      "more": "Merged first, then running on a server. Both steps are yours."
+    }
+  ],
+  "gates": [
+    {
+      "id": "plan",
+      "name": "Yours: the plan",
+      "owner": true,
+      "before": "reuse_check",
+      "stops": "A plan written for several pull requests, until you say yes. Other work goes ahead without asking.",
+      "blind": "This gate has no lock. The main agent has to keep to it by itself."
+    },
+    {
+      "id": "edit",
+      "name": "No task, no edit",
+      "owner": false,
+      "before": "implement",
+      "stops": "Code changes outside docs without an open task, and edits to .env, secrets folders, git or estack's rules.",
+      "blind": "Shell commands and other tools. The commit check misses .git, ignored files, and repos with their own hooks."
+    },
+    {
+      "id": "check",
+      "name": "The engine runs the check itself",
+      "owner": false,
+      "before": "verify",
+      "stops": "A test that an agent only says has passed. The engine runs it and reads the result.",
+      "blind": "A wrong expected value in a test. Nobody else reads a change that touches only tests, so look at it yourself."
+    },
+    {
+      "id": "review",
+      "name": "Nobody reviews their own work",
+      "owner": false,
+      "before": "review",
+      "stops": "A review by anybody who edited code or committed here.",
+      "blind": "An agent that changed files only by shell command."
+    },
+    {
+      "id": "push",
+      "name": "Only the commit that passed",
+      "owner": false,
+      "before": "pr",
+      "stops": "A push of any other commit, and every push into the main branch.",
+      "blind": "Your own pushes, other tools such as GitHub's, and a script's push where other git hooks are set up."
+    },
+    {
+      "id": "merge",
+      "name": "Yours: the merge",
+      "owner": true,
+      "before": "live",
+      "stops": "A merge without your yes.",
+      "blind": "A merge command it does not know."
+    },
+    {
+      "id": "release",
+      "name": "Yours: the release",
+      "owner": true,
+      "before": "live",
+      "stops": "The commands it knows for deploying, publishing and changing a database, until you say yes.",
+      "blind": "Commands it does not know, such as your own scripts or another tool. Add those to the rules."
+    }
+  ]
+}

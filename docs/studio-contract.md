@@ -195,6 +195,8 @@ In every row, `task_id` is the event's own column. Payloads:
 - `override`: `{action, reason}`
 - `auto_allowed`: `{tool_use_id, action, command, task_id, head_sha}`. New. A push or `gh pr create` the PreToolUse hook let through with no prompt because the task's newest passing `verify` ran on exactly the commit being pushed (`head_sha`). It writes no `ask` event. `task_id` is also the event's own column. Logged once per tool call.
 - `gate_denied`: `{tool_use_id, action, command, reason}`. New. A push the hook denied under the verified-push rules. `reason` is one of `unverified` (no verify evidence, or no task on the branch), `changed_commit` (a commit was added after verify) or `default_branch` (a push into the default branch). `task_id` is the task on the branch, or null when there is none and always null for `default_branch`. Logged once per tool call. A denial for another reason (a worker's push, a built-in deny) is not a `gate_denied`.
+- `edit_denied`: `{path, reason, checkout}`. New. An edit the PreToolUse hook refused. `reason` is `no_task` or `protected`; `path` is relative to the checkout (at most 500 characters), `checkout` is relative to the main checkout (`.` for the main one). `task_id` is always null. The same refusal by the same agent within ten minutes is one row. It is left out when the database is busy, and it doesn't count as activity of its session.
+- `git_denied`: `{hook, reason, checkout}`. New. What estack's git hooks refused. `hook` is `pre-commit` or `pre-push`; `reason` is `no_task`, `protected`, `held`, `default_branch`, `other_name`, `changed_commit` or `unverified`. The actor is `git/main`, `task_id` is null, and the ten minutes apply here too.
 - `override_used`: `{approval_id, ref}`. Unlike `override`, it carries no `action` and no `reason`.
   - The `approvals` row that `approval_id` names gives the `action`.
   - The reason is stored only on the `override` event written when the owner recorded that override. That approvals row has `command` = ''.
@@ -291,7 +293,10 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **`estack capabilities [--json]`**
 - Prints what this engine supports; `--json` prints `{"ok": true, "capabilities": [...]}`. It writes nothing, opens no `state.db`, works from any folder and runs even with `CLAUDECODE=1`. An engine that predates the command exits 2 (unknown command); the studio reads that as "no capabilities".
-- The six names: `hooks-main-checkout` (the hooks find the policy from the main checkout), `hooks-active-line` (the session-start lines), `auto-when-verified` (the policy key and the no-ask verified push), `json-cancel-skip` (`--json` on cancel and skip), `resume-binds-workers` (`resume` with a feature's `task_id` binds its open workers) and `gate-events` (`auto_allowed` and `gate_denied`). New names may be added later; the studio should test for the ones it needs.
+- The seven names: `hooks-main-checkout` (the hooks find the policy from the main checkout), `hooks-active-line` (the session-start lines), `auto-when-verified` (the policy key and the no-ask verified push), `json-cancel-skip` (`--json` on cancel and skip), `resume-binds-workers` (`resume` with a feature's `task_id` binds its open workers), `gate-events` (`auto_allowed` and `gate_denied`) and `refusal-notes` (`edit_denied` and `git_denied`, and `harness.json` in the plugin folder). New names may be added later; the studio should test for the ones it needs.
+
+**`harness.json`** in the plugin folder
+- The steps and gates in plain words, for a program that shows them: `{version: 1, steps: [{id, name, does, more}], gates: [{id, name, owner, before, stops, blind}]}`. The ids are fixed; `before` is the step a gate stands in front of. The words can change. A reader that doesn't know the `version` shows none of it.
 
 **Policy key `actions.auto_when_verified`**
 - A list of action names in `.estack/policy.yaml`, beside `auto`, `ask` and `deny`. An action in it runs without asking when the task's newest passing `verify` ran on exactly the commit being pushed, and is denied otherwise. It defaults to empty when absent (an older policy still loads). `estack init` now writes `git_push` there instead of under `ask`; a policy that keeps `git_push` under `ask` behaves as before (asks on a verified push), except that a push of a commit other than the verified one, a push with no verify evidence and a push from a branch with no task are denied either way.
@@ -322,4 +327,4 @@ Other new wording is not fixed and may change without notice:
 
 - The studio runs `estack allow` with `CLAUDECODE` unset, only for an owner click. estack's owner check refuses only when `CLAUDECODE=1`; that rule stays.
 - The two deny-reason prefixes above stay byte for byte.
-- The two session-start lines and the HQ handover closing line above are fixed byte for byte, as are the error code `HOOKS_OFF`, the event kinds `auto_allowed` and `gate_denied` with their `reason` values, and the six capability names.
+- The two session-start lines and the HQ handover closing line above are fixed byte for byte, as are the error code `HOOKS_OFF`, the event kinds `auto_allowed` and `gate_denied` with their `reason` values, and the first six capability names.
