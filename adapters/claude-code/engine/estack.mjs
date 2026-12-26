@@ -31818,7 +31818,7 @@ commands:                 # the engine runs these itself for test and verify (se
 claims:                   # files that parallel tasks may all edit; never held (lockfiles and the like)
   exempt: ${JSON.stringify(DEFAULT_CLAIMS_EXEMPT)}
 code_map:                 # Graphify code map (section 9 of the design)
-  enabled: ${opts.codeMap}   # false when Graphify is missing or finds no supported language
+  enabled: ${opts.codeMap}   # off unless you turn it on here
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use
@@ -52133,16 +52133,7 @@ var shareLines = (folders) => folders.map((f) => `  ${f.folder} ${f.percent}%
 ` + f.sub.map((s) => `    ${s.folder} ${s.percent}%
 `).join("")).join("");
 var MAP_OFF = "the code map is off (code_map.enabled is false in .estack/policy.yaml)\n";
-var NOT_FOUND = `code map off: Graphify not found. Install it with ${INSTALL_HINT}, then add a code_map block to .estack/policy.yaml yourself (see /estack:setup) and run "estack map update".
-`;
 var NOT_APPLIED = "policy.yaml already exists, so --code-map and --exclude were not applied; to change the code map, edit the code_map block in .estack/policy.yaml yourself.\n";
-function mapEnabled(cwd) {
-  try {
-    return loadPolicy(findRepo(cwd)).code_map.enabled;
-  } catch {
-    return false;
-  }
-}
 function mapStatus(e, json2, out) {
   const version2 = graphifyVersion(e);
   const supported = version2 !== null && versionSupported(version2);
@@ -52192,9 +52183,9 @@ function dispatch(cmd, rest, io) {
       const exec = io.exec ?? realExec;
       const v = opt["code-map"] === "off" ? null : graphifyVersion({ exec, cwd: io.cwd });
       const supported = v !== null && versionSupported(v);
-      const mapOn = opt["code-map"] === "on" || opt["code-map"] === void 0 && supported;
+      const asked = opt["code-map"] === "on", mapOn = asked || opt["code-map"] === void 0 && supported;
       const exclude = (opt.exclude ?? "").split(",").map((g) => g.trim()).filter(Boolean);
-      const { created } = initRepo(io.cwd, { codeMap: mapOn, exclude });
+      const { created } = initRepo(io.cwd, { codeMap: asked, exclude });
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
@@ -52209,7 +52200,6 @@ function dispatch(cmd, rest, io) {
         if (h.chained.length) io.out(`chained existing hooks: ${h.chained.join(", ")}
 `);
       }
-      if (opt["code-map"] === void 0 && !supported && (fresh || !mapEnabled(io.cwd))) io.out(NOT_FOUND);
       if (mapOn) {
         const e = openEngine(io.cwd, { exec });
         try {

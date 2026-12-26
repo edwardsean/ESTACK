@@ -29,9 +29,7 @@ Inside a Claude Code session:
 /estack:setup-models          # pick a model and effort for each seat, once
 ```
 
-You need Node 22.5 or newer (the engine uses `node:sqlite`). The code map
-needs [Graphify](https://github.com/Graphify-Labs/graphify), which is optional:
-`uv tool install "graphifyy>=0.9.121,<0.10"`.
+You need Node 22.5 or newer (the engine uses `node:sqlite`).
 
 In a repository where you want the engine and its guards (plus the knowledge
 index and governance policy), run once:
@@ -119,15 +117,15 @@ your approval, and nothing reaches the default branch without a PR. Workers neve
 push. In a repo that didn't opt
 in, the hooks do nothing. See [Engine](#engine) and [Hooks](#hooks).
 
-**The code map.** If Graphify is installed, `/estack:setup` builds a map of
-your code's files, functions and who calls what. An agent that starts a task
-with an `area` gets that part of the map, and `find_existing`, `context_for` and
-`who_uses` search it, so a reuse check rests on a real search. A copy of existing
+**The code map.** Off, unless you turn it on: `code_map.enabled: true` in
+`.estack/policy.yaml`, then `estack map update`. It is a map of your code's
+files, functions and who calls what, made with
+[Graphify](https://github.com/Graphify-Labs/graphify). With it on, an agent that
+starts a task with an `area` gets that part of the map, and `find_existing`,
+`context_for` and `who_uses` search it, so a reuse check rests on a real search. A copy of existing
 code that slips in holds back verify until it is removed or a reviewer dismisses
 it. The map leaves out `.estack/` and anything in `code_map.exclude` in the
-policy (setup suggests build output, vendored and generated code). To turn it
-off, set up with `--code-map off` or set `code_map.enabled: false` in
-`.estack/policy.yaml`.
+policy (`estack map suggest` proposes build output, vendored and generated code).
 
 **24 principles.** Short rules the agent cites when they change a decision: fix
 root causes, prove it works, subtract before you add, make illegal states

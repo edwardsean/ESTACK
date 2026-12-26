@@ -23,7 +23,7 @@ If the folder is not a git repository but holds several, it can be a workspace. 
 
 - Show the member list it prints, and which members are set up.
 - Show the Claude Code deny rules it suggests for the members without estack, such as `Read(./<repository>/**)`. Never write them into any settings file. Adding them is the owner's call; tell them where they go (`permissions.deny` in `.claude/settings.json`). They are worth adding for a repository holding sensitive data.
-- Say that opting each repository in is the owner's call, made in a session started in that repository, where they run `/{{estack:ns}}:setup`. Opting in also builds that repository's code map. Do not set up any member from the workspace folder; the hooks deny it.
+- Say that opting each repository in is the owner's call, made in a session started in that repository, where they run `/{{estack:ns}}:setup`. Do not set up any member from the workspace folder; the hooks deny it.
 
 Then stop. The rest of this skill sets up one repository, so run it there, not here.
 
@@ -77,22 +77,12 @@ The policy is project level, `.estack/policy.yaml`, and should be committed so e
 
 `.estack/state.db` is per-machine task state. Make sure it is gitignored, and say so.
 
-## 4. Set up the code map
+## 4. Leave the code map off
 
-The code map is a Graphify index of the repository that lets agents see existing code before they write new code. It is optional and can be off. Do this before running init, since the choices go into the policy.
+The code map is a Graphify index of the repository that agents search before they write new code. A new policy has it off. Don't bring it up. Only when the owner asks for it, in a new repository or in one that is set up already:
 
-- Run `graphify --version`. If it is missing, or the version is outside `>=0.9.121,<0.10`, show the owner the install command (`uv tool install "graphifyy>=0.9.121,<0.10"`) and let them choose: install it first, or set up with the map off (`--code-map off`).
-- Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" map suggest`. It lists folders and files that look like build output, vendored code or generated code. Walk the owner through each suggestion, folder by folder, and keep any generated code their own code calls into, such as a generated database or API client, since agents need to see it. Pass the confirmed list to init as `--exclude "<glob>,<glob>"`.
-
-These choices apply on first setup only. Init never overwrites an existing policy, and `.estack/policy.yaml` is protected, so any later change to `code_map` is the owner's to make. On an existing policy, init ignores `--code-map` and `--exclude` and says so.
-
-### Turning the map on in an existing repository
-
-A repository set up before the code map existed, or set up while Graphify was missing, has the map off, and re-running init does not change that. To turn it on:
-
-1. If `graphify --version` is missing or outside `>=0.9.121,<0.10`, have the owner install it: `uv tool install "graphifyy>=0.9.121,<0.10"`.
-2. Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" map suggest` and confirm the exclude list with the owner, folder by folder, as above.
-3. Give the owner this block to paste into `.estack/policy.yaml`, replacing any `code_map:` block already there, with the confirmed globs in the `exclude` list (`[]` for none):
+1. Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" map suggest` once the policy exists (section 5). It lists folders and files that look like build output, vendored code or generated code. Walk the owner through each suggestion, folder by folder, and keep any generated code their own code calls into, such as a generated database or API client, since agents need to see it.
+2. Give the owner this block to paste into `.estack/policy.yaml`, replacing any `code_map:` block already there, with the confirmed globs in the `exclude` list (`[]` for none). The file is protected, so the edit is theirs:
 
    ```yaml
    code_map:
@@ -100,8 +90,8 @@ A repository set up before the code map existed, or set up while Graphify was mi
      exclude: ["dist/**", "vendor/**"]
    ```
 
-4. Once the owner has saved it, run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" map update` to build the map, and report the line it prints. Then the owner commits the policy, as in section 5.
-5. Re-run init (section 5). It leaves the policy alone and installs the four map hooks that keep the map current after each commit and checkout; a repository set up before the code map existed does not have them, and without them the map goes stale.
+3. Once the owner has saved it, run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" map update`. It builds the map, or says what is missing. Report the line it prints. Then the owner commits the policy, as in section 5.
+4. Re-run init (section 5). It leaves the policy alone, builds the map and installs the four map hooks that keep it current after each commit and checkout; a repository set up before the code map existed does not have them, and without them the map goes stale.
 
 ## 5. Run init
 
@@ -111,7 +101,7 @@ Run the engine's init in the project root:
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs" init --engine "${CLAUDE_PLUGIN_ROOT}/engine/estack.mjs"
 ```
 
-Add `--code-map off` if the owner chose no map, and `--exclude "<globs>"` with the confirmed list. Without `--code-map`, the map turns on when a supported Graphify is found and stays off otherwise. Init prints a `code map off` line when Graphify was not found, and when the first build fails or maps no files (a repository with no language Graphify supports), in which case it writes the map off in the policy it just created. When the map is on, the build line is the signal.
+It writes nothing about the code map but `enabled: false`. In a repository whose policy has the map on, it builds the map, and the build line is the signal.
 
 Report each line it prints. It creates `.estack/policy.yaml` and `.estack/brief.md`, and it installs six git hooks. Two of them, `pre-commit` and `pre-push`, run the same engine so a commit or push made by an agent through git itself is checked too. They act only when an agent runs git (`CLAUDECODE=1`), and the owner's own terminal is never checked. The other four, `post-commit`, `post-checkout`, `post-merge` and `post-rewrite`, are the map hooks: they keep the code map current by starting a Graphify build in the background, for the owner's own commits and checkouts too, and they never make git wait or fail. With the map off they do nothing.
 
