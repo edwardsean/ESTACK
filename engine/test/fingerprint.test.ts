@@ -30,6 +30,9 @@ describe("the scripts a command starts by itself", () => {
     ["node --test test/a.test.js", []], [".venv/bin/pytest -q", []], ["./node_modules/.bin/vitest run", []], ["node node_modules/vitest/vitest.mjs run", []], ["/usr/local/bin/pytest -q", []], ["npm run build && node dist/run-tests.js", []],
     // Settings that are read in, and what a virtual environment brings: each worktree has its own.
     ["set -a; source .env; set +a; pytest -q", []], [". ./config/.env.test && bash check.sh", ["check.sh"]], ["source .venv/bin/activate && pytest", []],
+    // What sets the shell up from elsewhere: it changes with an update, or with the owner's own settings.
+    ["source ~/.nvm/nvm.sh && nvm use && bash .estack/verify.sh", [OWN]], ['[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; bash .estack/verify.sh', [OWN]], [". ~/.zshrc; npm test", []],
+    ['source "$(conda info --base)/etc/profile.d/conda.sh" && pytest', []], ["source scripts/env.sh && bash .estack/verify.sh", ["scripts/env.sh", OWN]],
     // Another machine's.
     ["ssh box bash check.sh", []],
   ];

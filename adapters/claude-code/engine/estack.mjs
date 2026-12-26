@@ -28549,10 +28549,12 @@ function startedBy(words, cwd) {
 function startedScripts(cwd, command) {
   const out = /* @__PURE__ */ new Set();
   for (const s of readCommand(parseCommand(cwd, command.replace(HERE, () => "${PWD}").replace(TOP, () => cwd))).segments) {
-    const file2 = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)), cwd);
+    const words = launched(s.words) ?? s.words.slice(programOf(s.words)), file2 = s.cd || s.remote ? null : startedBy(words, cwd);
     if (file2 === null) continue;
-    const from = relative(cwd, resolve2(s.dir, file2)), path = isAbsolute(file2) && from.startsWith("../") ? file2 : from;
-    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(path) || !BUILT.test(path))) out.add(path);
+    const from = relative(cwd, resolve2(s.dir, file2)), outside = from.startsWith("../"), path = isAbsolute(file2) && outside ? file2 : from;
+    if (INSTALLED.test(path) || SETTINGS_FILE.test(path) || !isAbsolute(path) && BUILT.test(path)) continue;
+    if (/^(?:source|\.)$/.test(words[0]) && (outside || /^[$`]/.test(file2))) continue;
+    out.add(path);
   }
   return [...out];
 }

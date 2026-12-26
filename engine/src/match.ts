@@ -819,17 +819,20 @@ const HERE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, TOP = /\$\(\s*git rev-parse --show-
  * The scripts a command starts by itself, in their order and each once, as a path from `cwd`, the top of a checkout (one outside
  * of it as it stands): what a shell or an interpreter is given or reads, what `source` reads, and a program named by its path.
  * Not what a script starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build
- * writes, settings that are read in, or anything on another machine. A name with another variable or substitution in it stands
- * as it is, and nobody can read it.
+ * writes, settings that are read in, what sets the shell up from outside the checkout, or anything on another machine. A name
+ * with another variable or substitution in it stands as it is, and nobody can read it.
  */
 export function startedScripts(cwd: string, command: string): string[] {
   const out = new Set<string>();
   for (const s of readCommand(parseCommand(cwd, command.replace(HERE, () => "${PWD}").replace(TOP, () => cwd))).segments) {
-    const file = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)), cwd);
+    const words = launched(s.words) ?? s.words.slice(programOf(s.words)), file = s.cd || s.remote ? null : startedBy(words, cwd);
     if (file === null) continue;
     // One in the checkout goes by its name from there, however the command spells it: each task has a folder of its own.
-    const from = relative(cwd, resolve(s.dir, file)), path = isAbsolute(file) && from.startsWith("../") ? file : from;
-    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(path) || !BUILT.test(path))) out.add(path);
+    const from = relative(cwd, resolve(s.dir, file)), outside = from.startsWith("../"), path = isAbsolute(file) && outside ? file : from;
+    if (INSTALLED.test(path) || SETTINGS_FILE.test(path) || (!isAbsolute(path) && BUILT.test(path))) continue;
+    // What is read in from elsewhere sets the shell up, as `source ~/.nvm/nvm.sh` does: it changes with an update.
+    if (/^(?:source|\.)$/.test(words[0]) && (outside || /^[$`]/.test(file))) continue;
+    out.add(path);
   }
   return [...out];
 }
