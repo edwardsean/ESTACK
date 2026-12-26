@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, test } from "vitest";
@@ -50,4 +51,12 @@ describe("how long a hook may take", () => {
     }
     expect(HOOK_GIT_TIMEOUT_MS).toBe(20_000);
   });
+});
+
+test("the two seats that wait for checks keep their conversation ready for an hour, not five minutes", () => {
+  // Claude Code reads it from this map only, and ignores any other value. Seen in the requests of 2.1.355 and 2.1.358.
+  for (const dir of ["core", "adapters/claude-code"]) for (const seat of ["poteto-agent", "estack-code-reviewer"]) {
+    const head = readFileSync(join(__dirname, "../..", dir, "agents", `${seat}.md`), "utf8").split("---\n")[1];
+    expect(parse(head), `${dir} ${seat}`).toMatchObject({ name: seat, experimental: { cacheTtl: "1h" } });
+  }
 });

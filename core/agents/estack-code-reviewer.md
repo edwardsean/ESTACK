@@ -5,6 +5,8 @@ model: opus
 effort: xhigh
 color: red
 disallowedTools: [Agent, Write, Edit, NotebookEdit, WebFetch, WebSearch, AskUserQuestion]
+experimental:
+  cacheTtl: 1h
 ---
 # Code reviewer seat
 
