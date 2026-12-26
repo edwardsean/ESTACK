@@ -780,8 +780,8 @@ export function setupTarget(cwd: string, command: string): SetupTarget | null {
 
 // ---- The scripts a check starts.
 
-/** Where installed tools lie, and where a build writes: what is there changes with an update or with the work, and nobody wrote it. */
-const INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//, BUILT = /(?:^|\/)(?:dist|build|out|target)\//;
+/** Where installed tools lie, and where a build writes: what is there changes with an update or with the work, and nobody wrote it. No build writes a shell script. */
+const INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//, BUILT = /(?:^|\/)(?:dist|build|out|target)\/(?!.*\.(?:ba|z)?sh$)/;
 /** Settings that a command reads in (`source .env`). A worktree can have its own. */
 const SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
 /** The endings of a script. A program elsewhere on the disk without one is an installed tool. */

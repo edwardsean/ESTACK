@@ -27,7 +27,7 @@ describe("the scripts a command starts by itself", () => {
     // No script of its own: a package script, a module, a test runner, a string.
     ["npm test", []], ["npm run build && npm run test:e2e", []], ["make test", []], ["bash -c 'exit 0'", []], ["python3 -m pytest tests/", []], ["npx vitest run src/a.test.ts", []], ["bun run check", []], ["bun test a.test.ts", []],
     // Tests that are named, tools, and what a tool made: they change with the work, an update or a build.
-    ["node --test test/a.test.js", []], [".venv/bin/pytest -q", []], ["./node_modules/.bin/vitest run", []], ["node node_modules/vitest/vitest.mjs run", []], ["/usr/local/bin/pytest -q", []], ["npm run build && node dist/run-tests.js", []],
+    ["node --test test/a.test.js", []], [".venv/bin/pytest -q", []], ["./node_modules/.bin/vitest run", []], ["node node_modules/vitest/vitest.mjs run", []], ["/usr/local/bin/pytest -q", []], ["npm run build && node dist/run-tests.js", []], ["bash build/check.sh", ["build/check.sh"]],
     // Settings that are read in, and what a virtual environment brings: each worktree has its own.
     ["set -a; source .env; set +a; pytest -q", []], [". ./config/.env.test && bash check.sh", ["check.sh"]], ["source .venv/bin/activate && pytest", []],
     // What sets the shell up from elsewhere: it changes with an update, or with the owner's own settings.
