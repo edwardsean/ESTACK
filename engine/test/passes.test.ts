@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { MAX_CHECK_TIMEOUT_MS } from "../src/checks";
 import { realExec, type Exec } from "../src/exec";
-import { checkRepo, put, sh } from "./check-rig";
+import { planTasks, withdrawTask } from "../src/plan";
+import { COPY, SCRIPT, checkRepo, main, put, sh } from "./check-rig";
 import { tempDir } from "./helpers";
 
 /** 5,000 letters of warnings on the second output, after the sum on the first one. */
@@ -203,4 +205,209 @@ describe("a run that was cut off", { timeout: 60_000 }, () => {
     expect(r.note).toContain("more than 64 MB");
     expect(w.rows()).toHaveLength(1);
   });
+});
+
+describe("a test that counts as verify", { timeout: 90_000 }, () => {
+  const lines = (log: string) => readFileSync(log, "utf8").split("\n").length - 1;
+  /** A feature whose test and verify are the same command, which writes a line outside the repository on each run. */
+  const same = (rest = "true", setup: { script?: string; worktree_setup?: string } = {}) => {
+    const log = join(tempDir("estack-log-"), "runs"), command = `echo x >> ${log}; echo 12 passed; ${rest}`;
+    const r = checkRepo({ test: command, verify: command, ...(setup.worktree_setup ? { worktree_setup: setup.worktree_setup } : {}) }, { script: setup.script });
+    return { ...r, log, w: r.work({ type: "feature" }).ready() };
+  };
+
+  test("the same command isn't run twice on one commit, and what it leaves is what a real one leaves", () => {
+    const { log, w, work } = same(), sha = w.commit({ "b.ts": "1\n" });
+    expect(w.test().ok).toBe(true);
+    const r = w.verify();
+    expect(lines(log)).toBe(1);
+    const [test, verify] = w.rows();
+    expect(verify).toMatchObject({ step: "verify", ok: true, payload: { head_sha: sha, counted_run: test.id, duration_ms: null, exit_code: 0, covered: ["12 passed"], uncommitted: 0, script_changed: null } });
+    expect(r).toMatchObject({ ok: true, counted_run: test.id, duration_ms: null, review_needed: [{ file: "b.ts" }] });
+    expect(r.note).toContain(`counts run #${test.id}`);
+    expect(r.note).toContain("did not run again");
+    expect(w.push().decision).toBe("allow");
+    // Asked for once more on that commit it runs, and only says so then.
+    const again = w.verify();
+    expect(lines(log)).toBe(2);
+    expect(again.counted_run).toBeUndefined();
+    expect(again.duration_ms).toBeGreaterThan(0);
+    // The same fields as a real one, on a task of its own.
+    const other = work({ type: "feature" }).ready("verify");
+    other.commit({ "b.ts": "1\n" });
+    expect(Object.keys(r).filter((k) => k !== "counted_run").sort()).toEqual(Object.keys(other.verify()).sort());
+  });
+
+  test("a test of uncommitted work never counts: the repair taken back, or a file that was never committed", () => {
+    for (const [lay, takeBack] of [[{ "a.ts": "good\n" }, "git checkout -q -- a.ts"], [{ helper: "good\n" }, "rm helper"]] as const) {
+      const { log, w } = same("grep -qs good a.ts helper");
+      put(w.cwd, lay);
+      expect(w.test().ok).toBe(true);
+      sh(w.cwd, takeBack);
+      expect(w.verify().ok).toBe(false);
+      expect(lines(log)).toBe(3);
+      expect(w.push().decision).toBe("deny");
+    }
+  });
+
+  test("neither does one while which the branch or a file changed, nor a row of an older engine", () => {
+    for (const change of ["git commit -q --allow-empty -m x", "touch left"]) {
+      const { log, w } = same(`test -f ../../once || { touch ../../once; ${change}; }`);
+      expect(w.test().ok).toBe(true);
+      sh(w.cwd, "rm -f left");
+      expect(w.verify().counted_run).toBeUndefined();
+      expect(lines(log)).toBe(2);
+    }
+    const { e, log, w } = same();
+    w.test();
+    e.db.prepare("UPDATE evidence SET payload_json = json_remove(payload_json, '$.uncommitted', '$.scripts', '$.script_changed')").run();
+    expect(w.verify().counted_run).toBeUndefined();
+    expect(lines(log)).toBe(2);
+  });
+
+  test("a later commit, another command, or a script that is another one by now: it runs", () => {
+    const { log, w } = same();
+    w.test();
+    w.commit();
+    w.verify();
+    expect(lines(log)).toBe(2);
+    const two = checkRepo({ test: "true", verify: "true " }).work({ type: "feature" }).ready();
+    two.test();
+    expect(two.verify().counted_run).toBeUndefined();
+    const s = checkRepo({ test: SCRIPT, verify: SCRIPT, worktree_setup: COPY }, { script: "true\n" }).work({ type: "feature" }).ready();
+    s.test();
+    put(s.cwd, { ".estack/verify.sh": "exit 3\n" });
+    expect(s.verify()).toMatchObject({ ok: false, exit_code: 3 });
+    // One that nobody can read is never taken for the same.
+    const u = checkRepo({ test: "bash gone.sh || true", verify: "bash gone.sh || true" }).work({ type: "feature" }).ready();
+    u.test();
+    expect(u.verify().counted_run).toBeUndefined();
+  });
+
+  test("a run that failed or was cut off since then is not answered from the old test", () => {
+    const broken = join(tempDir("estack-flag-"), "broken"), { log, w } = same(`test ! -f ${broken}`);
+    w.test();
+    expect(w.verify().counted_run).toBeDefined();
+    writeFileSync(broken, "");
+    expect(w.verify().ok).toBe(false);
+    expect(lines(log)).toBe(3);
+    expect(w.push().decision).toBe("deny");
+    expect(w.verify().ok).toBe(false);
+    expect(lines(log)).toBe(4);
+    rmSync(broken);
+    expect(w.verify()).toMatchObject({ ok: true, flaky: true });
+    expect(lines(log)).toBe(5);
+  });
+
+  test("the marks of that test are the verify's too", () => {
+    const broken = join(tempDir("estack-flag-"), "broken"), { w } = same(`test ! -f ${broken}`);
+    writeFileSync(broken, "");
+    expect(w.test().ok).toBe(false);
+    rmSync(broken);
+    w.test();
+    const r = w.verify();
+    expect(r).toMatchObject({ ok: true, flaky: true });
+    expect(r.counted_run).toBeDefined();
+    expect(w.rows("verify")[0].payload).toMatchObject({ flaky: true, counted_run: w.rows("test")[1].id });
+    const c = checkRepo({ test: SCRIPT, verify: SCRIPT, worktree_setup: COPY }, { script: "true\n" });
+    c.work().verify();
+    put(c.dir, { ".estack/verify.sh": "exit 0\n" });
+    const x = c.work({ type: "feature" }).ready();
+    x.test();
+    const counted = x.verify();
+    expect(counted).toMatchObject({ script_changed: true });
+    expect(counted.counted_run).toBeDefined();
+    expect(x.rows().map((y) => y.payload.script_changed)).toEqual([true, true]);
+    expect(x.push().decision).toBe("ask");
+  });
+
+  test("what refuses a verify refuses it all the same", () => {
+    const { log, w } = same();
+    w.test();
+    put(w.cwd, { "a.ts": "2\n" });
+    expect(() => w.verify()).toThrow("uncommitted changes");
+    sh(w.cwd, "git checkout -q -- a.ts && git checkout -q -b elsewhere");
+    expect(() => w.verify()).toThrow("is on elsewhere");
+    expect(w.rows()).toHaveLength(1);
+    expect(lines(log)).toBe(1);
+  });
+
+  test("of two verifies at once only one counts the test, the other runs", async () => {
+    const { log, w, dir } = same();
+    w.test();
+    const script = `import { openEngine } from ${JSON.stringify(join(__dirname, "../src/engine.ts"))};
+import { runCheck } from ${JSON.stringify(join(__dirname, "../src/checks.ts"))};
+console.log(JSON.stringify(runCheck(openEngine(${JSON.stringify(dir)}), { task_id: ${w.id}, step: "verify", actor: { session_id: "s1" } })));`;
+    const ran = await Promise.all([1, 2].map(() => new Promise<{ ok: boolean; counted_run?: number }>((done) => {
+      const child = spawn(join(__dirname, "../../node_modules/.bin/tsx"), ["-e", script], { env: { ...process.env, NODE_OPTIONS: "--no-warnings" }, stdio: ["ignore", "pipe", "inherit"] });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.on("exit", () => done(JSON.parse(out)));
+    })));
+    expect(ran.map((r) => r.ok)).toEqual([true, true]);
+    expect(ran.filter((r) => r.counted_run !== undefined)).toHaveLength(1);
+    expect(lines(log)).toBe(2);
+  });
+
+  test("a part's test never counts for its feature, also when both stand on one commit", () => {
+    const { log, w: feature, work } = same(), part = work({ type: "feature", parent: feature.id }).ready();
+    part.commit({ "b.ts": "1\n" });
+    part.test();
+    sh(feature.cwd, `git merge -q --ff-only ${part.branch}`);
+    expect(feature.head()).toBe(part.head());
+    expect(feature.ready("verify").verify().counted_run).toBeUndefined();
+    expect(lines(log)).toBe(2);
+  });
+});
+
+describe("the last run of a feature that was built in parts", { timeout: 90_000 }, () => {
+  const WHOLE = /built in parts, and this is the run that has to cover it as a whole/;
+
+  test("says so once no part is planned or open any more, and never in a part", () => {
+    const { e, work } = checkRepo({ test: "true", verify: "echo 12 passed" }), feature = work({ type: "feature" });
+    const planned = planTasks(e, { parent_task_id: feature.id, tasks: [{ title: "later", type: "feature", goal: "g", done_check: "d", area: ["later"] }], actor: main }).tasks[0].task.id;
+    const part = work({ type: "feature", parent: feature.id }).ready();
+    part.commit({ "b.ts": "1\n" });
+    for (const r of [part.test(), part.verify()]) expect(r.note ?? "").not.toMatch(WHOLE);
+    feature.ready("verify");
+    expect(feature.verify().note ?? "").not.toMatch(WHOLE);
+    sh(feature.cwd, `git merge -q --no-ff ${part.branch}`);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(part.id);
+    expect(feature.verify().note ?? "").not.toMatch(WHOLE);   // one is still planned
+    withdrawTask(e, planned, main);
+    const last = feature.verify();
+    expect(last.note).toMatch(WHOLE);
+    expect(last.note).toContain("where the rest runs");
+    expect(last.note).not.toMatch(/\b(all|full|everything)\b/i);
+  });
+
+  test("when test and verify are one command, the test that counts says it, and so does verify", () => {
+    const { e, work } = checkRepo({ test: "echo 12 passed", verify: "echo 12 passed" }), feature = work({ type: "feature" }), part = work({ type: "feature", parent: feature.id });
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(part.id);
+    feature.ready();
+    put(feature.cwd, { "a.ts": "not committed\n" });
+    expect(feature.test().note ?? "").not.toMatch(WHOLE);   // this one can't count
+    const other = work({ type: "feature" }), its = work({ type: "feature", parent: other.id });
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(its.id);
+    other.ready();
+    expect(other.test().note).toMatch(WHOLE);
+    const verify = other.verify();
+    expect(verify.counted_run).toBeDefined();
+    expect(verify.note).toMatch(WHOLE);
+  });
+
+  test("a feature without parts, and a run that failed, don't have it", () => {
+    const { e, work } = checkRepo({ test: "true", verify: "exit 1" }), alone = work({ type: "feature" }).ready("verify"), feature = work({ type: "feature" }), part = work({ type: "feature", parent: feature.id });
+    expect(alone.verify().note).not.toMatch(WHOLE);
+    e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(part.id);
+    expect(feature.ready("verify").verify().note).not.toMatch(WHOLE);
+  });
+});
+
+test("the pages say about the check what the answers say", () => {
+  const page = (name: string) => readFileSync(join(__dirname, "../../core/skills/poteto-mode", name), "utf8");
+  for (const name of ["references/parallel-work.md", "references/full-path.md"]) expect(page(name), name).toMatch(/cover the feature as a whole/);
+  for (const name of ["SKILL.md", "worker.md", "references/parallel-work.md", "references/full-path.md"]) expect(page(name), name).not.toMatch(/\b(full|whole|entire) (check|suite)\b/i);
+  // The limits of a check, where somebody who runs one reads them.
+  for (const name of ["SKILL.md", "worker.md"]) expect(page(name), name).toContain(`\`timeout_sec\`, up to ${MAX_CHECK_TIMEOUT_MS / 1000}`);
 });

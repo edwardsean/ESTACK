@@ -36,7 +36,7 @@ The remaining triggers live only here:
 
 ## Tasks on the full path
 
-Start the task with `start_task` and the type the work needs, and pass `area`, the folder the work touches, so it returns context for it. Tell workers to call `context_for` on their area and `find_existing` before writing a helper. The evidence for `reuse_check` is their own search plus a one-line conclusion. The gates in `SKILL.md` hold here unchanged.
+Start the task with `start_task` and the type the work needs, and pass `area`, the folder the work touches, so it returns context for it. Tell workers to call `context_for` on their area and `find_existing` before writing a helper. The evidence for `reuse_check` is their own search plus a one-line conclusion. The gates in `SKILL.md` hold here unchanged. When the feature is built in parts, its own last `verify` has to cover the feature as a whole, also when each part ran only its own tests: `references/parallel-work.md` says how.
 
 ## Subagents
 

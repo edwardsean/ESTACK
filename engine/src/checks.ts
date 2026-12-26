@@ -2,7 +2,7 @@ import { ensureDuplicateCheck, openDuplicates } from "./duplicates";
 import type { Engine } from "./engine";
 import { MAX_BUFFER, type ExecResult } from "./exec";
 import { removeOnClose } from "./claims";
-import { named, newScripts, readScripts, scriptChanged, scriptsOf, type Script } from "./fingerprint";
+import { named, newScripts, readScripts, sameScripts, scriptChanged, scriptsOf, type Script } from "./fingerprint";
 import { changedBetween, isAt, lookAt, type Changed, type Look } from "./look";
 import { recordOutcomes } from "./outcomes";
 import { bothEnds, countLines, hiddenFailures } from "./output";
@@ -19,17 +19,25 @@ export const MAX_CHECK_TIMEOUT_MS = 7_200_000;
  * `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own
  * checks, on a passing verify. `flaky`: this run passed on a commit the same check failed on before. `covered`: the lines in
  * which the output says how much ran, or that it gives no number. `script_changed`: it ran with a check script the owner
- * hasn't seen. `changed_while_it_ran`: files and commits, null when nobody could look. `note`: what the agent should do about
- * the result.
+ * hasn't seen. `changed_while_it_ran`: files and commits, null when nobody could look. `counted_run`: this verify did not run,
+ * it counts that run of the same check. `note`: what the agent should do about the result.
  */
 export interface CheckResult {
-  ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; covered: string[] | string; flaky?: true;
-  script_changed?: true; changed_while_it_ran?: Changed | null; checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
+  ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number | null; output_tail: string; covered: string[] | string; flaky?: true;
+  script_changed?: true; changed_while_it_ran?: Changed | null; counted_run?: number; checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
+}
+
+/** What a run writes down. `marks` come on top: they need the other rows (written). */
+interface Row {
+  command: string; ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number | null; output_tail: string; covered: string[];
+  head_sha: string | null; scripts: Script[]; uncommitted: number | null; changed_while_it_ran?: Changed | null; limit_ms?: number; counted_run?: number;
 }
 
 const FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
 const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
 const scriptNote = (scripts: Script[]) => `the check itself was changed (${named(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
+const countedNote = (id: number, at: string) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
+const WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
 const NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
 const hiddenNote = (line: string) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
 
@@ -145,6 +153,8 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
   if (began === null || !isAt(began, began.head)) {
     throw new EngineError("BAD_EVIDENCE", notCommitted(e, v.task.cwd) ?? `git could not say which commit ${v.task.cwd} is at; run the check again`);
   }
+  const counted = countTest(e, input, v, command, began.head);
+  if (counted !== null) return withChanges(e, v, counted, input.actor);
   const already = failedOn(e, input.task_id, began.head), first = runOnce(e, input, v, command, began);
   if (first.result.ok) return withChanges(e, v, first.result, input.actor);
   if (first.cut) return first.result;
@@ -186,44 +196,80 @@ function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor
   const before = readScripts(v.task.cwd, command);
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
   const scripts = scriptsOf(before, readScripts(v.task.cwd, command)), ended = lookAt(e, v.task), changed = changedBetween(began, ended);
-  const cut = cutNote(r, input.timeout_ms), ok = r.code === 0 && cut === null, covered = countLines(r.stdout, r.stderr);
-  // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
-  const head_sha = ok && changed?.to !== undefined ? null : began?.head ?? null;
-  const ran = { ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered };
-  const row = {
-    command, ...ran, head_sha, scripts, uncommitted: began?.files?.size ?? null, changed_while_it_ran: changed,
+  const cut = cutNote(r, input.timeout_ms), ok = r.code === 0 && cut === null;
+  const result = written(e, input, {
+    command, ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered: countLines(r.stdout, r.stderr),
+    // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
+    head_sha: ok && changed?.to !== undefined ? null : began?.head ?? null,
+    scripts, uncommitted: began?.files?.size ?? null, ...(changed === undefined ? {} : { changed_while_it_ran: changed }),
     ...(r.timedOut ? { limit_ms: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}),
-  };
-  let changedScripts: Script[] = [];
-  const { flaky, script_changed } = record(e, input, row, (at) => {
-    changedScripts = newScripts(e, scripts);
-    return { ...(ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true as const } : {}), script_changed: scriptChanged(scripts, changedScripts) };
-  });
-  const hidden = ok ? hiddenFailures(covered) : null;
-  const result = saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(flaky ? { flaky } : {}), ...(script_changed ? { script_changed } : {}), ...(changed === undefined ? {} : { changed_while_it_ran: changed }) },
-    script_changed ? scriptNote(changedScripts) : null, flaky ? FLAKY_NOTE : null, cut, hidden === null ? null : hiddenNote(hidden), changedNote(changed, input.step));
+  }, r.durationMs, cut)!;
   return { result, ended, cut: cut !== null };
 }
 
+/** Whether a test's own row says that it ran on exactly its commit, from beginning to end. */
+const onOneCommit = (r: Row): boolean => r.uncommitted === 0 && r.changed_while_it_ran === undefined;
+
 /**
- * Write a run's row, and finish its step when it passed. `marks` are what only the other rows can say about it: they are
- * read under the write lock, so the order of the rows decides, not when a run began.
+ * Whether a run is the last one of a feature that was built in parts: it passed on a commit, none of the parts is planned,
+ * starting or open any more, and it is the verify, or a test that will count as it.
  */
-function record<M extends object>(e: Engine, input: { task_id: number; step: string; actor: Actor }, row: { ok: boolean; head_sha: string | null }, marks: (head: string | null) => M): M {
-  const { said, closed } = tx(e, () => {
+function coversTheParts(e: Engine, input: { task_id: number; step: string }, row: Row): boolean {
+  if (!row.ok || row.head_sha === null || (input.step !== "verify" && (row.command !== e.policy.commands.verify || !onOneCommit(row)))) return false;
+  const parts = e.db.prepare("SELECT status FROM tasks WHERE parent_id = ?").all(input.task_id) as { status: string }[];
+  return parts.length > 0 && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
+}
+
+/** The newest run of a command on a commit, in whatever task. */
+const newestRun = (e: Engine, command: string, head: string) => e.db.prepare(
+  "SELECT id, task_id, step, ok, payload_json, recorded_at FROM evidence WHERE kind = 'command' AND json_extract(payload_json, '$.head_sha') = ? AND json_extract(payload_json, '$.command') = ? ORDER BY id DESC LIMIT 1",
+).get(head, command) as { id: number; task_id: number; step: string; ok: number; payload_json: string; recorded_at: string } | undefined;
+
+/**
+ * Let a test stand for verify, so that the same check doesn't run twice on one commit: the newest run of this command on the
+ * commit, by the order of the rows, is a test of this task that passed, its own row says that nothing was uncommitted when it
+ * began and nothing changed until it ended, and the scripts it ran are the ones that are there now. Null when none counts.
+ */
+function countTest(e: Engine, input: { task_id: number; step: string; actor: Actor }, v: TaskView, command: string, head: string): CheckResult | null {
+  const now = readScripts(v.task.cwd, command), row = newestRun(e, command, head);
+  if (row === undefined || row.task_id !== v.task.id || row.step !== "test" || row.ok !== 1) return null;
+  const run = JSON.parse(row.payload_json) as Row;
+  if (!onOneCommit(run) || !sameScripts(run.scripts, now)) return null;
+  const { command: _c, ok, exit_code, timed_out, output_tail, covered, scripts, uncommitted } = run;
+  // Its minutes are written down once, with the run itself.
+  return written(e, input, { command, ok, exit_code, timed_out, duration_ms: null, output_tail, covered, head_sha: head, scripts, uncommitted, counted_run: row.id }, run.duration_ms ?? 0, countedNote(row.id, row.recorded_at));
+}
+
+/**
+ * Write a run's row, finish its step when it passed, and say what the agent should know about it. Whether it is flaky and
+ * whether the owner knows its scripts is read from the other rows under the write lock, so their order decides, not when a run
+ * began. Null, and nothing is written, for a verify whose test isn't the newest run any more.
+ */
+function written(e: Engine, input: { task_id: number; step: string; actor: Actor }, row: Row, took: number, ...notes: (string | null)[]): CheckResult | null {
+  const done = tx(e, () => {
     // Re-check under the write lock: the task may have moved while the command ran.
     // Another run may have finished the step in the meantime: then this one only adds its evidence.
     const cur = getTask(e, input.task_id);
     assertRunnable(cur, input.step);
-    const said = marks(row.head_sha);
-    insertEvidence(e, input.task_id, input.step, "command", row.ok, { ...row, ...said }, input.actor);
+    if (row.counted_run !== undefined && newestRun(e, row.command, row.head_sha!)?.id !== row.counted_run) return null;
+    const changed = newScripts(e, row.scripts), marks = {
+      ...(row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true as const } : {}),
+      script_changed: scriptChanged(row.scripts, changed),
+    };
+    insertEvidence(e, input.task_id, input.step, "command", row.ok, { ...row, ...marks }, input.actor);
     logEvent(e, input.actor, "evidence", input.task_id, { step: input.step, kind: "command", ok: row.ok });
-    if (!row.ok || cur.next?.name !== input.step) return { said, closed: false };
+    if (!row.ok || cur.next?.name !== input.step) return { changed, marks, closed: false };
     const closed = finishStep(e, input.task_id, input.step, input.actor);
     logEvent(e, input.actor, "step_done", input.task_id, { step: input.step, closed });
-    return { said, closed };
+    return { changed, marks, closed };
   });
+  if (done === null) return null;
+  const { changed, marks, closed } = done;
   if (closed) removeOnClose(e, input.task_id);
   recordOutcomes(e, { remote: false });
-  return said;
+  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
+  const hidden = row.ok ? hiddenFailures(covered) : null;
+  return saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(marks.flaky ? { flaky: true } : {}), ...(changed.length ? { script_changed: true } : {}) },
+    changed.length ? scriptNote(changed) : null, marks.flaky ? FLAKY_NOTE : null, ...notes, hidden === null ? null : hiddenNote(hidden), changedNote(row.changed_while_it_ran, input.step),
+    coversTheParts(e, input, row) ? WHOLE_NOTE : null);
 }

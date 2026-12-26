@@ -23720,8 +23720,8 @@ function rewriteKeyNames(ctx) {
       bySchema.set(entry2.schema, entry2);
   }
   const rewrites = /* @__PURE__ */ new Map();
-  for (const record3 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record3);
+  for (const record2 of pendingRecords.get(ctx) ?? []) {
+    const seen = ctx.seen.get(record2);
     const names = (seen?.def ?? seen?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
@@ -28831,8 +28831,8 @@ function readOnly(form) {
 function partsOf(r) {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    const written = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
-    const all = [...written, ...written.map(plainForm).filter((f) => f !== null)];
+    const written2 = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
+    const all = [...written2, ...written2.map(plainForm).filter((f) => f !== null)];
     return {
       texts: [...new Set(all.flatMap(formTexts))],
       acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))],
@@ -32401,7 +32401,7 @@ function newScriptsOn(e, sha) {
   const scripts = row === void 0 ? void 0 : JSON.parse(row.p).scripts;
   return newScripts(e, scripts ?? []);
 }
-var COMPILED, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, named2, changedCheck, unasked;
+var COMPILED, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, sameScripts, named2, changedCheck, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
@@ -32417,6 +32417,10 @@ var init_fingerprint = __esm({
     ).all(kind, file2).map((r) => printOf(JSON.parse(r.script))));
     newScripts = (e, scripts) => scripts.filter((s) => isNew(e, s));
     scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
+    sameScripts = (ran, now) => {
+      const is = scriptsOf(now, now);
+      return is.length === ran.length && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
+    };
     named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
     changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't seen that yet`;
     unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
@@ -32595,6 +32599,8 @@ function runCheck(e, input2) {
   if (began === null || !isAt(began, began.head)) {
     throw new EngineError("BAD_EVIDENCE", notCommitted(e, v.task.cwd) ?? `git could not say which commit ${v.task.cwd} is at; run the check again`);
   }
+  const counted = countTest(e, input2, v, command, began.head);
+  if (counted !== null) return withChanges(e, v, counted, input2.actor);
   const already = failedOn(e, input2.task_id, began.head), first = runOnce(e, input2, v, command, began);
   if (first.result.ok) return withChanges(e, v, first.result, input2.actor);
   if (first.cut) return first.result;
@@ -32628,51 +32634,70 @@ function runOnce(e, input2, v, command, began) {
   const before = readScripts(v.task.cwd, command);
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
   const scripts = scriptsOf(before, readScripts(v.task.cwd, command)), ended = lookAt(e, v.task), changed = changedBetween(began, ended);
-  const cut2 = cutNote(r, input2.timeout_ms), ok = r.code === 0 && cut2 === null, covered = countLines(r.stdout, r.stderr);
-  const head_sha = ok && changed?.to !== void 0 ? null : began?.head ?? null;
-  const ran = { ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered };
-  const row = {
+  const cut2 = cutNote(r, input2.timeout_ms), ok = r.code === 0 && cut2 === null;
+  const result = written(e, input2, {
     command,
-    ...ran,
-    head_sha,
+    ok,
+    exit_code: r.code,
+    timed_out: r.timedOut,
+    duration_ms: r.durationMs,
+    output_tail: bothEnds(r.stdout, r.stderr),
+    covered: countLines(r.stdout, r.stderr),
+    // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
+    head_sha: ok && changed?.to !== void 0 ? null : began?.head ?? null,
     scripts,
     uncommitted: began?.files?.size ?? null,
-    changed_while_it_ran: changed,
+    ...changed === void 0 ? {} : { changed_while_it_ran: changed },
     ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}
-  };
-  let changedScripts = [];
-  const { flaky, script_changed } = record2(e, input2, row, (at) => {
-    changedScripts = newScripts(e, scripts);
-    return { ...ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true } : {}, script_changed: scriptChanged(scripts, changedScripts) };
-  });
-  const hidden = ok ? hiddenFailures(covered) : null;
-  const result = saying(
-    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...flaky ? { flaky } : {}, ...script_changed ? { script_changed } : {}, ...changed === void 0 ? {} : { changed_while_it_ran: changed } },
-    script_changed ? scriptNote(changedScripts) : null,
-    flaky ? FLAKY_NOTE : null,
-    cut2,
-    hidden === null ? null : hiddenNote(hidden),
-    changedNote(changed, input2.step)
-  );
+  }, r.durationMs, cut2);
   return { result, ended, cut: cut2 !== null };
 }
-function record2(e, input2, row, marks) {
-  const { said, closed } = tx(e, () => {
+function coversTheParts(e, input2, row) {
+  if (!row.ok || row.head_sha === null || input2.step !== "verify" && (row.command !== e.policy.commands.verify || !onOneCommit(row))) return false;
+  const parts = e.db.prepare("SELECT status FROM tasks WHERE parent_id = ?").all(input2.task_id);
+  return parts.length > 0 && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
+}
+function countTest(e, input2, v, command, head) {
+  const now = readScripts(v.task.cwd, command), row = newestRun(e, command, head);
+  if (row === void 0 || row.task_id !== v.task.id || row.step !== "test" || row.ok !== 1) return null;
+  const run = JSON.parse(row.payload_json);
+  if (!onOneCommit(run) || !sameScripts(run.scripts, now)) return null;
+  const { command: _c, ok, exit_code, timed_out, output_tail, covered, scripts, uncommitted } = run;
+  return written(e, input2, { command, ok, exit_code, timed_out, duration_ms: null, output_tail, covered, head_sha: head, scripts, uncommitted, counted_run: row.id }, run.duration_ms ?? 0, countedNote(row.id, row.recorded_at));
+}
+function written(e, input2, row, took, ...notes) {
+  const done = tx(e, () => {
     const cur = getTask(e, input2.task_id);
     assertRunnable(cur, input2.step);
-    const said2 = marks(row.head_sha);
-    insertEvidence(e, input2.task_id, input2.step, "command", row.ok, { ...row, ...said2 }, input2.actor);
+    if (row.counted_run !== void 0 && newestRun(e, row.command, row.head_sha)?.id !== row.counted_run) return null;
+    const changed2 = newScripts(e, row.scripts), marks2 = {
+      ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true } : {},
+      script_changed: scriptChanged(row.scripts, changed2)
+    };
+    insertEvidence(e, input2.task_id, input2.step, "command", row.ok, { ...row, ...marks2 }, input2.actor);
     logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: row.ok });
-    if (!row.ok || cur.next?.name !== input2.step) return { said: said2, closed: false };
+    if (!row.ok || cur.next?.name !== input2.step) return { changed: changed2, marks: marks2, closed: false };
     const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
     logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
-    return { said: said2, closed: closed2 };
+    return { changed: changed2, marks: marks2, closed: closed2 };
   });
+  if (done === null) return null;
+  const { changed, marks, closed } = done;
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  return said;
+  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
+  const hidden = row.ok ? hiddenFailures(covered) : null;
+  return saying(
+    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...marks.flaky ? { flaky: true } : {}, ...changed.length ? { script_changed: true } : {} },
+    changed.length ? scriptNote(changed) : null,
+    marks.flaky ? FLAKY_NOTE : null,
+    ...notes,
+    hidden === null ? null : hiddenNote(hidden),
+    changedNote(row.changed_while_it_ran, input2.step),
+    coversTheParts(e, input2, row) ? WHOLE_NOTE : null
+  );
 }
-var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, NO_NUMBER, hiddenNote, spell, saying, verifyDone;
+var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, countedNote, WHOLE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone, onOneCommit, newestRun;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
@@ -32692,6 +32717,8 @@ var init_checks3 = __esm({
     FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
     scriptNote = (scripts) => `the check itself was changed (${named2(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
+    countedNote = (id, at) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
+    WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
     NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
     hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
     spell = (ms) => ms >= 6e4 && ms % 6e4 === 0 ? `${ms / 6e4} minute${ms === 6e4 ? "" : "s"}` : `${ms / 1e3} seconds`;
@@ -32700,6 +32727,10 @@ var init_checks3 = __esm({
       return notes.length ? { ...r, note: notes.join("\n") } : r;
     };
     verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
+    onOneCommit = (r) => r.uncommitted === 0 && r.changed_while_it_ran === void 0;
+    newestRun = (e, command, head) => e.db.prepare(
+      "SELECT id, task_id, step, ok, payload_json, recorded_at FROM evidence WHERE kind = 'command' AND json_extract(payload_json, '$.head_sha') = ? AND json_extract(payload_json, '$.command') = ? ORDER BY id DESC LIMIT 1"
+    ).get(head, command);
   }
 });
 
@@ -52311,7 +52342,7 @@ function dispatch(cmd, rest, io) {
       const step = need(opt, "step");
       const timeout_ms = opt.timeout !== void 0 ? num(opt.timeout, "--timeout") * 1e3 : void 0;
       const r = runCheck(openEngine(io.cwd), { task_id, step, actor: CLI_ACTOR, timeout_ms });
-      io.out(`${r.ok ? r.flaky ? "ok, flaky" : "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)
+      io.out(`${r.ok ? r.flaky ? "ok, flaky" : "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms === null ? "not run again" : `${r.duration_ms}ms`})
 `);
       if (r.output_tail) io.out(r.output_tail.endsWith("\n") ? r.output_tail : r.output_tail + "\n");
       if (r.note) io.out(r.note + "\n");

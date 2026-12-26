@@ -64,6 +64,12 @@ export const newScripts = (e: Engine, scripts: Script[]): Script[] => scripts.fi
 export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | null =>
   changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
 
+/** Whether a run was made with exactly the scripts that are there now. One that nobody could read is never the same. */
+export const sameScripts = (ran: Script[], now: Map<string, string | null>): boolean => {
+  const is = scriptsOf(now, now);
+  return is.length === ran.length && ran.every((s) => s.sha256 !== null && s.after === undefined && s.sha256 === now.get(s.file));
+};
+
 /** The scripts by name, with what is special about one. */
 export const named = (scripts: Script[]): string => scripts.map((s) =>
   s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");

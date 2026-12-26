@@ -349,7 +349,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const step = need(opt, "step");
       const timeout_ms = opt.timeout !== undefined ? num(opt.timeout, "--timeout") * 1000 : undefined;
       const r = runCheck(openEngine(io.cwd), { task_id, step, actor: CLI_ACTOR, timeout_ms });
-      io.out(`${r.ok ? (r.flaky ? "ok, flaky" : "ok") : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)\n`);
+      io.out(`${r.ok ? (r.flaky ? "ok, flaky" : "ok") : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms === null ? "not run again" : `${r.duration_ms}ms`})\n`);
       if (r.output_tail) io.out(r.output_tail.endsWith("\n") ? r.output_tail : r.output_tail + "\n");
       if (r.note) io.out(r.note + "\n");
       return r.ok ? 0 : 3;
