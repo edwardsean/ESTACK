@@ -32505,7 +32505,7 @@ function bothEnds(out, err) {
 }
 function isSum(line) {
   if (line.length > 300) return false;
-  if (NO_TESTS.test(line) || FIRST.test(line)) return true;
+  if (NO_TESTS.test(line) || FIRST.test(line) || LABEL.test(line)) return true;
   const plain = (text2) => (text2.toLowerCase().match(/[a-z_]+/g) ?? []).every((w) => WORDS.has(w));
   const pairs = line.match(PAIR)?.length ?? 0;
   if (pairs > 1 && !ONE_FILE.test(line)) return true;
@@ -32518,7 +32518,7 @@ function countLines(out, err) {
   const kept = /* @__PURE__ */ new Set([...failed, ...others2.slice(others2.length - (QUOTED - failed.length))]);
   return [...sums.filter((_, i) => kept.has(i)), `[${sums.length - kept.size} more lines like these]`];
 }
-var MOST, SECOND, COUNTED, NUMBER, PAIR, FIRST, NO_TESTS, WORDS, ONE_FILE, QUOTED, FAILED, namesFailure, hiddenFailures;
+var MOST, SECOND, COUNTED, NUMBER, PAIR, FIRST, LABEL, NO_TESTS, WORDS, ONE_FILE, QUOTED, FAILED, namesFailure, hiddenFailures;
 var init_output = __esm({
   "engine/src/output.ts"() {
     "use strict";
@@ -32528,8 +32528,9 @@ var init_output = __esm({
     NUMBER = String.raw`(?<![\w.])\d+(?:,\d{3})*`;
     PAIR = new RegExp(String.raw`${NUMBER}%?\s+(?:tests?\s+)?(?:${COUNTED})\b|\b(?:${COUNTED}|test files|suites)\s*[:=]?\s*\d`, "gi");
     FIRST = new RegExp(String.raw`^[=#*]*\s*${NUMBER}\s+(?:tests?\s+)?(?:passed|passing|failed|failing|skipped|pending|flaky|did not run)\b`, "i");
+    LABEL = /(?:^|[\s,])tests?\s*[:=]\s*\d|^\d+:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)$/i;
     NO_TESTS = /\bno tests?(?: files?| suites?)?(?: were)? (?:found|ran|run|to run|executed|collected|matched)\b|\[no test files\]/i;
-    WORDS = new Set("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success did not run runs deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written obsolete test tests file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out with and after across time duration ms s sec secs second seconds m min mins minute minutes h hour hours".split(" "));
+    WORDS = new Set("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success succeeded expected did not run runs deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written updated obsolete test tests subtest subtests case cases file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out from with and after across time duration ms s sec secs second seconds m min mins minute minutes h hour hours".split(" "));
     ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelte)\b/;
     QUOTED = 12;
     FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b|\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");

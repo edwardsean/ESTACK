@@ -32,11 +32,13 @@ const NUMBER = String.raw`(?<![\w.])\d+(?:,\d{3})*`;
 const PAIR = new RegExp(String.raw`${NUMBER}%?\s+(?:tests?\s+)?(?:${COUNTED})\b|\b(?:${COUNTED}|test files|suites)\s*[:=]?\s*\d`, "gi");
 /** The same at the start of a line, whatever is said behind it: `3 failed in the web part`. A test's name has its mark in front. */
 const FIRST = new RegExp(String.raw`^[=#*]*\s*${NUMBER}\s+(?:tests?\s+)?(?:passed|passing|failed|failing|skipped|pending|flaky|did not run)\b`, "i");
+/** A line that names its number of tests first of all, whatever follows: `Tests: 12, Assertions: 24, PHPUnit Deprecations: 1.`, and Dart's own way to count: `00:05 +412: All tests passed!`. */
+const LABEL = /(?:^|[\s,])tests?\s*[:=]\s*\d|^\d+:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)$/i;
 const NO_TESTS = /\bno tests?(?: files?| suites?)?(?: were)? (?:found|ran|run|to run|executed|collected|matched)\b|\[no test files\]/i;
 /** The words a sum is made of. The name of a test or a line of a log has others in it. */
-const WORDS = new Set(("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success did not run runs "
-  + "deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written obsolete "
-  + "test tests file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out with and after across "
+const WORDS = new Set(("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success succeeded expected did not run runs "
+  + "deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written updated obsolete "
+  + "test tests subtest subtests case cases file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out from with and after across "
   + "time duration ms s sec secs second seconds m min mins minute minutes h hour hours").split(" "));
 /** The file of a test, which a runner names beside the count of that one file. */
 const ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelte)\b/;
@@ -44,7 +46,7 @@ const ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelt
 /** Whether a line says how many tests ran, failed or were left out: it is made of nothing but numbers and the words for that, or it counts more than one kind. */
 function isSum(line: string): boolean {
   if (line.length > 300) return false;
-  if (NO_TESTS.test(line) || FIRST.test(line)) return true;
+  if (NO_TESTS.test(line) || FIRST.test(line) || LABEL.test(line)) return true;
   const plain = (text: string) => (text.toLowerCase().match(/[a-z_]+/g) ?? []).every((w) => WORDS.has(w));
   const pairs = line.match(PAIR)?.length ?? 0;
   if (pairs > 1 && !ONE_FILE.test(line)) return true;

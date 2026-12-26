@@ -66,7 +66,9 @@ describe("the lines in which a run says how much it ran", () => {
       "Ran 412 tests in 3.401s", "FAILED (failures=1, skipped=2)", "OK (skipped=2)", "[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 1",
       "412 tests completed, 3 failed", "Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 52 ms - Shop.Tests.dll (net8.0)",
       "ok | 12 passed | 0 failed (12ms)", "Executed 12 tests, with 1 failure (0 unexpected) in 0.012 (0.013) seconds", "100% tests passed, 0 tests failed out of 12",
-      "12 specs, 0 failures", "All 412 tests passed", "Found 3 errors in 2 files.", "1 feature passed, 1 failed, 0 skipped", "3 scenarios (1 failed, 2 passed)", "web: 38 passed", "3 failed in the web part", "=== 2 tests skipped, no database here", "testing: warning: no tests to run",
+      "12 specs, 0 failures", "All 412 tests passed", "Found 3 errors in 2 files.", "1 feature passed, 1 failed, 0 skipped", "3 scenarios (1 failed, 2 passed)", "web: 38 passed", "3 failed in the web part",
+      "Tests  2 expected fail | 10 passed (12)", "Tests: 12, Assertions: 24, PHPUnit Deprecations: 1.", "Tests: succeeded 12, failed 0, canceled 0, ignored 0, pending 0", "All tests passed (24 assertions in 12 test cases)",
+      "[==========] 12 tests from 3 test suites ran. (0 ms total)", "Files=3, Tests=12,  0 wallclock secs ( 0.02 usr  0.01 sys =  0.03 CPU)", "00:05 +412 ~2: All tests passed!", "00:05 +410 -2: Some tests failed.", "=== 2 tests skipped, no database here", "testing: warning: no tests to run",
     ]) expect(of(`before\n  ${line}\nafter\n`), line).toEqual([line]);
     for (const block of [["409 passing (3s)", "3 failing", "2 pending"], ["3 failed", "2 flaky", "5 did not run", "409 passed (1.2m)"], ["12 pass", "1 fail", "Ran 13 tests across 3 files. [5.00ms]"]]) {
       expect(of(`${block.map((l) => `  ${l}\n`).join("")}`)).toEqual(block);
