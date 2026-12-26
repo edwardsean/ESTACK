@@ -32425,10 +32425,9 @@ function newScriptsOn(e, sha, task_id) {
 }
 function newScriptsBehind(e, dir, names, task_id) {
   const revs = names.filter((n) => !n.startsWith("-")).map((n) => n.includes("*") ? `--glob=${n}` : n);
-  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...revs], HOOK_GIT_TIMEOUT_MS);
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set(e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all().map((v) => v.sha));
-  const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
-  return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];
+  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
 }
 var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, unasked;
 var init_fingerprint = __esm({

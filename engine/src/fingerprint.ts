@@ -80,7 +80,7 @@ export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | n
 export const sameScripts = (ran: Script[], now: Map<string, string | null>): boolean =>
   ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === undefined && s.sha256 === now.get(s.file));
 
-/** The scripts by name, with what is special about one. */
+/** The scripts by name, each once, with what is special about one. */
 const named = (scripts: Script[]): string => [...new Set(scripts.map((s) =>
   s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file))].join(", ");
 
@@ -107,10 +107,9 @@ export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Sc
  */
 export function newScriptsBehind(e: Engine, dir: string, names: string[], task_id: number | null): Script[] {
   const revs = names.filter((n) => !n.startsWith("-")).map((n) => (n.includes("*") ? `--glob=${n}` : n));
-  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...revs], HOOK_GIT_TIMEOUT_MS);
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set((e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all() as { sha: string | null }[]).map((v) => v.sha));
-  const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
-  return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];
+  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
 }
 
 /**

@@ -108,7 +108,13 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     for (const what of ["v1", "+v1", "v1a", "refs/tags/v1", "--tags", "HEAD:refs/tags/v2", `${w.branch}:refs/tags/v2`, `${sha}:refs/tags/v2`, "refs/tags/v1a:refs/tags/v2", "'refs/tags/*:refs/tags/*'"]) {
       expect.soft(w.push(`git push origin ${what}`, `named-${n++}`), what).toMatchObject({ decision: "ask", reason: expect.stringMatching(NAMED) });
     }
-    expect(w.push("git push --tags", "all").reason).toMatch(NAMED);
+    // Two contents of one script, behind three tags, and none of them on the commit this folder is at.
+    put(w.cwd, { [OWN]: "exit 0\n" });
+    w.commit();
+    w.verify();
+    sh(w.cwd, "git tag v3");
+    expect(first.push("git push --tags", "all").reason).toMatch(NAMED);
+    sh(w.cwd, `git tag -d v3 && git reset -q --hard ${sha}`);
     for (const what of ["v0", "refs/tags/v0", `${first.branch}:refs/tags/v2`, "'refs/tags/v0*:refs/tags/v0*'"]) {
       expect.soft(w.push(`git push origin ${what}`, `plain-${n++}`), what).toMatchObject({ decision: "ask", reason: expect.stringMatching(PLAIN) });
     }
@@ -241,9 +247,12 @@ process.exit(r.status ?? 1);
     expect(push(w, "v1").stderr).toBe("");
     expect(there()).toContain(w.head());
     // A policy that doesn't guard pushes asks nothing, so nothing is missing either.
-    const other = emptied();
-    writeFileSync(join(other.dir, ".estack/policy.yaml"), readFileSync(join(other.dir, ".estack/policy.yaml"), "utf8").replace("auto_when_verified: [git_push]", "auto_when_verified: []"));
-    expect(prePush(openEngine(other.dir), other.w.cwd, `refs/tags/v1 ${other.sha} refs/tags/v1 ${"0".repeat(40)}\n`)).toBeNull();
-    expect(prePush(e, w.cwd, `(delete) ${"0".repeat(40)} refs/tags/v1 ${w.head()}\n`)).toBeNull();
+    const other = emptied(), asksNothing = emptied();
+    writeFileSync(join(asksNothing.dir, ".estack/policy.yaml"), readFileSync(join(asksNothing.dir, ".estack/policy.yaml"), "utf8").replace("auto_when_verified: [git_push]", "auto_when_verified: []"));
+    expect(prePush(openEngine(asksNothing.dir), asksNothing.w.cwd, `refs/tags/v1 ${asksNothing.sha} refs/tags/v1 ${"0".repeat(40)}\n`)).toBeNull();
+    // Deleting a tag sends nothing. Neither that nor a tag that may go out hides one beside it.
+    const none = "0".repeat(40), fine = `(delete) ${none} refs/tags/old ${w.head()}\nrefs/tags/v0 ${other.first.head()} refs/tags/v0 ${none}\n`;
+    expect(prePush(other.e, other.w.cwd, fine)).toBeNull();
+    expect(prePush(other.e, other.w.cwd, `${fine}refs/tags/v1 ${other.sha} refs/tags/v1 ${none}\n`)).toContain("the check itself was changed");
   });
 });
