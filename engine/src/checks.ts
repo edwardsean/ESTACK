@@ -214,13 +214,13 @@ function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor
 const onOneCommit = (r: Row): boolean => r.uncommitted === 0 && r.changed_while_it_ran === undefined;
 
 /**
- * Whether a run is the last one of a feature that was built in parts: it passed on a commit, none of the parts is planned,
- * starting or open any more, and it is the verify, or a test that will count as it.
+ * Whether a run is the last one of a feature that was built in parts: it passed on a commit, a part was finished and none is
+ * planned, starting or open any more, and it is the verify, or a test that will count as it.
  */
 function coversTheParts(e: Engine, input: { task_id: number; step: string }, row: Row): boolean {
   if (!row.ok || row.head_sha === null || (input.step !== "verify" && (row.command !== e.policy.commands.verify || !onOneCommit(row)))) return false;
   const parts = e.db.prepare("SELECT status FROM tasks WHERE parent_id = ?").all(input.task_id) as { status: string }[];
-  return parts.length > 0 && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
+  return parts.some((p) => p.status === "done") && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
 }
 
 /** The newest run of a command on a commit, in whatever task. */

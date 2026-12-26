@@ -183,7 +183,7 @@ const TOOLS: Record<string, ToolDef> = {
   },
   run_check: {
     description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. "
-      + `A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 60_000} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1000}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended; don't start another one meanwhile.`,
+      + `A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 60_000} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1000}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended. Until then change nothing in the worktree and start no other check there.`,
     inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional().describe(`the limit of one run in seconds; ${DEFAULT_CHECK_TIMEOUT_MS / 1000} when left out, at most ${MAX_CHECK_TIMEOUT_MS / 1000}`), repo: repoSchema, actor: actorSchema },
   },
   handover: {

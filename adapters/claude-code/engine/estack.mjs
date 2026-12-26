@@ -29200,7 +29200,7 @@ var init_match = __esm({
     SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
     INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
     INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//;
-    BUILT = /^(?:.*\/)?(?:dist|build|out|target)\//;
+    BUILT = /(?:^|\/)(?:dist|build|out|target)\//;
     SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
     MAX_DEPTH = 4;
     SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
@@ -32376,10 +32376,8 @@ import { resolve as resolve5 } from "node:path";
 function readScripts(cwd, command) {
   return new Map(startedScripts(cwd, command).map((file2) => {
     try {
-      const path = resolve5(cwd, file2);
-      if (!statSync3(path).isFile()) return [file2, null];
-      const text2 = readFileSync5(path);
-      return [file2, text2.subarray(0, 8e3).includes(0) ? COMPILED : createHash("sha256").update(text2).digest("hex")];
+      const path = resolve5(cwd, file2), is = statSync3(path), text2 = is.isFile() && is.size < TOO_BIG ? readFileSync5(path) : null;
+      return [file2, text2 === null || text2.includes(0) ? null : createHash("sha256").update(text2).digest("hex")];
     } catch {
       return [file2, null];
     }
@@ -32401,13 +32399,13 @@ function newScriptsOn(e, sha) {
   const scripts = row === void 0 ? void 0 : JSON.parse(row.p).scripts;
   return newScripts(e, scripts ?? []);
 }
-var COMPILED, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, sameScripts, named2, changedCheck, unasked;
+var TOO_BIG, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, sameScripts, named2, changedCheck, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
     init_match();
-    COMPILED = "compiled";
-    scriptsOf = (before, after) => [...before].filter(([file2, sha256]) => sha256 !== COMPILED && after.get(file2) !== COMPILED).map(([file2, sha256]) => {
+    TOO_BIG = 5e6;
+    scriptsOf = (before, after) => [...before].map(([file2, sha256]) => {
       const now = after.get(file2) ?? null;
       return { file: file2, sha256, ...now === sha256 ? {} : { after: now } };
     });
@@ -32417,10 +32415,7 @@ var init_fingerprint = __esm({
     ).all(kind, file2).map((r) => printOf(JSON.parse(r.script))));
     newScripts = (e, scripts) => scripts.filter((s) => isNew(e, s));
     scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
-    sameScripts = (ran, now) => {
-      const is = scriptsOf(now, now);
-      return is.length === ran.length && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
-    };
+    sameScripts = (ran, now) => ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
     named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
     changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't said yes to that yet`;
     unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
@@ -32655,7 +32650,7 @@ function runOnce(e, input2, v, command, began) {
 function coversTheParts(e, input2, row) {
   if (!row.ok || row.head_sha === null || input2.step !== "verify" && (row.command !== e.policy.commands.verify || !onOneCommit(row))) return false;
   const parts = e.db.prepare("SELECT status FROM tasks WHERE parent_id = ?").all(input2.task_id);
-  return parts.length > 0 && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
+  return parts.some((p) => p.status === "done") && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
 }
 function countTest(e, input2, v, command, head) {
   const now = readScripts(v.task.cwd, command), row = newestRun(e, command, head);
@@ -50748,7 +50743,7 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
-        description: `Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 6e4} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended; don't start another one meanwhile.`,
+        description: `Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 6e4} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended. Until then change nothing in the worktree and start no other check there.`,
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional().describe(`the limit of one run in seconds; ${DEFAULT_CHECK_TIMEOUT_MS / 1e3} when left out, at most ${MAX_CHECK_TIMEOUT_MS / 1e3}`), repo: repoSchema, actor: actorSchema }
       },
       handover: {

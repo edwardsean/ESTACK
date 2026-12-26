@@ -194,7 +194,7 @@ describe("a run that was cut off", { timeout: 60_000 }, () => {
     expect(long.flaky).toBeUndefined();
     const slow = join(tempDir("estack-slow-"), "slow"), hangs = checkRepo({ test: "true", verify: `[ ! -f ${slow} ] || sleep 9` }).work();
     writeFileSync(slow, "");
-    expect(hangs.verify(1500).timed_out).toBe(true);
+    expect(hangs.verify(2500).timed_out).toBe(true);
     rmSync(slow);
     expect(hangs.verify()).toMatchObject({ ok: true, flaky: true });
   });
@@ -396,7 +396,10 @@ describe("the last run of a feature that was built in parts", { timeout: 90_000 
     expect(verify.note).toMatch(WHOLE);
   });
 
-  test("a feature without parts, and a run that failed, don't have it", () => {
+  test("a feature without parts, one whose parts were all withdrawn, and a run that failed don't have it", () => {
+    const left = checkRepo({ test: "true", verify: "true" }), whole = left.work({ type: "feature" }), gone = left.work({ type: "feature", parent: whole.id });
+    withdrawTask(left.e, gone.id, main);
+    expect(whole.ready("verify").verify().note ?? "").not.toMatch(WHOLE);
     const { e, work } = checkRepo({ test: "true", verify: "exit 1" }), alone = work({ type: "feature" }).ready("verify"), feature = work({ type: "feature" }), part = work({ type: "feature", parent: feature.id });
     expect(alone.verify().note).not.toMatch(WHOLE);
     e.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(part.id);

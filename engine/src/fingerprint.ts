@@ -10,25 +10,25 @@ import { startedScripts } from "./match";
  */
 export interface Script { file: string; sha256: string | null; after?: string | null }
 
-/** A compiled program. It is built anew with the work, so its content says nothing about the check. */
-const COMPILED = "compiled";
+/** Larger than any script. */
+const TOO_BIG = 5_000_000;
 
-/** The content of each script the command starts, as the run in `cwd` finds it: through links, whatever its date or mode. */
+/**
+ * The content of each script the command starts, as the run in `cwd` finds it: through links, whatever its date or mode. Null
+ * for one that can't be read, and for a compiled program: that is built anew with the work, so its content says nothing.
+ */
 export function readScripts(cwd: string, command: string): Map<string, string | null> {
   return new Map(startedScripts(cwd, command).map((file) => {
     try {
-      const path = resolve(cwd, file);
-      if (!statSync(path).isFile()) return [file, null];
-      const text = readFileSync(path);
-      return [file, text.subarray(0, 8000).includes(0) ? COMPILED : createHash("sha256").update(text).digest("hex")];
+      const path = resolve(cwd, file), is = statSync(path), text = is.isFile() && is.size < TOO_BIG ? readFileSync(path) : null;
+      return [file, text === null || text.includes(0) ? null : createHash("sha256").update(text).digest("hex")];
     } catch { return [file, null]; }
   }));
 }
 
 /** What a run was made with, from the scripts right before its start and after its end. */
 export const scriptsOf = (before: Map<string, string | null>, after: Map<string, string | null>): Script[] =>
-  [...before].filter(([file, sha256]) => sha256 !== COMPILED && after.get(file) !== COMPILED)
-    .map(([file, sha256]) => { const now = after.get(file) ?? null; return { file, sha256, ...(now === sha256 ? {} : { after: now }) }; });
+  [...before].map(([file, sha256]) => { const now = after.get(file) ?? null; return { file, sha256, ...(now === sha256 ? {} : { after: now }) }; });
 
 /** A script's content in a run as one word. A yes of the owner is for exactly this. */
 const printOf = (s: Script): string => (s.after === undefined ? `${s.sha256}` : `${s.sha256} then ${s.after}`);
@@ -65,10 +65,8 @@ export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | n
   changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
 
 /** Whether a run was made with exactly the scripts that are there now. One that nobody could read is never the same. */
-export const sameScripts = (ran: Script[], now: Map<string, string | null>): boolean => {
-  const is = scriptsOf(now, now);
-  return is.length === ran.length && ran.every((s) => s.sha256 !== null && s.after === undefined && s.sha256 === now.get(s.file));
-};
+export const sameScripts = (ran: Script[], now: Map<string, string | null>): boolean =>
+  ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === undefined && s.sha256 === now.get(s.file));
 
 /** The scripts by name, with what is special about one. */
 const named = (scripts: Script[]): string => scripts.map((s) =>

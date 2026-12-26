@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -71,14 +70,15 @@ describe("a check that was changed says so", { timeout: 60_000 }, () => {
   });
 
   test("a script that is written over while it runs, and one that is gone at the end", () => {
-    for (const [how, expected] of [[`sleep 0.4; echo true > ${OWN}`, /changed while it ran/], [`sleep 0.4; rm ${OWN}`, /changed while it ran/]] as const) {
-      const w = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script: "sleep 1\ntrue\n" }).work();
-      spawn("/bin/sh", ["-c", how], { cwd: w.cwd, stdio: "ignore" });
-      const r = w.verify();   // the very first run: there is nothing to compare it with but itself
+    // It does that to itself here, so that it surely happens between the start and the end.
+    for (const [script, after] of [[`echo true > ${OWN}\n`, /^[0-9a-f]{64}$/], [`rm ${OWN}\n`, null]] as const) {
+      const w = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script }).work(), r = w.verify();   // the very first run: there is nothing to compare it with but itself
       expect(r).toMatchObject({ ok: true, script_changed: true });
-      expect(r.note).toMatch(expected);
-      const [script] = w.rows()[0].payload.scripts as { sha256: string; after: string | null }[];
-      expect(script.after).not.toBe(script.sha256);
+      expect(r.note).toContain(`(${OWN} changed while it ran)`);
+      const [row] = w.rows()[0].payload.scripts as { sha256: string; after: string | null }[];
+      if (after === null) expect(row.after).toBeNull();
+      else expect(row.after).toMatch(after);
+      expect(row.after).not.toBe(row.sha256);
     }
   });
 
@@ -193,12 +193,23 @@ describe("a check that stays the same notices nothing", { timeout: 120_000 }, ()
     expect(marks(w)).toEqual([false, false, false, false]);
   });
 
-  test("a compiled program and what the command builds itself are no scripts", () => {
+  test("a program that the command builds anew each time is never called changed, and never the same", () => {
     const w = checkRepo({ test: "true", verify: "cp /bin/echo ./checker && printf '%s' $RANDOM$$ >> checker; bash -c true; ./checker || true" }).work();
     put(w.cwd, { ".gitignore": "checker\n" });
     w.commit();
     w.verify();
-    w.verify();
-    expect(w.rows().map((x) => [x.payload.scripts, x.payload.script_changed])).toEqual([[[], null], [[], null]]);
+    expect(w.verify().script_changed).toBeUndefined();
+    expect(w.rows().map((x) => [x.payload.scripts, x.payload.script_changed])).toEqual([[[{ file: "checker", sha256: null }], null], [[{ file: "checker", sha256: null }], null]]);
   });
+});
+
+test("a compiled program in the place of the script, or one that only looks like it, is a change too", { timeout: 60_000 }, () => {
+  const w = checkRepo({ test: "true", verify: "./.estack/verify.sh", worktree_setup: `${COPY} && chmod +x ${OWN}` }, { script: "#!/bin/sh\ngrep -q good a.ts\n" }).work();
+  w.commit({ "a.ts": "good\n" });
+  w.verify();
+  w.commit({ "a.ts": "broken\n" });
+  expect(w.verify().ok).toBe(false);
+  put(w.cwd, { [OWN]: "#!/bin/sh\nexit 0\n\0" });
+  expect(w.verify()).toMatchObject({ ok: true, script_changed: true });
+  expect(w.push().decision).toBe("ask");
 });
