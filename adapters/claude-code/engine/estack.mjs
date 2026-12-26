@@ -212,14 +212,14 @@ var require_identity = __commonJS({
     var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias");
     var DOC = /* @__PURE__ */ Symbol.for("yaml.document");
     var MAP = /* @__PURE__ */ Symbol.for("yaml.map");
-    var PAIR = /* @__PURE__ */ Symbol.for("yaml.pair");
+    var PAIR2 = /* @__PURE__ */ Symbol.for("yaml.pair");
     var SCALAR = /* @__PURE__ */ Symbol.for("yaml.scalar");
     var SEQ = /* @__PURE__ */ Symbol.for("yaml.seq");
     var NODE_TYPE = /* @__PURE__ */ Symbol.for("yaml.node.type");
     var isAlias = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === ALIAS;
     var isDocument = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === DOC;
     var isMap = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === MAP;
-    var isPair = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === PAIR;
+    var isPair = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === PAIR2;
     var isScalar = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === SCALAR;
     var isSeq = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === SEQ;
     function isCollection(node2) {
@@ -247,7 +247,7 @@ var require_identity = __commonJS({
     exports.DOC = DOC;
     exports.MAP = MAP;
     exports.NODE_TYPE = NODE_TYPE;
-    exports.PAIR = PAIR;
+    exports.PAIR = PAIR2;
     exports.SCALAR = SCALAR;
     exports.SEQ = SEQ;
     exports.hasAnchor = hasAnchor;
@@ -32331,6 +32331,57 @@ var init_handover = __esm({
   }
 });
 
+// engine/src/output.ts
+import { stripVTControlCharacters } from "node:util";
+function endOf(text2, room) {
+  if (text2.length <= room) return text2;
+  let end = text2.slice(-(room - 40));
+  const next = end.indexOf("\n") + 1;
+  if (next > 0 && next < Math.min(200, end.length)) end = end.slice(next);
+  return `[${text2.length - end.length} letters cut]
+${end}`;
+}
+function bothEnds(out, err) {
+  if (out === "" || err === "") return endOf(out + err, MOST);
+  const between2 = `${out.endsWith("\n") ? "" : "\n"}${SECOND}`, room = MOST - between2.length;
+  const first = endOf(out, Math.max(Math.floor(room / 2), room - err.length));
+  return first + between2 + endOf(err, room - first.length);
+}
+function isSum(line) {
+  if (line.length > 300) return false;
+  if (NO_TESTS.test(line) || FIRST.test(line)) return true;
+  const plain = (text2) => (text2.toLowerCase().match(/[a-z_]+/g) ?? []).every((w) => WORDS.has(w));
+  const pairs = line.match(PAIR)?.length ?? 0;
+  if (pairs > 1 && !ONE_FILE.test(line)) return true;
+  return (pairs === 1 || /\bno tests\b/i.test(line)) && (plain(line) || plain(line.replace(/^(?:\[\w+\]|.*:)\s+/, "")));
+}
+function countLines(out, err) {
+  const sums = [out, err].flatMap((text2) => stripVTControlCharacters(text2).split(/\r?\n|\r/)).map((l) => l.trim()).filter(isSum);
+  if (sums.length <= QUOTED) return sums;
+  const failed = [...sums.keys()].filter((i) => namesFailure(sums[i])).slice(-QUOTED), others2 = [...sums.keys()].filter((i) => !failed.includes(i));
+  const kept = /* @__PURE__ */ new Set([...failed, ...others2.slice(others2.length - (QUOTED - failed.length))]);
+  return [...sums.filter((_, i) => kept.has(i)), `[${sums.length - kept.size} more lines like these]`];
+}
+var MOST, SECOND, COUNTED, NUMBER, PAIR, FIRST, NO_TESTS, WORDS, ONE_FILE, QUOTED, FAILED, namesFailure, hiddenFailures;
+var init_output = __esm({
+  "engine/src/output.ts"() {
+    "use strict";
+    MOST = 4e3;
+    SECOND = "--- stderr ---\n";
+    COUNTED = "passed|passing|pass|failed|failing|fail|failures?|errors?|errored|skipped|skips?|pending|todo|ignored|flaky|cancelled|canceled|interrupted|success|did not run|tests?|examples?|specs?";
+    NUMBER = String.raw`(?<![\w.])\d+(?:,\d{3})*`;
+    PAIR = new RegExp(String.raw`${NUMBER}%?\s+(?:tests?\s+)?(?:${COUNTED})\b|\b(?:${COUNTED}|test files|suites)\s*[:=]?\s*\d`, "gi");
+    FIRST = new RegExp(String.raw`^[=#*]*\s*${NUMBER}\s+(?:tests?\s+)?(?:passed|passing|failed|failing|skipped|pending|flaky|did not run)\b`, "i");
+    NO_TESTS = /\bno tests?(?: files?| suites?)?(?: were)? (?:found|ran|run|to run|executed|collected|matched)\b|\[no test files\]/i;
+    WORDS = new Set("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success did not run runs deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written obsolete test tests file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out with and after across time duration ms s sec secs second seconds m min mins minute minutes h hour hours".split(" "));
+    ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelte)\b/;
+    QUOTED = 12;
+    FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b|\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
+    namesFailure = (line) => (line.match(FAILED) ?? []).some((count) => /[1-9]/.test(count));
+    hiddenFailures = (sums) => sums.find(namesFailure) ?? null;
+  }
+});
+
 // engine/src/checks.ts
 function assertRunnable(v, step) {
   if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
@@ -32387,9 +32438,9 @@ function runCheck(e, input2) {
   const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second, input2.actor) : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second, input2.actor) : saying(second, TWICE_NOTE);
   }
-  return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+  return failedBefore ? saying(first, TWICE_NOTE) : first;
 }
 function withChanges(e, v, r, actor) {
   let changed, unreviewed, idle;
@@ -32414,14 +32465,16 @@ ${listChanges(changed)}`] : [],
 }
 function runOnce(e, input2, v, command, head_sha, failedBefore) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
+  const ok = r.code === 0 && !r.timedOut, covered = countLines(r.stdout, r.stderr);
   const result = {
-    ok: r.code === 0 && !r.timedOut,
+    ok,
     exit_code: r.code,
     timed_out: r.timedOut,
     duration_ms: r.durationMs,
-    output_tail: (r.stdout + r.stderr).slice(-4e3)
+    output_tail: bothEnds(r.stdout, r.stderr),
+    covered,
+    ...ok && failedBefore ? { flaky: true } : {}
   };
-  if (result.ok && failedBefore) result.flaky = true;
   const closed = tx(e, () => {
     const cur = getTask(e, input2.task_id);
     assertRunnable(cur, input2.step);
@@ -32436,15 +32489,17 @@ function runOnce(e, input2, v, command, head_sha, failedBefore) {
   });
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  return result.flaky ? { ...result, note: FLAKY_NOTE } : result;
+  const hidden = ok ? hiddenFailures(covered) : null;
+  return saying({ ...result, covered: covered.length ? covered : NO_NUMBER }, result.flaky ? FLAKY_NOTE : null, hidden === null ? null : hiddenNote(hidden));
 }
-var DEFAULT_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, verifyDone, headOf;
+var DEFAULT_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, NO_NUMBER, hiddenNote, saying, verifyDone, headOf;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
     init_duplicates();
     init_claims();
     init_outcomes();
+    init_output();
     init_tasks();
     init_types();
     init_review();
@@ -32452,6 +32507,12 @@ var init_checks3 = __esm({
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
     FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
+    NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
+    hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
+    saying = (r, ...more) => {
+      const notes = [r.note, ...more].filter(Boolean);
+      return notes.length ? { ...r, note: notes.join("\n") } : r;
+    };
     verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
     headOf = (e, cwd) => {
       const r = runBounded(e, cwd, "git", ["rev-parse", "HEAD"]);
@@ -50380,7 +50441,7 @@ var init_mcp2 = __esm({
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
     withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
-      const { output_tail: _tail, ...payload } = x.payload;
+      const { output_tail: _tail, covered: _covered, ...payload } = x.payload;
       return { ...x, payload };
     }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);

@@ -2,20 +2,34 @@ import { ensureDuplicateCheck, openDuplicates } from "./duplicates";
 import type { Engine } from "./engine";
 import { removeOnClose } from "./claims";
 import { recordOutcomes } from "./outcomes";
+import { bothEnds, countLines, hiddenFailures } from "./output";
 import { finishStep, getTask, insertEvidence, logEvent, runBounded, tx, type TaskView } from "./tasks";
 import { EngineError, STEP_EVIDENCE, type Actor } from "./types";
 import { idleReviewPaths, requireReview, reviewNeeded, reviewNote, settleReview } from "./review";
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
-/** `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `note`: what the agent should do about the result. */
+/**
+ * `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own
+ * checks, on a passing verify. `flaky`: this verify passed on a commit an earlier run failed on. `covered`: the lines in
+ * which the output says how much ran, or that it gives no number. `note`: what the agent should do about the result.
+ */
 export interface CheckResult {
-  ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; flaky?: true;
+  ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; covered: string[] | string; flaky?: true;
   checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
 }
 
 const FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
 const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
+
+const NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
+const hiddenNote = (line: string) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
+
+/** The result with more to say in its note, after what it says already. */
+const saying = (r: CheckResult, ...more: (string | null)[]): CheckResult => {
+  const notes = [r.note, ...more].filter(Boolean);
+  return notes.length ? { ...r, note: notes.join("\n") } : r;
+};
 
 /**
  * Whether the check may run: the step is next, or it is a `verify` already done, which runs again as often as needed
@@ -101,9 +115,9 @@ export function runCheck(e: Engine, input: { task_id: number; step: string; acto
     && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
   if (again) {
     const second = runOnce(e, input, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second, input.actor) : { ...second, note: TWICE_NOTE };
+    return second.ok ? withChanges(e, v, second, input.actor) : saying(second, TWICE_NOTE);
   }
-  return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+  return failedBefore ? saying(first, TWICE_NOTE) : first;
 }
 
 /**
@@ -133,14 +147,11 @@ function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): Chec
 function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor; timeout_ms?: number }, v: TaskView,
   command: string, head_sha: string | null, failedBefore: boolean): CheckResult {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
-  const result: CheckResult = {
-    ok: r.code === 0 && !r.timedOut,
-    exit_code: r.code,
-    timed_out: r.timedOut,
-    duration_ms: r.durationMs,
-    output_tail: (r.stdout + r.stderr).slice(-4000),
+  const ok = r.code === 0 && !r.timedOut, covered = countLines(r.stdout, r.stderr);
+  const result = {
+    ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered,
+    ...(ok && failedBefore ? { flaky: true as const } : {}),
   };
-  if (result.ok && failedBefore) result.flaky = true;
   const closed = tx(e, () => {
     // Re-check under the write lock: the task may have moved while the command ran.
     // Another run may have finished the step in the meantime: then this one only adds its evidence.
@@ -157,5 +168,6 @@ function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor
   });
   if (closed) removeOnClose(e, input.task_id);
   recordOutcomes(e, { remote: false });
-  return result.flaky ? { ...result, note: FLAKY_NOTE } : result;
+  const hidden = ok ? hiddenFailures(covered) : null;
+  return saying({ ...result, covered: covered.length ? covered : NO_NUMBER }, result.flaky ? FLAKY_NOTE : null, hidden === null ? null : hiddenNote(hidden));
 }
