@@ -2,7 +2,7 @@ import { ensureDuplicateCheck, openDuplicates } from "./duplicates";
 import type { Engine } from "./engine";
 import { MAX_BUFFER, type ExecResult } from "./exec";
 import { removeOnClose } from "./claims";
-import { named, newScripts, readScripts, sameScripts, scriptChanged, scriptsOf, type Script } from "./fingerprint";
+import { changedCheck, newScripts, readScripts, sameScripts, scriptChanged, scriptsOf, type Script } from "./fingerprint";
 import { changedBetween, isAt, lookAt, type Changed, type Look } from "./look";
 import { recordOutcomes } from "./outcomes";
 import { bothEnds, countLines, hiddenFailures } from "./output";
@@ -22,7 +22,7 @@ export const MAX_CHECK_TIMEOUT_MS = 7_200_000;
  * `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own
  * checks, on a passing verify. `flaky`: this run passed on a commit the same check failed on before. `covered`: the lines in
  * which the output says how much ran, or that it gives no number. `script_changed`: it ran with a check script the owner
- * hasn't seen. `changed_while_it_ran`: files and commits, null when nobody could look. `counted_run`: this verify did not run,
+ * hasn't said yes to. `changed_while_it_ran`: files and commits, null when nobody could look. `counted_run`: this verify did not run,
  * it counts that run of the same check. `note`: what the agent should do about the result.
  */
 export interface CheckResult {
@@ -38,7 +38,7 @@ interface Row {
 
 const FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
 const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
-const scriptNote = (scripts: Script[]) => `the check itself was changed (${named(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
+const scriptNote = (scripts: Script[]) => `${changedCheck(scripts)}: say what changed in it and why, before anything is pushed.`;
 const countedNote = (id: number, at: string) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
 const WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
 const NO_NUMBER = "the output gives no number of tests, so it doesn't tell";

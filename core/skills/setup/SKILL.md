@@ -48,7 +48,7 @@ Do this before writing anything. The edit and shell-command hooks fail closed wh
 | `protected_paths` | Paths nobody edits, such as `.env*` and the policy file itself |
 | `exempt_paths` | Paths editable with no task, such as markdown and `docs/` |
 | `review_paths` | Which code must be reviewed by an agent that had no hand in it. `["**"]`, the default, is all of it. List folders to review only those: a folder means everything below it. A single file or a pattern works too, and `[]` turns it off. A passing verify names every entry that matches nothing in the repository. Tests, prose (`.md`, `.rst`, `.txt`), images and lockfiles never need a review, but a `requirements.txt`, `constraints.txt` or `CMakeLists.txt` counts as code |
-| `commands.test`, `commands.verify` | What the engine itself runs for the test and verify steps. Set these to the real commands for this repository |
+| `commands.test`, `commands.verify` | What the engine itself runs for the test and verify steps. Set these to the real commands for this repository. When both are the same, a test that passed on a commit counts as its verify, so it runs once. A run is cut off after 10 minutes, or after up to 2 hours when the agent passes `timeout_sec` |
 | `commands.worktree_setup` | Optional. A command the engine runs in each new worktree, such as `npm ci`, so a worker starts with its dependencies installed |
 | `claims.exempt` | Paths that are never held by a task. The default covers `package.json` and the common lockfiles |
 | `handover.threshold`, `handover.window_tokens` | Optional. The engine suggests a handover once the session's context passes `threshold` (a fraction, default `0.5`) of `window_tokens` (default `1000000`) |

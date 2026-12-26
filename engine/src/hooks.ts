@@ -311,8 +311,8 @@ function preBash(e: Engine, ev: HookEvent, parsed: ParsedCommand): HookOutput {
  * verify on exactly the branch's head, whatever the policy lists. Then an auto_when_verified action runs without asking
  * when the command sends only that branch, under its own name and without forcing (Pushed.single), and the repository's
  * default branch is known; it asks otherwise. One under `ask` asks. A skipped verify asks. An owner override turns any of
- * the denials into a prompt. A commit that passed with a check the owner hasn't seen asks too, and every question says that
- * first: only a yes to a question that named it counts as having seen it (postToolUse).
+ * the denials into a prompt. A commit that passed with a check the owner hasn't said yes to asks too, and every question says
+ * that first: only a yes to a question that named it counts (postToolUse).
  */
 function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandVerdict, { kind: "ask" | "verified" }>): HookOutput {
   const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);

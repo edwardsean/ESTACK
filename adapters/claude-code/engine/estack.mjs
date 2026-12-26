@@ -32422,7 +32422,7 @@ var init_fingerprint = __esm({
       return is.length === ran.length && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
     };
     named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
-    changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't seen that yet`;
+    changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't said yes to that yet`;
     unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
   }
 });
@@ -32716,7 +32716,7 @@ var init_checks3 = __esm({
     MAX_CHECK_TIMEOUT_MS = 72e5;
     FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
-    scriptNote = (scripts) => `the check itself was changed (${named2(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
+    scriptNote = (scripts) => `${changedCheck(scripts)}: say what changed in it and why, before anything is pushed.`;
     countedNote = (id, at) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
     WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
     NO_NUMBER = "the output gives no number of tests, so it doesn't tell";

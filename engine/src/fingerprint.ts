@@ -71,7 +71,7 @@ export const sameScripts = (ran: Script[], now: Map<string, string | null>): boo
 };
 
 /** The scripts by name, with what is special about one. */
-export const named = (scripts: Script[]): string => scripts.map((s) =>
+const named = (scripts: Script[]): string => scripts.map((s) =>
   s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
 
 /** What the owner doesn't know yet of the check that this commit passed with: from its newest passing verify, in whatever task. */
@@ -82,8 +82,12 @@ export function newScriptsOn(e: Engine, sha: string): Script[] {
   return newScripts(e, scripts ?? []);
 }
 
-/** What stands first in a question about them. Not "verify passed on": the studio turns that into a line that says the checks are fine. */
-export const changedCheck = (scripts: Script[]): string => `the check itself was changed (${named(scripts)}), and the owner hasn't seen that yet`;
+/**
+ * What the answer and the question say about them. The owner may have changed the script themselves, so it claims no more than
+ * that they haven't said yes to it. In a question "verify passed on" doesn't follow: the studio makes a line of it that says the
+ * checks are fine.
+ */
+export const changedCheck = (scripts: Script[]): string => `the check itself was changed (${named(scripts)}), and the owner hasn't said yes to that yet`;
 
 /** Whether a push that nobody was asked about would take these scripts along. One that was asked about runs only because the owner said yes, and that is written down when it has ended. */
 export const unasked = (e: Engine, scripts: Script[]): Script[] => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
