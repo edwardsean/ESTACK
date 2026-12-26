@@ -115,4 +115,10 @@ test("failures that the output names, for a run that ended with 0", () => {
   for (const good of ["Tests run: 12, Failures: 0, Errors: 0, Skipped: 1", "100% tests passed, 0 tests failed out of 12", "ok | 12 passed | 0 failed (12ms)", "3 passed, 2 xfailed", "ℹ fail 0", "Passed!  - Failed:     0, Passed:    12"]) {
     expect(hiddenFailures([good]), good).toBeNull();
   }
+  // A failure that the tests expect is no failure: unittest, Catch2 and LLVM's lit count those too on a good run.
+  for (const known of ["OK (skipped=1, expected failures=1)", "test cases: 2 | 1 passed | 1 failed as expected", "Expectedly Failed: 1 (4.00%)", "Expected Failures  : 4"]) {
+    expect(hiddenFailures([known]), known).toBeNull();
+    expect(countLines(`${known}\n`, "")).toEqual([known]);
+  }
+  for (const both of ["FAILED (failures=1, expected failures=2)", "test cases: 3 | 1 passed | 1 failed | 1 failed as expected", "Unexpected Failures: 1"]) expect(hiddenFailures([both])).toBe(both);
 });

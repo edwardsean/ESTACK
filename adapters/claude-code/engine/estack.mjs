@@ -32550,7 +32550,7 @@ var init_output = __esm({
     WORDS = new Set("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success succeeded expected did not run runs deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written updated obsolete test tests subtest subtests case cases file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out from with and after across time duration ms s sec secs second seconds m min mins minute minutes h hour hours".split(" "));
     ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelte)\b/;
     QUOTED = 12;
-    FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b|\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
+    FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b(?! as expected)|(?<!\bexpected(?:ly)?\s)\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
     namesFailure = (line) => (line.match(FAILED) ?? []).some((count) => /[1-9]/.test(count));
     hiddenFailures = (sums) => sums.find(namesFailure) ?? null;
   }

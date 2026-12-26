@@ -56,8 +56,8 @@ function isSum(line: string): boolean {
 
 /** How many lines are quoted. A repository with many packages has a sum for each. */
 const QUOTED = 12;
-const FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b|\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
-/** Whether a sum counts a test that failed: `0 failed` doesn't. */
+const FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b(?! as expected)|(?<!\bexpected(?:ly)?\s)\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
+/** Whether a sum counts a test that failed: `0 failed` doesn't, and neither does one that was expected to. */
 const namesFailure = (line: string): boolean => (line.match(FAILED) ?? []).some((count) => /[1-9]/.test(count));
 
 /**
