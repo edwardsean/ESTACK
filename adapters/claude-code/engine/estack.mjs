@@ -32419,17 +32419,17 @@ function newScriptsOn(e, sha, task_id) {
     return row === void 0 ? void 0 : JSON.parse(row.p);
   };
   const verify = newest2("step = 'verify' AND json_extract(payload_json, '$.head_sha') = ?", sha), ran = verify?.scripts;
-  if (verify === void 0 || ran === void 0) return [];
+  if (verify === void 0 || ran === void 0) return { verify: [], test: [] };
   const test = task_id === null ? void 0 : newest2("step = 'test' AND task_id = ?", task_id);
-  return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
+  return { verify: newScripts(e, ran, verify.command), test: newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file))) };
 }
 function newScriptsBehind(e, dir, names, task_id) {
   const revs = names.filter((n) => !n.startsWith("-")).map((n) => n.includes("*") ? `--glob=${n}` : n);
   const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set(e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all().map((v) => v.sha));
-  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
+  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => Object.values(newScriptsOn(e, sha, task_id)).flat());
 }
-var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, unasked;
+var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, changedPass, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
@@ -32450,6 +32450,7 @@ var init_fingerprint = __esm({
     sameScripts = (ran, now) => ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
     named2 = (scripts) => [...new Set(scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file))].join(", ");
     changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't said yes to that yet`;
+    changedPass = (sha, { verify, test }) => verify.length === 0 ? `${changedCheck(test)}. Commit ${sha} passed verify, and the task's test passed in that form` : `${changedCheck(verify)}. It passed on ${sha} in that form${test.length ? `. The task's test passed with a changed script too (${named2(test)})` : ""}`;
     unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
   }
 });
@@ -51326,8 +51327,8 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  const scripts = newScriptsOn(e, sha, t.id), task = `for task #${t.id} "${t.title}":`;
-  const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
+  const changed = newScriptsOn(e, sha, t.id), scripts = [...changed.verify, ...changed.test], task = `for task #${t.id} "${t.title}":`;
+  const passed = scripts.length ? changedPass(sha, changed) : `verify passed on ${sha}`;
   if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
   if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);
   if (main2 === null) return ask(t.id, `${task} ${passed}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`, scripts);
@@ -52026,7 +52027,7 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
   if (r.verify === "failed") return failedVerify(r.task.id, localSha);
-  const scripts = unnamed(e, newScriptsOn(e, localSha, r.task.id));
+  const scripts = unnamed(e, Object.values(newScriptsOn(e, localSha, r.task.id)).flat());
   return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }
 

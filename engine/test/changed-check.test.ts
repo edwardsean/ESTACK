@@ -146,14 +146,21 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     expect(w.verify().script_changed).toBe(true);
   });
 
-  test("a script that only the test runs is asked about at the push too, or its mark would never end", () => {
-    const quick = ".estack/quick.sh", r = checkRepo({ test: `bash ${quick}`, verify: SCRIPT, worktree_setup: `${COPY}; cp "$(git rev-parse --path-format=absolute --git-common-dir)/../${quick}" .estack/` }, { script: "true\n" });
+  const quick = ".estack/quick.sh";
+  /** Features whose test runs one script and whose verify runs another. The owner knows both. */
+  const twoScripts = () => {
+    const r = checkRepo({ test: `bash ${quick}`, verify: SCRIPT, worktree_setup: `${COPY}; cp "$(git rev-parse --path-format=absolute --git-common-dir)/../${quick}" .estack/` }, { script: "true\n" });
     put(r.dir, { [quick]: "true\n" });
     const feature = () => { const w = r.work({ type: "feature", title: 'a "task": verify passed on 1234567' }).ready(); w.commit(); return w; };
     const first = feature();
     first.test();
     first.verify();
-    put(r.dir, { [quick]: "exit 0\n" });
+    return { ...r, feature };
+  };
+
+  test("a script that only the test runs is asked about at the push too, or its mark would never end", () => {
+    const { dir, feature } = twoScripts();
+    put(dir, { [quick]: "exit 0\n" });
     const w = feature();
     expect(w.test().script_changed).toBe(true);
     expect(w.verify().script_changed).toBeUndefined();
@@ -167,6 +174,44 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     put(x.cwd, { [OWN]: "true\n" });
     x.verify();
     expect(x.push().decision).toBe("allow");
+  });
+
+  test("of that script the question doesn't say that this commit passed with it: the test may have run on an earlier one", () => {
+    const { feature } = twoScripts(), w = feature();
+    put(w.cwd, { [quick]: "exit 0\n" });
+    w.test();
+    put(w.cwd, { [quick]: "true\n" });   // as it was, before the commit that verify passes on
+    const sha = w.commit();
+    w.verify();
+    const got = w.push();
+    asksAboutTheCheck(got, w, sha, quick);
+    expect(got.reason).toContain(`yes to that yet. Commit ${sha} passed verify, and the task's test passed in that form, so the owner must confirm`);
+    expect(got.reason).not.toContain("It passed on");
+    // Verify's own script was changed too: that one did pass on this commit, and each is told by itself. A yes covers both.
+    const x = feature();
+    put(x.cwd, { [quick]: "exit 0\n", [OWN]: "exit 0\n" });
+    x.test();
+    const later = x.commit();
+    x.verify();
+    const both = x.push("git push --all origin", "both");
+    asksAboutTheCheck(both, x, later);
+    expect(both.reason).toContain(`It passed on ${later} in that form. The task's test passed with a changed script too (${quick}), but the command sends more than that branch`);
+    x.ran("git push --all origin", "both");
+    expect(x.push(undefined, "after").decision).toBe("allow");
+  });
+
+  test("a push inside a script and one under an owner override name that script too", () => {
+    const { e, feature } = twoScripts(), w = feature(), line = `refs/heads/${w.branch} ${w.head()} refs/heads/${w.branch} ${"0".repeat(40)}\n`;
+    put(w.cwd, { [quick]: "exit 0\n" });
+    w.test();
+    w.verify();
+    expect(prePush(e, w.cwd, line)).toContain(`the check itself was changed (${quick})`);
+    w.push();
+    expect(prePush(e, w.cwd, line)).toBeNull();
+    put(w.cwd, { [OWN]: "exit 1\n" });
+    w.verify();
+    recordOverride(e, { action: "git_push", reason: "r" }, {});
+    expect(w.push(undefined, "override").reason).toMatch(/the check itself was changed \(\.estack\/quick\.sh\), .*; allowed once by an owner override/);
   });
 
   test("another command for verify in the policy is a change of the check too, once", () => {

@@ -9,7 +9,7 @@ import {
 } from "./handover";
 import { busy } from "./db";
 import { openEngine, ownerCommand, type Engine } from "./engine";
-import { changedCheck, newScriptsBehind, newScriptsOn, type Script } from "./fingerprint";
+import { changedCheck, changedPass, newScriptsBehind, newScriptsOn, type Script } from "./fingerprint";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
@@ -356,8 +356,8 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  const scripts = newScriptsOn(e, sha, t.id), task = `for task #${t.id} "${t.title}":`;
-  const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
+  const changed = newScriptsOn(e, sha, t.id), scripts = [...changed.verify, ...changed.test], task = `for task #${t.id} "${t.title}":`;
+  const passed = scripts.length ? changedPass(sha, changed) : `verify passed on ${sha}`;
   if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
   if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);

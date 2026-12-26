@@ -200,6 +200,6 @@ function branchRefusal(e: Engine, cwd: string, localRef: string, localSha: strin
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
   if (r.verify === "failed") return failedVerify(r.task.id, localSha);
-  const scripts = unnamed(e, newScriptsOn(e, localSha, r.task.id));
+  const scripts = unnamed(e, Object.values(newScriptsOn(e, localSha, r.task.id)).flat());
   return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }

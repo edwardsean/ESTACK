@@ -86,18 +86,19 @@ const named = (scripts: Script[]): string => [...new Set(scripts.map((s) =>
 
 /**
  * What the owner doesn't know yet of the checks behind this commit: of its newest passing verify, in whatever task, and of the
- * scripts that only the task's test runs, or nobody would ever ask about those. A verify of an older engine keeps its pass.
+ * scripts that only the task's test runs, or nobody would ever ask about those. That test may have run on an earlier commit.
+ * A verify of an older engine keeps its pass.
  */
-export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Script[] {
+export function newScriptsOn(e: Engine, sha: string, task_id: number | null): { verify: Script[]; test: Script[] } {
   type Run = { command: string; scripts?: Script[] };
   const newest = (where: string, value: string | number): Run | undefined => {
     const row = e.db.prepare(`SELECT payload_json p FROM evidence WHERE kind = 'command' AND ok = 1 AND ${where} ORDER BY id DESC LIMIT 1`).get(value) as { p: string } | undefined;
     return row === undefined ? undefined : JSON.parse(row.p) as Run;
   };
   const verify = newest("step = 'verify' AND json_extract(payload_json, '$.head_sha') = ?", sha), ran = verify?.scripts;
-  if (verify === undefined || ran === undefined) return [];
+  if (verify === undefined || ran === undefined) return { verify: [], test: [] };
   const test = task_id === null ? undefined : newest("step = 'test' AND task_id = ?", task_id);
-  return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
+  return { verify: newScripts(e, ran, verify.command), test: newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file))) };
 }
 
 /**
@@ -109,7 +110,7 @@ export function newScriptsBehind(e: Engine, dir: string, names: string[], task_i
   const revs = names.filter((n) => !n.startsWith("-")).map((n) => (n.includes("*") ? `--glob=${n}` : n));
   const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set((e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all() as { sha: string | null }[]).map((v) => v.sha));
-  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
+  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => Object.values(newScriptsOn(e, sha, task_id)).flat());
 }
 
 /**
@@ -118,6 +119,11 @@ export function newScriptsBehind(e: Engine, dir: string, names: string[], task_i
  * checks are fine.
  */
 export const changedCheck = (scripts: Script[]): string => `the check itself was changed (${named(scripts)}), and the owner hasn't said yes to that yet`;
+
+/** The same for the question at a push of this commit, with what passed like that. Only verify is known to have run on exactly this commit. */
+export const changedPass = (sha: string, { verify, test }: ReturnType<typeof newScriptsOn>): string => (verify.length === 0
+  ? `${changedCheck(test)}. Commit ${sha} passed verify, and the task's test passed in that form`
+  : `${changedCheck(verify)}. It passed on ${sha} in that form${test.length ? `. The task's test passed with a changed script too (${named(test)})` : ""}`);
 
 /**
  * The scripts that a push would take along without anybody having been asked about them. A push that was asked about runs only
