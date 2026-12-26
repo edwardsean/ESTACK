@@ -266,7 +266,7 @@ In every row, `task_id` is the event's own column. Payloads:
   - `OWNER_ONLY`: also what a subagent gets for the five orchestrator-only tools above, besides the owner-only CLI refusals;
   - `NOT_YOURS`: `complete_step`, `run_check`, `claim_symbol` or a task `handover` on a task the session isn't bound to and doesn't own through its parent;
   - `KEY_TAKEN`: the `feature_key` belongs to another session's feature;
-  - `BAD_INPUT`: includes a malformed `feature_key`.
+  - `BAD_INPUT`: includes a malformed `feature_key`, and (New) a `timeout_sec` of `run_check` over 7200, the longest check it takes. Left out, a run is cut off after 600 seconds. The server's `timeout` in the plugin's `.mcp.json` is 16200000 ms, more than twice the longest check, since a failed `verify` runs twice in one call: so long can one tool call stay silent.
 - The other tools exist but no studio prompt names them yet: `status`, `plan_tasks`, `accept_overlap`, `withdraw_task`, `claim_status`, `allow_edit`, `claim_symbol`, `complete_step`, `run_check`, `dismiss_duplicate`, `context_for`, `find_existing`, `who_uses`.
 
 ## CLI commands the studio runs

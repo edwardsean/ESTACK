@@ -50523,6 +50523,9 @@ function toolHandlers(cwd, deps = {}) {
     claim_symbol: tool("claim_symbol", (e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id),
     complete_step: tool("complete_step", (e, a, actor) => withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), void 0, (a) => a.task_id),
     run_check: tool("run_check", (e, a, actor) => {
+      if (a.timeout_sec !== void 0 && a.timeout_sec * 1e3 > MAX_CHECK_TIMEOUT_MS) {
+        throw new EngineError("BAD_INPUT", `timeout_sec can be at most ${MAX_CHECK_TIMEOUT_MS / 1e3}; a longer check runs in a terminal, in the repository: estack run --task ${a.task_id} --step ${a.step} --timeout <seconds>`);
+      }
       const check2 = runCheck(e, {
         task_id: a.task_id,
         step: a.step,
@@ -50745,8 +50748,8 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
-        description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result.",
-        inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
+        description: `Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 6e4} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended; don't start another one meanwhile.`,
+        inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional().describe(`the limit of one run in seconds; ${DEFAULT_CHECK_TIMEOUT_MS / 1e3} when left out, at most ${MAX_CHECK_TIMEOUT_MS / 1e3}`), repo: repoSchema, actor: actorSchema }
       },
       handover: {
         description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",

@@ -12,7 +12,10 @@ import { idleReviewPaths, requireReview, reviewNeeded, reviewNote, settleReview 
 import { checkChanges, listChanges, type CheckChange } from "./weakened";
 
 export const DEFAULT_CHECK_TIMEOUT_MS = 600_000;
-/** The longest check run_check takes. */
+/**
+ * The longest check the tool run_check takes. Claude Code gives a call of the engine's tools the `timeout` in core/.mcp.json,
+ * and a failed verify runs twice in one call, so that is longer than twice this.
+ */
 export const MAX_CHECK_TIMEOUT_MS = 7_200_000;
 
 /**

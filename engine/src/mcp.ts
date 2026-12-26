@@ -7,7 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { refreshStatus } from "./outcomes";
 import { activeClaims, allowEdit, claimStatus, claimSymbol, keptWorktrees, strayWorktrees } from "./claims";
-import { runCheck } from "./checks";
+import { DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, runCheck } from "./checks";
 import { openEngine, type Engine } from "./engine";
 import { runningBundle, TOOL_TOKEN, type Exec } from "./exec";
 import {
@@ -182,8 +182,9 @@ const TOOLS: Record<string, ToolDef> = {
     inputSchema: { task_id: z.number().int(), step: z.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema },
   },
   run_check: {
-    description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result.",
-    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional(), repo: repoSchema, actor: actorSchema },
+    description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. "
+      + `A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 60_000} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1000}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended; don't start another one meanwhile.`,
+    inputSchema: { task_id: z.number().int(), step: z.string(), timeout_sec: z.number().positive().optional().describe(`the limit of one run in seconds; ${DEFAULT_CHECK_TIMEOUT_MS / 1000} when left out, at most ${MAX_CHECK_TIMEOUT_MS / 1000}`), repo: repoSchema, actor: actorSchema },
   },
   handover: {
     description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
@@ -349,6 +350,9 @@ export function toolHandlers(cwd: string, deps: Deps = {}): Record<string, Handl
       withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), undefined, (a) => a.task_id),
 
     run_check: tool("run_check", (e, a: { task_id: number; step: string; timeout_sec?: number; actor?: Actor }, actor) => {
+      if (a.timeout_sec !== undefined && a.timeout_sec * 1000 > MAX_CHECK_TIMEOUT_MS) {
+        throw new EngineError("BAD_INPUT", `timeout_sec can be at most ${MAX_CHECK_TIMEOUT_MS / 1000}; a longer check runs in a terminal, in the repository: estack run --task ${a.task_id} --step ${a.step} --timeout <seconds>`);
+      }
       const check = runCheck(e, {
         task_id: a.task_id, step: a.step, actor,
         timeout_ms: a.timeout_sec !== undefined ? a.timeout_sec * 1000 : undefined,
