@@ -32031,7 +32031,7 @@ function summarize(ev) {
     case "commit":
       return String(p.sha ?? "").slice(0, 7);
     case "command":
-      return p.timed_out ? `${p.command} timed out` : `${p.command} exit ${p.exit_code}`;
+      return p.timed_out ? `${p.command} timed out` : p.printed_too_much ? `${p.command} printed too much` : `${p.command} exit ${p.exit_code}`;
     case "pr":
       return String(p.url ?? "");
     case "review":
@@ -32579,7 +32579,7 @@ function assertWritable(v, step, row) {
   if (!closed && !v.steps.some((s) => s.name === step && s.status === "skipped")) return;
   throw new EngineError(
     closed ? "TASK_CLOSED" : "OUT_OF_ORDER",
-    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out ? "was cut off" : "failed"}`
+    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out || row.printed_too_much ? "was cut off" : "failed"}`
   );
 }
 function notCommitted(e, cwd) {
@@ -32597,15 +32597,16 @@ function notCommitted(e, cwd) {
 function failedOn(e, task_id, head) {
   return e.db.prepare(
     `SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?
-       AND json_extract(payload_json, '$.timed_out') IS NOT 1 LIMIT 1`
+       AND json_extract(payload_json, '$.timed_out') IS NOT 1 AND json_extract(payload_json, '$.printed_too_much') IS NOT 1 LIMIT 1`
   ).get(task_id, head) !== void 0;
 }
-function failedBefore(e, command, head, took) {
+function failedBefore(e, command, head, took, scripts) {
   return e.db.prepare(
     `SELECT 1 FROM evidence WHERE kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?1 AND json_extract(payload_json, '$.command') = ?2
        AND (step = 'verify' OR json_extract(payload_json, '$.uncommitted') = 0)
-       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3) LIMIT 1`
-  ).get(head, command, took) !== void 0;
+       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3)
+       AND (json_extract(payload_json, '$.printed_too_much') IS NOT 1 OR json_extract(payload_json, '$.scripts') = ?4) LIMIT 1`
+  ).get(head, command, took, JSON.stringify(scripts)) !== void 0;
 }
 function runCheck(e, input2) {
   const v = getTask(e, input2.task_id);
@@ -32684,7 +32685,8 @@ function runOnce(e, input2, v, command, began) {
     scripts,
     uncommitted: began?.files?.size ?? null,
     ...changed === void 0 ? {} : { changed_while_it_ran: changed },
-    ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}
+    ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {},
+    ...r.tooLong ? { printed_too_much: true } : {}
   }, r.durationMs, cut2);
   return { result, ended, cut: cut2 !== null };
 }
@@ -32710,7 +32712,7 @@ function written(e, input2, row, took, ...notes) {
     const late3 = !row.ok && input2.step === "test" && row.command === e.policy.commands.verify && row.uncommitted === 0 && row.head_sha === passed;
     const step = late3 ? "verify" : input2.step;
     const changed2 = newScripts(e, row.scripts, step === "verify" ? row.command : void 0), marks2 = {
-      ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true } : {},
+      ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took, row.scripts) ? { flaky: true } : {},
       script_changed: scriptChanged(row.scripts, changed2)
     };
     insertEvidence(e, input2.task_id, step, "command", row.ok, { ...row, ...marks2 }, input2.actor);
@@ -32724,7 +32726,7 @@ function written(e, input2, row, took, ...notes) {
   const { changed, marks, late: late2, closed } = done;
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
+  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, printed_too_much: _tooMuch, covered, ...ran } = row;
   const hidden = row.ok ? hiddenFailures(covered) : null;
   return saying(
     { ...ran, covered: covered.length ? covered : NO_NUMBER, ...marks.flaky ? { flaky: true } : {}, ...changed.length ? { script_changed: true } : {} },

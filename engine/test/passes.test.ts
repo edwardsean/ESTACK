@@ -4,13 +4,17 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { MAX_CHECK_TIMEOUT_MS } from "../src/checks";
 import { realExec, type Exec } from "../src/exec";
+import { buildTaskBody } from "../src/handover";
 import { planTasks, withdrawTask } from "../src/plan";
+import { getTask } from "../src/tasks";
 import type { EngineError } from "../src/types";
 import { COPY, SCRIPT, checkRepo, main, put, sh } from "./check-rig";
 import { tempDir } from "./helpers";
 
 /** 5,000 letters of warnings on the second output, after the sum on the first one. */
 const WARNS = "echo 412 passed; i=0; while [ $i -lt 120 ]; do echo \"warning: something old is used here, line $i\" >&2; i=$((i+1)); done";
+/** More than the engine reads of one run. */
+const LOUD = "head -c 70000000 /dev/zero | tr '\\0' 'x'";
 
 describe("what a run says it covered", { timeout: 60_000 }, () => {
   test("the sum of the first output is still there after 5,000 letters of warnings, in the row and in the answer", () => {
@@ -223,11 +227,11 @@ console.log(JSON.stringify(runCheck(openEngine(${JSON.stringify(dir)}), { task_i
 
   test("a run that ends after its task was closed or its step skipped isn't written down, and the refusal says how it ended", () => {
     for (const [change, says] of [["UPDATE tasks SET status = 'done'", "TASK_CLOSED: task 1 is done"], ["UPDATE steps SET status = 'skipped' WHERE name = 'test'", "OUT_OF_ORDER: the owner skipped test"]]) {
-      for (const [command, how] of [["exit 1", "failed"], ["exit 0", "passed"], ["sleep 5", "was cut off"]]) {
+      for (const [command, how, limit] of [["exit 1", "failed"], ["exit 0", "passed"], ["sleep 5", "was cut off", 300], [LOUD, "was cut off"]] as [string, string, number?][]) {
         const { e, during, w } = meeting({ test: command, verify: "true" });
         during.push(() => e.db.prepare(change).run());
         let said = "";
-        try { w.test(300); } catch (x) { said = `${(x as EngineError).code}: ${(x as Error).message}`; }
+        try { w.test(limit); } catch (x) { said = `${(x as EngineError).code}: ${(x as Error).message}`; }
         expect(said).toBe(`${says}, so this result is not written down: the check ${how}`);
         expect(w.rows()).toEqual([]);
       }
@@ -274,11 +278,41 @@ describe("a run that was cut off", { timeout: 60_000 }, () => {
     expect(hangs.verify()).toMatchObject({ ok: true, flaky: true });
   });
 
-  test("more output than the engine reads is said as such", () => {
-    const w = checkRepo({ test: "true", verify: "head -c 70000000 /dev/zero | tr '\\0' 'x'; echo; echo 412 passed" }).work(), r = w.verify();
+  test("more output than the engine reads is said as such, and the row and a handover tell it from a failure", () => {
+    const { e, work } = checkRepo({ test: "true", verify: `${LOUD}; echo; echo 412 passed` }), w = work(), r = w.verify();
     expect(r).toMatchObject({ ok: false, exit_code: null, timed_out: false });
     expect(r.note).toContain("more than 64 MB");
     expect(w.rows()).toHaveLength(1);
+    expect(w.rows()[0].payload).toMatchObject({ exit_code: null, timed_out: false, printed_too_much: true });
+    expect(buildTaskBody(e, getTask(e, w.id), {}, main, false).steps[0].evidence[0].summary).toMatch(/412 passed printed too much$/);
+  });
+
+  /** A task whose first verify was stopped after `took` ms because it printed too much. What comes next really runs. */
+  const printedTooMuch = (script: string, took: number) => {
+    let loud = 1;
+    const exec: Exec = { run: realExec.run, shell: (command, opts) => (command === SCRIPT && loud-- > 0
+      ? { code: null, stdout: "", stderr: "", timedOut: false, tooLong: true, durationMs: took } : realExec.shell(command, opts)) };
+    const w = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script, exec }).work();
+    expect(w.verify().note).toContain("Nobody knows whether it passes");
+    return w;
+  };
+
+  test("a check that printed too much and is quieter now isn't flaky, and one that fails now has failed for the first time", () => {
+    for (const took of [1, 60_000]) {
+      const quiet = printedTooMuch("cat all.log\n", took), broken = printedTooMuch("cat all.log\n", took);
+      put(quiet.cwd, { ".estack/verify.sh": "echo 412 passed\n" });
+      const r = quiet.verify();
+      expect(r).toMatchObject({ ok: true, script_changed: true });
+      expect(r.flaky).toBeUndefined();
+      expect(quiet.rows()[1].payload.flaky).toBeUndefined();
+      put(broken.cwd, { ".estack/verify.sh": "exit 1\n" });
+      broken.verify();
+      expect(broken.rows().map((x) => x.payload.exit_code)).toEqual([null, 1, 1]);   // so it ran once more, like any first failure
+    }
+  });
+
+  test("the same check that printed too much once and passes now is flaky, however long that run had", () => {
+    for (const took of [1, 60_000]) expect(printedTooMuch("echo 412 passed\n", took).verify()).toMatchObject({ ok: true, flaky: true });
   });
 });
 

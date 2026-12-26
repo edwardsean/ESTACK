@@ -33,7 +33,7 @@ export interface CheckResult {
 /** What a run writes down. `marks` come on top: they need the other rows (written). */
 interface Row {
   command: string; ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number | null; output_tail: string; covered: string[];
-  head_sha: string | null; scripts: Script[]; uncommitted: number | null; changed_while_it_ran?: Changed | null; limit_ms?: number; counted_run?: number;
+  head_sha: string | null; scripts: Script[]; uncommitted: number | null; changed_while_it_ran?: Changed | null; limit_ms?: number; printed_too_much?: true; counted_run?: number;
 }
 
 const FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
@@ -89,7 +89,7 @@ function assertWritable(v: TaskView, step: string, row: Row): void {
   const closed = v.task.status !== "open";
   if (!closed && !v.steps.some((s) => s.name === step && s.status === "skipped")) return;
   throw new EngineError(closed ? "TASK_CLOSED" : "OUT_OF_ORDER",
-    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out ? "was cut off" : "failed"}`);
+    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out || row.printed_too_much ? "was cut off" : "failed"}`);
 }
 
 /**
@@ -116,21 +116,23 @@ function notCommitted(e: Engine, cwd: string): string | null {
 function failedOn(e: Engine, task_id: number, head: string): boolean {
   return e.db.prepare(
     `SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?
-       AND json_extract(payload_json, '$.timed_out') IS NOT 1 LIMIT 1`,
+       AND json_extract(payload_json, '$.timed_out') IS NOT 1 AND json_extract(payload_json, '$.printed_too_much') IS NOT 1 LIMIT 1`,
   ).get(task_id, head) !== undefined;
 }
 
 /**
  * Whether the same command failed on this very commit before, in any task: as verify, or as a test that began with nothing
- * uncommitted. A run that was cut off counts only when it had more time than the one that passed needed. Call it inside
- * the transaction that records the pass, so a run that failed in the meantime counts too.
+ * uncommitted. A run that a time limit cut off counts only when it had more time than the one that passed needed. One that
+ * printed too much counts only when it ran the same scripts: its answer asks for a quieter check, and that one hasn't failed.
+ * Call it inside the transaction that records the pass, so a run that failed in the meantime counts too.
  */
-function failedBefore(e: Engine, command: string, head: string, took: number): boolean {
+function failedBefore(e: Engine, command: string, head: string, took: number, scripts: Script[]): boolean {
   return e.db.prepare(
     `SELECT 1 FROM evidence WHERE kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?1 AND json_extract(payload_json, '$.command') = ?2
        AND (step = 'verify' OR json_extract(payload_json, '$.uncommitted') = 0)
-       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3) LIMIT 1`,
-  ).get(head, command, took) !== undefined;
+       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3)
+       AND (json_extract(payload_json, '$.printed_too_much') IS NOT 1 OR json_extract(payload_json, '$.scripts') = ?4) LIMIT 1`,
+  ).get(head, command, took, JSON.stringify(scripts)) !== undefined;
 }
 
 /**
@@ -217,7 +219,7 @@ function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor
     // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
     head_sha: ok && changed?.to !== undefined ? null : began?.head ?? null,
     scripts, uncommitted: began?.files?.size ?? null, ...(changed === undefined ? {} : { changed_while_it_ran: changed }),
-    ...(r.timedOut ? { limit_ms: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}),
+    ...(r.timedOut ? { limit_ms: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}), ...(r.tooLong ? { printed_too_much: true as const } : {}),
   }, r.durationMs, cut)!;
   return { result, ended, cut: cut !== null };
 }
@@ -271,7 +273,7 @@ function written(e: Engine, input: { task_id: number; step: string; actor: Actor
     const late = !row.ok && input.step === "test" && row.command === e.policy.commands.verify && row.uncommitted === 0 && row.head_sha === passed;
     const step = late ? "verify" : input.step;
     const changed = newScripts(e, row.scripts, step === "verify" ? row.command : undefined), marks = {
-      ...(row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true as const } : {}),
+      ...(row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took, row.scripts) ? { flaky: true as const } : {}),
       script_changed: scriptChanged(row.scripts, changed),
     };
     insertEvidence(e, input.task_id, step, "command", row.ok, { ...row, ...marks }, input.actor);
@@ -285,7 +287,7 @@ function written(e: Engine, input: { task_id: number; step: string; actor: Actor
   const { changed, marks, late, closed } = done;
   if (closed) removeOnClose(e, input.task_id);
   recordOutcomes(e, { remote: false });
-  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
+  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, printed_too_much: _tooMuch, covered, ...ran } = row;
   const hidden = row.ok ? hiddenFailures(covered) : null;
   return saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(marks.flaky ? { flaky: true } : {}), ...(changed.length ? { script_changed: true } : {}) },
     changed.length ? scriptNote(changed) : null, marks.flaky ? FLAKY_NOTE : null, late ? LATE_NOTE : null, ...notes, hidden === null ? null : hiddenNote(hidden), changedNote(row.changed_while_it_ran, input.step),
