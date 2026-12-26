@@ -106,5 +106,9 @@ export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Sc
  */
 export const changedCheck = (scripts: Script[]): string => `the check itself was changed (${named(scripts)}), and the owner hasn't said yes to that yet`;
 
-/** Whether a push that nobody was asked about would take these scripts along. One that was asked about runs only because the owner said yes, and that is written down when it has ended. */
+/**
+ * The scripts that a push would take along without anybody having been asked about them. A push that was asked about runs only
+ * because the owner said yes, and that is written down when it has ended, so here the question has to be enough. After a no
+ * that leaves a gap: a push hidden in a script looks the same.
+ */
 export const unasked = (e: Engine, scripts: Script[]): Script[] => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
