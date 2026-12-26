@@ -32423,11 +32423,18 @@ function newScriptsOn(e, sha, task_id) {
   const test = task_id === null ? void 0 : newest2("step = 'test' AND task_id = ?", task_id);
   return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
 }
+function newScriptsBehind(e, dir, names, task_id) {
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...names.map((n) => n.includes("*") ? `--glob=${n}` : n)], HOOK_GIT_TIMEOUT_MS);
+  const verified = new Set(e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all().map((v) => v.sha));
+  const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
+  return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];
+}
 var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
     init_match();
+    init_tasks();
     TOO_BIG = 5e6;
     hash2 = (content) => createHash("sha256").update(content).digest("hex");
     scriptsOf = (before, after) => [...before].map(([file2, sha256]) => {
@@ -32441,7 +32448,7 @@ var init_fingerprint = __esm({
     COMMAND = "commands.verify in .estack/policy.yaml";
     scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
     sameScripts = (ran, now) => ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
-    named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
+    named2 = (scripts) => [...new Set(scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file))].join(", ");
     changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't said yes to that yet`;
     unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
   }
@@ -51221,7 +51228,7 @@ function pushedBranch(e, cwd, command) {
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
-  if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
+  if (ref === void 0 && args.includes("--tags")) return { branch: "refs/tags/*", pr: false, kind: "tag", dir: gitDir, single };
   const named3 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
   const [from, to] = named3 === void 0 ? [] : named3.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
@@ -51280,8 +51287,7 @@ function pushGate(e, ev, command, v) {
     return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
   };
   const askAnyway = (taskId, why) => {
-    const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
-    const scripts2 = at.code === 0 ? newScriptsOn(e, at.stdout.trim(), taskId) : [];
+    const scripts2 = newScriptsBehind(e, dir, [branch || "HEAD"], taskId);
     return ask(taskId, scripts2.length ? `${changedCheck(scripts2)}; ${why}` : why, scripts2);
   };
   const denied = (reason, taskId, message) => {
@@ -51986,16 +51992,21 @@ function prePush(e, cwd, stdin) {
   } catch (x) {
     if (!(x instanceof EngineError)) throw x;
   }
+  const tags = [];
   for (const line of stdin.split("\n")) {
     const [localRef, localSha, remoteRef] = line.trim().split(/\s+/);
     if (!localRef || !localSha || !remoteRef) continue;
+    if (remoteRef.startsWith("refs/tags/") && !ZEROS.test(localSha)) tags.push(localSha);
     const refusal = main2 !== null && remoteRef === `refs/heads/${main2}` ? intoDefault(main2) : branchRefusal(e, cwd, localRef, localSha, remoteRef);
     if (refusal === null) continue;
     if (consumeOverride(e, "git_push", `pre-push:${remoteRef.replace(/^refs\/heads\//, "")}`) !== null) continue;
     return refusal;
   }
-  return null;
+  const scripts = tags.length ? unnamed(e, newScriptsBehind(e, cwd, tags, null)) : [];
+  if (scripts.length === 0 || consumeOverride(e, "git_push", "pre-push:tags") !== null) return null;
+  return `${changedCheck(scripts)}; push each tag with a git push command of its own, so that they are asked`;
 }
+var unnamed = (e, scripts) => [...e.policy.actions.ask, ...e.policy.actions.auto_when_verified].includes("git_push") ? unasked(e, scripts) : [];
 function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (ZEROS.test(localSha) || !remoteRef.startsWith("refs/heads/")) return null;
   const remote = remoteRef.slice("refs/heads/".length);
@@ -52013,7 +52024,7 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
   if (r.verify === "failed") return failedVerify(r.task.id, localSha);
-  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha, r.task.id)) : [];
+  const scripts = unnamed(e, newScriptsOn(e, localSha, r.task.id));
   return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }
 

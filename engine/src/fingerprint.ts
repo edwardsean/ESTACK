@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Engine } from "./engine";
 import { startedScripts } from "./match";
+import { HOOK_GIT_TIMEOUT_MS, runBounded } from "./tasks";
 
 /**
  * A script that a run's command started: its content right before the start as a sha256, null when nobody could read it, and
@@ -80,8 +81,8 @@ export const sameScripts = (ran: Script[], now: Map<string, string | null>): boo
   ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === undefined && s.sha256 === now.get(s.file));
 
 /** The scripts by name, with what is special about one. */
-const named = (scripts: Script[]): string => scripts.map((s) =>
-  s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
+const named = (scripts: Script[]): string => [...new Set(scripts.map((s) =>
+  s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file))].join(", ");
 
 /**
  * What the owner doesn't know yet of the checks behind this commit: of its newest passing verify, in whatever task, and of the
@@ -97,6 +98,17 @@ export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Sc
   if (verify === undefined || ran === undefined) return [];
   const test = task_id === null ? undefined : newest("step = 'test' AND task_id = ?", task_id);
   return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
+}
+
+/**
+ * The same for every commit that a push takes along by these names, as git reads them: `v1`, `HEAD`, a tag's own object, or
+ * `refs/tags/*` for all of them. There can be thousands, so only those with a verify are looked at.
+ */
+export function newScriptsBehind(e: Engine, dir: string, names: string[], task_id: number | null): Script[] {
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...names.map((n) => (n.includes("*") ? `--glob=${n}` : n))], HOOK_GIT_TIMEOUT_MS);
+  const verified = new Set((e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all() as { sha: string | null }[]).map((v) => v.sha));
+  const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
+  return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];
 }
 
 /**

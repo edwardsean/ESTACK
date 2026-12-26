@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
-import { installGitHooks } from "../src/githooks";
+import { openEngine } from "../src/engine";
+import { installGitHooks, prePush } from "../src/githooks";
 import { recordOverride } from "../src/owner";
 import { COPY, SCRIPT, checkRepo, put, sh, type Work } from "./check-rig";
 import { tempDir } from "./helpers";
@@ -99,6 +100,27 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     expect(w.push(undefined, "after").reason).not.toContain("check itself");
   });
 
+  test("a tag push names it however the tag is spelled, and only when a commit it sends passed like that", () => {
+    const { e, w, first, sha } = emptied();
+    sh(w.cwd, `git tag v1 && git tag -a v1a -m x && git tag v0 ${first.head()}`);
+    const NAMED = /^git_push \(pattern [^)]*\) the check itself was changed \(\.estack\/verify\.sh\), .*; pushes a tag; the owner must confirm$/, PLAIN = /^git_push \(pattern [^)]*\) pushes a tag; the owner must confirm$/;
+    let n = 0;
+    for (const what of ["v1", "+v1", "v1a", "refs/tags/v1", "--tags", "HEAD:refs/tags/v2", `${w.branch}:refs/tags/v2`, `${sha}:refs/tags/v2`, "refs/tags/v1a:refs/tags/v2", "'refs/tags/*:refs/tags/*'"]) {
+      expect.soft(w.push(`git push origin ${what}`, `named-${n++}`), what).toMatchObject({ decision: "ask", reason: expect.stringMatching(NAMED) });
+    }
+    expect(w.push("git push --tags", "all").reason).toMatch(NAMED);
+    for (const what of ["v0", "refs/tags/v0", `${first.branch}:refs/tags/v2`, "'refs/tags/v0*:refs/tags/v0*'"]) {
+      expect.soft(w.push(`git push origin ${what}`, `plain-${n++}`), what).toMatchObject({ decision: "ask", reason: expect.stringMatching(PLAIN) });
+    }
+    // With an owner override into main too, whatever names the commit, also in a folder that is on no branch.
+    recordOverride(e, { action: "git_push", reason: "r" }, {});
+    for (const what of [`${sha}:main`, "v1:main", "HEAD~0:main"]) expect.soft(w.push(`git push origin ${what}`, `main-${n++}`).reason, what).toMatch(/ the check itself was changed \(\.estack\/verify\.sh\), .*allowed once by an owner override/);
+    sh(w.cwd, "git checkout -q --detach");
+    expect(w.push("git push origin HEAD:refs/tags/v2", "detached").reason).toMatch(NAMED);
+    w.ran("git push origin HEAD:refs/tags/v2", "detached");
+    expect(w.push("git push --tags", "after").reason).toMatch(PLAIN);
+  });
+
   test("a script that changed while it ran: a yes covers that run, not the script it became", () => {
     const { work } = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script: `echo '# more' >> ${OWN}\ntrue\n` }), w = work({ title: 'a "task": verify passed on 1234567' }), sha = w.commit();
     w.verify();
@@ -171,7 +193,7 @@ process.exit(r.status ?? 1);
     installGitHooks(r.dir, shim);
     sh(bare, "git init -q --bare -b main");
     sh(r.dir, `git remote add origin ${bare}`);
-    const push = (w: Work) => spawnSync("git", ["push", "-q", "origin", w.branch], { cwd: w.cwd, encoding: "utf8", env: { ...process.env, CLAUDECODE: "1" } });
+    const push = (w: Work, ...what: string[]) => spawnSync("git", ["push", "-q", "origin", ...(what.length ? what : [w.branch])], { cwd: w.cwd, encoding: "utf8", env: { ...process.env, CLAUDECODE: "1" } });
     return { ...r, push };
   };
 
@@ -194,5 +216,26 @@ process.exit(r.status ?? 1);
     expect(push(first).status).toBe(0);
     recordOverride(e, { action: "git_push", reason: "r" }, {});
     expect(push(w).status).toBe(0);
+  });
+
+  test("refuses a tag of such a commit too, also beside what may go out, until a question named it", () => {
+    const { e, dir, w, first, push } = setup(), there = () => sh(dir, "git ls-remote origin");
+    sh(w.cwd, `git tag -a v1 -m x && git tag v0 ${first.head()}`);
+    expect(push(w, "v0").status).toBe(0);
+    for (const what of [["v1"], ["--tags"], [first.branch, "v1"], ["HEAD:refs/tags/v2"]]) {
+      const out = push(w, ...what);
+      expect(out.status, what.join(" ")).not.toBe(0);
+      expect(out.stderr).toContain("the check itself was changed (.estack/verify.sh)");
+      expect(out.stderr).toContain("push each tag with a git push command of its own");
+      expect(there()).not.toContain(w.head());
+    }
+    expect(w.push("git push origin v1").reason).toContain("the check itself was changed");
+    expect(push(w, "v1").stderr).toBe("");
+    expect(there()).toContain(w.head());
+    // A policy that doesn't guard pushes asks nothing, so nothing is missing either.
+    const other = emptied();
+    writeFileSync(join(other.dir, ".estack/policy.yaml"), readFileSync(join(other.dir, ".estack/policy.yaml"), "utf8").replace("auto_when_verified: [git_push]", "auto_when_verified: []"));
+    expect(prePush(openEngine(other.dir), other.w.cwd, `refs/tags/v1 ${other.sha} refs/tags/v1 ${"0".repeat(40)}\n`)).toBeNull();
+    expect(prePush(e, w.cwd, `(delete) ${"0".repeat(40)} refs/tags/v1 ${w.head()}\n`)).toBeNull();
   });
 });

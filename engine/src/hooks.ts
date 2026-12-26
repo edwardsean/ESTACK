@@ -9,7 +9,7 @@ import {
 } from "./handover";
 import { busy } from "./db";
 import { openEngine, ownerCommand, type Engine } from "./engine";
-import { changedCheck, newScriptsOn, type Script } from "./fingerprint";
+import { changedCheck, newScriptsBehind, newScriptsOn, type Script } from "./fingerprint";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
@@ -222,7 +222,7 @@ function pushedBranch(e: Engine, cwd: string, command: string): Pushed {
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
-  if (ref === undefined && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
+  if (ref === undefined && args.includes("--tags")) return { branch: "refs/tags/*", pr: false, kind: "tag", dir: gitDir, single };
   // pre-push checks the local branch being pushed, so the source side of `src:dst`; an empty source (a delete) names none.
   // A substitution that prints the current branch (Claude Code's `git push -u origin "$(git branch --show-current)"`) names
   // it: the branch of the folder the shell runs it in, not the one `git -C` names.
@@ -325,8 +325,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   };
   // A question that isn't about a task: the pushed commit can have passed with a changed check all the same.
   const askAnyway = (taskId: number | null, why: string) => {
-    const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
-    const scripts = at.code === 0 ? newScriptsOn(e, at.stdout.trim(), taskId) : [];
+    const scripts = newScriptsBehind(e, dir, [branch || "HEAD"], taskId);
     return ask(taskId, scripts.length ? `${changedCheck(scripts)}; ${why}` : why, scripts);
   };
   const denied = (reason: "unverified" | "changed_commit" | "default_branch", taskId: number | null, message: string) => {
