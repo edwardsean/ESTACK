@@ -60,6 +60,16 @@ describe("results the agent reads", () => {
     expect(count(second)).toBe(1);
     expect(second.split("12 passed")).toHaveLength(3);   // in the output and in `covered`, of this run only
     expect(count(await text("status", {}))).toBe(2);   // the full record is still there to ask for
+    // Files that a run leaves behind are named in its own answer, and in no later one.
+    writeFileSync(p, readFileSync(p, "utf8").replace(/^ {2}verify:.*$/m, `  verify: "test -f .estack/quiet || touch left-behind"`));
+    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "once more"], { cwd: dir });
+    expect(JSON.parse(await text("run_check", { step: "verify" })).check.changed_while_it_ran).toEqual({ files: 1, names: ["left-behind"] });
+    rmSync(join(dir, "left-behind"));
+    writeFileSync(join(dir, ".estack", "quiet"), "");
+    const later = JSON.parse(await text("run_check", { step: "verify" }));
+    expect(later.task.evidence).toHaveLength(4);
+    expect(JSON.stringify(later)).not.toContain("changed_while_it_ran");
+    expect(await text("status", {})).toContain('"left-behind"');
   });
 });
 

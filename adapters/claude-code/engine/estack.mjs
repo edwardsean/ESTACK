@@ -162,12 +162,13 @@ INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 function toResult(r, started) {
-  const timedOut = r.error?.code === "ETIMEDOUT";
+  const why = r.error?.code, timedOut = why === "ETIMEDOUT";
   return {
     code: timedOut ? null : r.status,
     stdout: r.stdout?.toString() ?? "",
     stderr: r.stderr?.toString() ?? (r.error && !timedOut ? r.error.message : ""),
     timedOut,
+    ...why === "ENOBUFS" ? { tooLong: true } : {},
     durationMs: Date.now() - started
   };
 }
@@ -187,12 +188,12 @@ var init_exec = __esm({
         const env = { ...process.env, LC_ALL: "C", ...extra };
         return toResult(spawnSync(file2, args, { cwd, env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER }), t);
       },
-      // The command gets its own process group, so a timeout kills everything it started, not only the shell.
+      // The command gets its own process group, so a limit that cuts it off kills everything it started, not only the shell.
       shell(command, { cwd, timeoutMs }) {
         const t = Date.now();
         const opts = { cwd, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, detached: true };
         const r = spawnSync("/bin/sh", ["-c", command], opts);
-        if (r.pid && r.error?.code === "ETIMEDOUT") {
+        if (r.pid && ["ETIMEDOUT", "ENOBUFS"].includes(r.error?.code ?? "")) {
           try {
             process.kill(-r.pid, "SIGKILL");
           } catch {
@@ -23719,8 +23720,8 @@ function rewriteKeyNames(ctx) {
       bySchema.set(entry2.schema, entry2);
   }
   const rewrites = /* @__PURE__ */ new Map();
-  for (const record2 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record2);
+  for (const record3 of pendingRecords.get(ctx) ?? []) {
+    const seen = ctx.seen.get(record3);
     const names = (seen?.def ?? seen?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
@@ -32331,6 +32332,56 @@ var init_handover = __esm({
   }
 });
 
+// engine/src/look.ts
+import { lstatSync } from "node:fs";
+import { join as join12 } from "node:path";
+function lookAt(e, t) {
+  const git3 = (...args) => {
+    try {
+      const r = runBounded(e, t.cwd, "git", args);
+      return r.code === 0 ? r.stdout : null;
+    } catch (x) {
+      if (x instanceof EngineError) return null;
+      throw x;
+    }
+  };
+  const at = git3("rev-parse", "HEAD", `refs/heads/${t.branch}`);
+  if (at === null) return null;
+  const [head, branch] = at.trim().split("\n");
+  const listed = git3("status", "--porcelain", "-z", "--untracked-files=all");
+  if (listed === null) return { head, branch, files: null };
+  const files = /* @__PURE__ */ new Map(), entries = listed.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const how = entries[i].slice(0, 2), file2 = entries[i].slice(3);
+    if (/[RC]/.test(how)) i++;
+    if (file2 === "" || how === "??" && file2.startsWith(".estack/")) continue;
+    let now = "gone";
+    try {
+      const s = lstatSync(join12(t.cwd, file2));
+      now = `${s.size} ${s.mtimeMs}`;
+    } catch {
+    }
+    files.set(file2, `${how} ${now}`);
+  }
+  return { head, branch, files };
+}
+function changedBetween(a, b) {
+  if (!a?.files || !b?.files) return null;
+  const was = a.files, is = b.files, to = [b.branch, b.head].find((sha) => sha !== a.head);
+  const names = [...[...is.keys()].filter((f) => is.get(f) !== was.get(f)), ...to === void 0 ? [...was.keys()].filter((f) => !is.has(f)) : []].sort();
+  return names.length === 0 && to === void 0 ? void 0 : { files: names.length, names: names.slice(0, NAMED), ...to === void 0 ? {} : { from: a.head, to } };
+}
+var NAMED, isAt;
+var init_look = __esm({
+  "engine/src/look.ts"() {
+    "use strict";
+    init_tasks();
+    init_types();
+    NAMED = 10;
+    isAt = (l, sha) => l !== null && l.head === sha && l.branch === sha && l.files?.size === 0;
+  }
+});
+
 // engine/src/output.ts
 import { stripVTControlCharacters } from "node:util";
 function endOf(text2, room) {
@@ -32383,6 +32434,18 @@ var init_output = __esm({
 });
 
 // engine/src/checks.ts
+function cutNote(r, given) {
+  if (r.tooLong) return `cut off because it printed more than ${MAX_BUFFER / 1024 / 1024} MB, the most the engine reads. Nobody knows whether it passes: let it print less.`;
+  if (!r.timedOut) return null;
+  return given === void 0 ? `cut off after ${spell(DEFAULT_CHECK_TIMEOUT_MS)}, the limit when timeout_sec isn't given. Nobody knows whether it passes: call it again with a timeout_sec it fits into, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}.` : `cut off after ${spell(given)}, the timeout_sec of this call. Nobody knows whether it passes.`;
+}
+function changedNote(c, step) {
+  if (c === void 0) return null;
+  if (c === null) return "nobody could look what changed while it ran: git gave no answer.";
+  const files = c.files === 0 ? [] : [`${c.files} file${c.files === 1 ? "" : "s"} changed while it ran. The check may have seen them before or after.`];
+  const moved = c.to === void 0 ? [] : [`the branch moved from ${c.from.slice(0, 12)} to ${c.to.slice(0, 12)} while it ran, so this run says nothing certain about either.${step === "verify" ? " Run verify again before you push." : ""}`];
+  return [...moved, ...files].join(" ");
+}
 function assertRunnable(v, step) {
   if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
   if (v.next?.name === step || step === "verify" && verifyDone(v)) return;
@@ -32401,9 +32464,17 @@ function notCommitted(e, cwd) {
   return `the worktree ${cwd} has untracked files a push would leave out: ${files.slice(0, 10).join(", ")}${more}; commit the ones the change needs, and delete the ones you made and don't need or add them to .gitignore`;
 }
 function failedOn(e, task_id, head) {
-  return head !== null && e.db.prepare(
-    "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1"
+  return e.db.prepare(
+    `SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?
+       AND json_extract(payload_json, '$.timed_out') IS NOT 1 LIMIT 1`
   ).get(task_id, head) !== void 0;
+}
+function failedBefore(e, command, head, took) {
+  return e.db.prepare(
+    `SELECT 1 FROM evidence WHERE kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?1 AND json_extract(payload_json, '$.command') = ?2
+       AND (step = 'verify' OR json_extract(payload_json, '$.uncommitted') = 0)
+       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3) LIMIT 1`
+  ).get(head, command, took) !== void 0;
 }
 function runCheck(e, input2) {
   const v = getTask(e, input2.task_id);
@@ -32417,30 +32488,29 @@ function runCheck(e, input2) {
   if (on !== v.task.branch) {
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
-  if (input2.step === "verify") {
-    const dirty = notCommitted(e, v.task.cwd);
-    if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
-    ensureDuplicateCheck(e, v.task.id);
-    const open2 = openDuplicates(e, v.task.id);
-    if (open2.length > 0) {
-      const list = open2.map((d) => `${d.new_symbol} (${d.new_file}:${d.new_line}) matches ${d.existing_symbol} (${d.existing_file}:${d.existing_line}) [#${d.id}]`).join(", ");
-      throw new EngineError(
-        "BAD_EVIDENCE",
-        `task #${v.task.id} has possible duplicates: ${list}; remove the copy and commit, or have an agent other than the author call dismiss_duplicate with a reason`
-      );
-    }
+  if (input2.step !== "verify") return runOnce(e, input2, v, command, lookAt(e, v.task)).result;
+  const dirty = notCommitted(e, v.task.cwd);
+  if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
+  ensureDuplicateCheck(e, v.task.id);
+  const open2 = openDuplicates(e, v.task.id);
+  if (open2.length > 0) {
+    const list = open2.map((d) => `${d.new_symbol} (${d.new_file}:${d.new_line}) matches ${d.existing_symbol} (${d.existing_file}:${d.existing_line}) [#${d.id}]`).join(", ");
+    throw new EngineError(
+      "BAD_EVIDENCE",
+      `task #${v.task.id} has possible duplicates: ${list}; remove the copy and commit, or have an agent other than the author call dismiss_duplicate with a reason`
+    );
   }
-  const head_sha = headOf(e, v.task.cwd);
-  const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
-  const first = runOnce(e, input2, v, command, head_sha, failedBefore);
-  if (input2.step !== "verify") return first;
-  if (first.ok) return withChanges(e, v, first, input2.actor);
-  const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
-  if (again) {
-    const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second, input2.actor) : saying(second, TWICE_NOTE);
+  const began = lookAt(e, v.task);
+  if (began === null || !isAt(began, began.head)) {
+    throw new EngineError("BAD_EVIDENCE", notCommitted(e, v.task.cwd) ?? `git could not say which commit ${v.task.cwd} is at; run the check again`);
   }
-  return failedBefore ? saying(first, TWICE_NOTE) : first;
+  const already = failedOn(e, input2.task_id, began.head), first = runOnce(e, input2, v, command, began);
+  if (first.result.ok) return withChanges(e, v, first.result, input2.actor);
+  if (first.cut) return first.result;
+  if (already) return saying(first.result, TWICE_NOTE);
+  if (!isAt(first.ended, began.head)) return first.result;
+  const second = runOnce(e, input2, v, command, first.ended);
+  return second.result.ok ? withChanges(e, v, second.result, input2.actor) : second.cut ? second.result : saying(second.result, TWICE_NOTE);
 }
 function withChanges(e, v, r, actor) {
   let changed, unreviewed, idle;
@@ -32463,41 +32533,55 @@ ${listChanges(changed)}`] : [],
   ];
   return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...unreviewed.length ? { review_needed: unreviewed } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
-function runOnce(e, input2, v, command, head_sha, failedBefore) {
+function runOnce(e, input2, v, command, began) {
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
-  const ok = r.code === 0 && !r.timedOut, covered = countLines(r.stdout, r.stderr);
-  const result = {
-    ok,
-    exit_code: r.code,
-    timed_out: r.timedOut,
-    duration_ms: r.durationMs,
-    output_tail: bothEnds(r.stdout, r.stderr),
-    covered,
-    ...ok && failedBefore ? { flaky: true } : {}
+  const ended = lookAt(e, v.task), changed = changedBetween(began, ended);
+  const cut2 = cutNote(r, input2.timeout_ms), ok = r.code === 0 && cut2 === null, covered = countLines(r.stdout, r.stderr);
+  const head_sha = ok && changed?.to !== void 0 ? null : began?.head ?? null;
+  const ran = { ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered };
+  const row = {
+    command,
+    ...ran,
+    head_sha,
+    uncommitted: began?.files?.size ?? null,
+    changed_while_it_ran: changed,
+    ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}
   };
-  const closed = tx(e, () => {
+  const flaky = record2(e, input2, row, (at) => ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true } : {}).flaky;
+  const hidden = ok ? hiddenFailures(covered) : null;
+  const result = saying(
+    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...flaky ? { flaky } : {}, ...changed === void 0 ? {} : { changed_while_it_ran: changed } },
+    flaky ? FLAKY_NOTE : null,
+    cut2,
+    hidden === null ? null : hiddenNote(hidden),
+    changedNote(changed, input2.step)
+  );
+  return { result, ended, cut: cut2 !== null };
+}
+function record2(e, input2, row, marks) {
+  const { said, closed } = tx(e, () => {
     const cur = getTask(e, input2.task_id);
     assertRunnable(cur, input2.step);
-    insertEvidence(e, input2.task_id, input2.step, "command", result.ok, { command, ...result, head_sha }, input2.actor);
-    logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: result.ok });
-    if (result.ok && cur.next?.name === input2.step) {
-      const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
-      logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
-      return closed2;
-    }
-    return false;
+    const said2 = marks(row.head_sha);
+    insertEvidence(e, input2.task_id, input2.step, "command", row.ok, { ...row, ...said2 }, input2.actor);
+    logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: row.ok });
+    if (!row.ok || cur.next?.name !== input2.step) return { said: said2, closed: false };
+    const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
+    logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
+    return { said: said2, closed: closed2 };
   });
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  const hidden = ok ? hiddenFailures(covered) : null;
-  return saying({ ...result, covered: covered.length ? covered : NO_NUMBER }, result.flaky ? FLAKY_NOTE : null, hidden === null ? null : hiddenNote(hidden));
+  return said;
 }
-var DEFAULT_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, NO_NUMBER, hiddenNote, saying, verifyDone, headOf;
+var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
     init_duplicates();
+    init_exec();
     init_claims();
+    init_look();
     init_outcomes();
     init_output();
     init_tasks();
@@ -32505,19 +32589,17 @@ var init_checks3 = __esm({
     init_review();
     init_weakened();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
-    FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
+    MAX_CHECK_TIMEOUT_MS = 72e5;
+    FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
     NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
     hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
+    spell = (ms) => ms >= 6e4 && ms % 6e4 === 0 ? `${ms / 6e4} minute${ms === 6e4 ? "" : "s"}` : `${ms / 1e3} seconds`;
     saying = (r, ...more) => {
       const notes = [r.note, ...more].filter(Boolean);
       return notes.length ? { ...r, note: notes.join("\n") } : r;
     };
     verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
-    headOf = (e, cwd) => {
-      const r = runBounded(e, cwd, "git", ["rev-parse", "HEAD"]);
-      return r.code === 0 ? r.stdout.trim() : null;
-    };
   }
 });
 
@@ -50178,9 +50260,9 @@ __export(mcp_exports, {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync as existsSync15 } from "node:fs";
-import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join13 } from "node:path";
+import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join14 } from "node:path";
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join13(dirname6(own2), repo));
+  const t = targetOf(isAbsolute6(repo) ? repo : join14(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -50441,7 +50523,7 @@ var init_mcp2 = __esm({
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
     withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
-      const { output_tail: _tail, covered: _covered, ...payload } = x.payload;
+      const { output_tail: _tail, covered: _covered, changed_while_it_ran: _changed, ...payload } = x.payload;
       return { ...x, payload };
     }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
@@ -50568,7 +50650,7 @@ var init_mcp2 = __esm({
 // engine/src/cli.ts
 init_engine();
 import { readSync as readSync2, realpathSync as realpathSync8, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join14, resolve as resolve8 } from "node:path";
+import { join as join15, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/hooks.ts
@@ -51602,7 +51684,7 @@ function ownerReleaseTask(e, input2, env) {
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join12, resolve as resolve6 } from "node:path";
+import { join as join13, resolve as resolve6 } from "node:path";
 init_claims();
 init_match();
 init_tasks();
@@ -51667,7 +51749,7 @@ function installGitHooks(repoRoot, enginePath) {
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join12(dir, name);
+    const p = join13(dir, name);
     if (existsSync13(p) && !readFileSync5(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
       for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
@@ -51989,7 +52071,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync5(join14(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join15(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
