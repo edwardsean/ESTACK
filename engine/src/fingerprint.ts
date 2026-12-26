@@ -33,24 +33,27 @@ export const scriptsOf = (before: Map<string, string | null>, after: Map<string,
 /** A script's content in a run as one word. A yes of the owner is for exactly this. */
 const printOf = (s: Script): string => (s.after === undefined ? `${s.sha256}` : `${s.sha256} then ${s.after}`);
 
+/** The contents of a script that the owner was asked about in a push (`ask`), or said yes to (`approved`). */
+const writtenIn = (e: Engine, kind: "ask" | "approved", file: string): Set<string> => new Set((e.db.prepare(
+  "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = ? AND json_extract(s.value, '$.file') = ?",
+).all(kind, file) as { script: string }[]).map((r) => printOf(JSON.parse(r.script) as Script)));
+
 /**
  * Whether a run was made with a script that the owner doesn't know. They know the content it had when its content was first
  * written down in this repository, and each one they said yes to, in a push whose question named it. What came in between
  * never counts, or the first run after a change would use the change up. A row of an older engine has no content.
  */
 function isNew(e: Engine, s: Script): boolean {
-  const first = (e.db.prepare(
-    `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
-     WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`,
-  ).get(s.file) as { sha: string } | undefined)?.sha;
-  const seen = new Set((e.db.prepare(
-    "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = 'approved' AND json_extract(s.value, '$.file') = ?",
-  ).all(s.file) as { script: string }[]).map((r) => printOf(JSON.parse(r.script) as Script)));
+  const seen = writtenIn(e, "approved", s.file);
   if (seen.has(printOf(s))) return false;
   // Another content after the end than before the start: nobody knows which one ran.
   if (s.after !== undefined && s.sha256 !== null) return true;
   // One that couldn't be read at the start is judged by what was there at the end.
   const now = s.after ?? s.sha256;
+  const first = (e.db.prepare(
+    `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
+     WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`,
+  ).get(s.file) as { sha: string } | undefined)?.sha;
   return first !== undefined && now !== first && !(now !== null && seen.has(now));
 }
 
@@ -64,3 +67,17 @@ export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | n
 /** The scripts by name, with what is special about one. */
 export const named = (scripts: Script[]): string => scripts.map((s) =>
   s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
+
+/** What the owner doesn't know yet of the check that this commit passed with: from its newest passing verify, in whatever task. */
+export function newScriptsOn(e: Engine, sha: string): Script[] {
+  const row = e.db.prepare("SELECT payload_json p FROM evidence WHERE step = 'verify' AND kind = 'command' AND ok = 1 AND json_extract(payload_json, '$.head_sha') = ? ORDER BY id DESC LIMIT 1")
+    .get(sha) as { p: string } | undefined;
+  const scripts = row === undefined ? undefined : (JSON.parse(row.p) as { scripts?: Script[] }).scripts;
+  return newScripts(e, scripts ?? []);
+}
+
+/** What stands first in a question about them. Not "verify passed on": the studio turns that into a line that says the checks are fine. */
+export const changedCheck = (scripts: Script[]): string => `the check itself was changed (${named(scripts)}), and the owner hasn't seen that yet`;
+
+/** Whether a push that nobody was asked about would take these scripts along. One that was asked about runs only because the owner said yes, and that is written down when it has ended. */
+export const unasked = (e: Engine, scripts: Script[]): Script[] => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));

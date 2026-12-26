@@ -9,6 +9,7 @@ import {
 } from "./handover";
 import { busy } from "./db";
 import { openEngine, ownerCommand, type Engine } from "./engine";
+import { changedCheck, newScriptsOn, type Script } from "./fingerprint";
 import { hqHook } from "./hqhooks";
 import { READ_TOOLS, preRead, readPath } from "./mapfirst";
 import {
@@ -169,11 +170,11 @@ function preEdit(e: Engine, ev: HookEvent, noTask: NoTask): HookOutput {
   return denyEdit(e, ev, worktree, rel, "no_task", noTask(worktree, rel));
 }
 
-/** Record a call's ask once: a busy database re-runs the whole hook, and the call's first run may already have written it. */
-function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string): void {
+/** Record a call's ask once: a busy database re-runs the whole hook, and the call's first run may already have written it. `scripts`: what the question says was changed about the check. */
+function recordAsk(e: Engine, ev: HookEvent, taskId: number | null, action: string, command: string, scripts: Script[] = []): void {
   const id = ev.tool_use_id;
   if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command, ...(scripts.length ? { scripts } : {}) });
 }
 
 /**
@@ -310,21 +311,28 @@ function preBash(e: Engine, ev: HookEvent, parsed: ParsedCommand): HookOutput {
  * verify on exactly the branch's head, whatever the policy lists. Then an auto_when_verified action runs without asking
  * when the command sends only that branch, under its own name and without forcing (Pushed.single), and the repository's
  * default branch is known; it asks otherwise. One under `ask` asks. A skipped verify asks. An owner override turns any of
- * the denials into a prompt.
+ * the denials into a prompt. A commit that passed with a check the owner hasn't seen asks too, and every question says that
+ * first: only a yes to a question that named it counts as having seen it (postToolUse).
  */
 function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandVerdict, { kind: "ask" | "verified" }>): HookOutput {
   const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr
     ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>"
     : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const ask = (taskId: number | null, why: string) => {
-    recordAsk(e, ev, taskId, v.action, command);
+  const ask = (taskId: number | null, why: string, scripts: Script[] = []) => {
+    recordAsk(e, ev, taskId, v.action, command, scripts);
     return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
+  };
+  // A question that isn't about a task: the pushed commit can have passed with a changed check all the same.
+  const askAnyway = (taskId: number | null, why: string) => {
+    const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
+    const scripts = at.code === 0 ? newScriptsOn(e, at.stdout.trim()) : [];
+    return ask(taskId, scripts.length ? `${changedCheck(scripts)}; ${why}` : why, scripts);
   };
   const denied = (reason: "unverified" | "changed_commit" | "default_branch", taskId: number | null, message: string) => {
     // Only peek: the git pre-push hook uses the override up, so a declined ask does not spend it.
     const found = findOverride(e, v.action);
-    if (found !== null) return ask(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
+    if (found !== null) return askAnyway(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
     logOnce(e, ev, "gate_denied", taskId, { action: v.action, command, reason });
     return deny(message);
   };
@@ -334,7 +342,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (main !== null && kind === "branch" && branch === main) {
     return denied("default_branch", null, pr ? `a PR from ${main} is not opened; ${where}` : `${intoDefault(main)}; ${where}`);
   }
-  if (kind === "tag") return ask(null, "pushes a tag; the owner must confirm");
+  if (kind === "tag") return askAnyway(null, "pushes a tag; the owner must confirm");
   if (kind === "delete") return ask(null, `deletes the remote branch ${dest ?? "named"}; the owner must confirm`);
   const r = pushReadiness(e, branch);
   const t = r.task;
@@ -349,11 +357,14 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
+  const scripts = newScriptsOn(e, sha), task = `for task #${t.id} "${t.title}":`;
+  const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
+  if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.
-  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
+  if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);
   // With no default branch to check against, a push could be going into it: the owner confirms.
-  if (main === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
+  if (main === null) return ask(t.id, `${task} ${passed}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`, scripts);
+  if (scripts.length) return ask(t.id, `${task} ${passed}, so the owner must confirm`, scripts);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -650,13 +661,13 @@ export function postToolUse(e: Engine, ev: HookEvent): HookOutput {
   if (!row) return null;
   // Once per call: a busy database re-runs the whole hook, after this repository's approval may already be written.
   if (e.db.prepare("SELECT 1 FROM events WHERE kind = 'approved' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(ev.tool_use_id)) return null;
-  const p = JSON.parse(row.payload_json) as { action: string; command: string };
+  const p = JSON.parse(row.payload_json) as { action: string; command: string; scripts?: Script[] };
   const actor = actorOf(ev);
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;
   tx(e, () => {
     e.db.prepare("INSERT INTO approvals (task_id, action, command, decision, by, at) VALUES (?, ?, ?, 'approved', ?, ?)")
       .run(row.task_id, p.action, p.command, by, e.now().toISOString());
-    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action });
+    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action, ...(p.scripts ? { scripts: p.scripts } : {}) });
   });
   return null;
 }

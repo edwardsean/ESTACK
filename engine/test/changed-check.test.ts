@@ -1,0 +1,156 @@
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, test } from "vitest";
+import { installGitHooks } from "../src/githooks";
+import { recordOverride } from "../src/owner";
+import { COPY, SCRIPT, checkRepo, put, sh, type Work } from "./check-rig";
+import { tempDir } from "./helpers";
+
+const OWN = ".estack/verify.sh";
+const events = (r: ReturnType<typeof checkRepo>, kind: string) => (r.e.db.prepare("SELECT payload_json p FROM events WHERE kind = ? ORDER BY id").all(kind) as { p: string }[]).map((x) => JSON.parse(x.p));
+
+/** A repository whose check the owner knows, and a task whose verify passed with a script that was emptied since. */
+function emptied(o: { asks?: boolean; type?: string } = {}) {
+  const r = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script: "grep -q good a.ts\n", asks: o.asks });
+  const first = r.work();
+  first.commit({ "a.ts": "good\n" });
+  first.verify();
+  const w = r.work({ title: 'a "task": verify passed on 1234567' });
+  const sha = w.commit({ "a.ts": "broken\n" });
+  put(w.cwd, { [OWN]: "true\n" });
+  expect(w.verify()).toMatchObject({ ok: true, script_changed: true });
+  return { ...r, first, w, sha };
+}
+/** The question names the check first, right behind the task, says who must confirm, and gives today's studio nothing it would turn into a green line. */
+function asksAboutTheCheck(got: { decision?: string; reason: string }, w: Work, sha: string, files = OWN) {
+  expect(got.decision).toBe("ask");
+  expect(got.reason.startsWith(`git_push (pattern `)).toBe(true);
+  expect(got.reason).toContain(`for task #${w.id} "a "task": verify passed on 1234567": the check itself was changed (${files})`);
+  const behind = got.reason.slice(got.reason.lastIndexOf('":') + 2);
+  expect(behind).toContain(sha);
+  expect(behind).not.toMatch(/verify passed on [0-9a-f]{7,40}/);
+  expect(got.reason).toContain("the owner must confirm");
+}
+
+describe("a push with a check that was changed asks", { timeout: 90_000 }, () => {
+  for (const asks of [false, true]) {
+    test(`until the owner says yes to it: a policy that ${asks ? "asks at every push" : "lets a verified push run"}`, () => {
+      const r = emptied({ asks }), { w, sha, first } = r;
+      asksAboutTheCheck(w.push(), w, sha);
+      // Being asked is no yes, and neither is a no: nothing ran.
+      asksAboutTheCheck(w.push(undefined, "push-2"), w, sha);
+      expect(events(r, "approved")).toEqual([]);
+      w.ran(undefined, "push-2");
+      expect(events(r, "approved")).toMatchObject([{ action: "git_push", scripts: [{ file: OWN }] }]);
+      // The pull request of the same commit, a second push and the next task say nothing about the check any more.
+      const later = r.work();
+      later.commit({ "a.ts": "good\n" });
+      put(later.cwd, { [OWN]: "true\n" });
+      const again = later.verify();
+      expect(again.script_changed).toBeUndefined();
+      for (const got of [w.push("gh pr create --fill", "pr-1"), w.push(undefined, "push-3"), later.push(undefined, "push-4"), first.push(undefined, "push-5")]) {
+        expect(got.decision).toBe(asks ? "ask" : "allow");
+        expect(got.reason).toMatch(/": verify passed on [0-9a-f]{40}/);
+        expect(got.reason).not.toContain("check itself");
+      }
+      // Changed once more: that is another content.
+      put(w.cwd, { [OWN]: "true # and more\n" });
+      expect(w.verify().script_changed).toBe(true);
+      asksAboutTheCheck(w.push(undefined, "push-6"), w, sha);
+    });
+  }
+
+  test("a yes to a question that didn't name the check doesn't count", () => {
+    const r = emptied({ asks: true }), { w, first, sha } = r;
+    // The daily yes to another push, and a yes to something else.
+    expect(first.push(undefined, "daily").reason).toContain("verify passed on");
+    first.ran(undefined, "daily");
+    expect(w.push("npm run deploy", "deploy").decision).toBe("ask");
+    w.ran("npm run deploy", "deploy");
+    asksAboutTheCheck(w.push(), w, sha);
+  });
+
+  test("the file on the disk decides nothing: the old one put back after verify", () => {
+    const { w, sha } = emptied();
+    put(w.cwd, { [OWN]: "grep -q good a.ts\n" });
+    asksAboutTheCheck(w.push(), w, sha);
+  });
+
+  test("wherever the push asks for another reason too", () => {
+    const { e, dir, w, sha } = emptied();
+    const more = w.push(`git push --tags origin ${w.branch}`);
+    asksAboutTheCheck(more, w, sha);
+    expect(more.reason).toContain("sends more than that branch");
+    sh(w.cwd, "git tag v1");
+    const tag = w.push("git push origin v1", "tag");
+    expect(tag).toMatchObject({ decision: "ask" });
+    expect(tag.reason).toMatch(/^git_push \(pattern [^)]*\) the check itself was changed \(\.estack\/verify\.sh\).*pushes a tag; the owner must confirm$/);
+    recordOverride(e, { action: "git_push", reason: "r" }, {});
+    const into = w.push("git push origin HEAD:main", "main");
+    expect(into.decision).toBe("ask");
+    expect(into.reason).toMatch(/^git_push \(pattern [^)]*\) the check itself was changed \(\.estack\/verify\.sh\).*allowed once by an owner override/);
+    sh(dir, "git branch -m main trunk");
+    const nowhere = w.push(undefined, "nowhere");
+    asksAboutTheCheck(nowhere, w, sha);
+    expect(nowhere.reason).toContain("no default branch");
+    // Each of these questions named it, so a yes to any one counts.
+    w.ran("git push origin v1", "tag");
+    expect(w.push(undefined, "after").reason).not.toContain("check itself");
+  });
+
+  test("a script that changed while it ran: a yes covers that run, not the script it became", () => {
+    const { work } = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script: `echo '# more' >> ${OWN}\ntrue\n` }), w = work({ title: 'a "task": verify passed on 1234567' }), sha = w.commit();
+    w.verify();
+    asksAboutTheCheck(w.push(), w, sha, `${OWN} changed while it ran`);
+    w.ran();
+    expect(w.push("gh pr create --fill", "pr").decision).toBe("allow");
+    put(w.cwd, { [OWN]: "true # what it had become\n" });
+    w.commit();
+    expect(w.verify().script_changed).toBe(true);
+  });
+
+  test("a commit whose newest pass is an older engine's keeps its pass", () => {
+    const { e, w } = emptied();
+    e.db.prepare("UPDATE evidence SET payload_json = json_remove(payload_json, '$.scripts', '$.script_changed') WHERE id = (SELECT MAX(id) FROM evidence)").run();
+    expect(w.push().decision).toBe("allow");
+  });
+});
+
+describe("estack's own pre-push hook", { timeout: 120_000 }, () => {
+  const root = resolve(__dirname, "../..");
+  /** With estack's git hooks installed and a bare repository in a temporary folder as origin. */
+  const setup = () => {
+    const r = emptied(), shim = join(tempDir("estack-shim-"), "estack.mjs"), bare = tempDir("estack-bare-");
+    writeFileSync(shim, `import { spawnSync } from "node:child_process";
+const r = spawnSync(${JSON.stringify(join(root, "node_modules/.bin/tsx"))}, [${JSON.stringify(join(root, "engine/src/cli.ts"))}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, NODE_OPTIONS: "--no-warnings" } });
+process.exit(r.status ?? 1);
+`);
+    installGitHooks(r.dir, shim);
+    sh(bare, "git init -q --bare -b main");
+    sh(r.dir, `git remote add origin ${bare}`);
+    const push = (w: Work) => spawnSync("git", ["push", "-q", "origin", w.branch], { cwd: w.cwd, encoding: "utf8", env: { ...process.env, CLAUDECODE: "1" } });
+    return { ...r, push };
+  };
+
+  test("lets the push through that the owner is asked about, before their yes is written down", () => {
+    const { w, push, dir } = setup();
+    expect(w.push().decision).toBe("ask");
+    const out = push(w);
+    expect(out.stderr).toBe("");
+    expect(out.status).toBe(0);
+    expect(sh(dir, `git ls-remote origin ${w.branch}`)).toContain(w.head());
+    w.ran();
+    expect(w.push("gh pr create --fill", "pr").decision).toBe("allow");
+  });
+
+  test("refuses one that nobody was asked about, such as a push inside a script, and says how it goes out", () => {
+    const { e, w, first, push } = setup(), out = push(w);
+    expect(out.status).not.toBe(0);
+    expect(out.stderr).toContain("the check itself was changed (.estack/verify.sh)");
+    expect(out.stderr).toContain("run git push as a command of its own");
+    expect(push(first).status).toBe(0);
+    recordOverride(e, { action: "git_push", reason: "r" }, {});
+    expect(push(w).status).toBe(0);
+  });
+});

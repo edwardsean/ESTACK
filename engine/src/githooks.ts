@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Engine } from "./engine";
+import { changedCheck, newScriptsOn, unasked } from "./fingerprint";
 import { changedCommit, consumeOverride, failedVerify, intoDefault } from "./hooks";
 import { checkEdit, heldMessage } from "./claims";
 import { isExempt, isProtected } from "./match";
@@ -151,7 +152,8 @@ const ZEROS = /^0+$/;
  * or the branch's upstream config naming another is refused). A branch is sent only when its newest open or done task
  * passed verify on exactly the commit being sent, or the owner skipped verify; this holds whatever the policy's action
  * lists say, and whatever the push names as its source (a branch, HEAD or a sha). Tags and deletes of other branches pass
- * (the Bash gate asked the owner). Each refusal is lifted once by an owner override, used up here.
+ * (the Bash gate asked the owner). A commit that passed with a changed check goes out only when the owner is asked about it.
+ * Each refusal is lifted once by an owner override, used up here.
  */
 export function prePush(e: Engine, cwd: string, stdin: string): string | null {
   let main: string | null = null;
@@ -189,5 +191,8 @@ function branchRefusal(e: Engine, cwd: string, localRef: string, localSha: strin
   if (r.verify === "skipped") return null;
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
-  return r.verify === "failed" ? failedVerify(r.task.id, localSha) : null;
+  if (r.verify === "failed") return failedVerify(r.task.id, localSha);
+  // Where the policy guards a push, the Bash gate asks about a changed check first. One it didn't see (inside a script) goes no further.
+  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha)) : [];
+  return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }

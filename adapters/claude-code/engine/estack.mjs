@@ -32371,13 +32371,13 @@ var init_handover = __esm({
 
 // engine/src/fingerprint.ts
 import { createHash } from "node:crypto";
-import { readFileSync as readFileSync5, statSync as statSync4 } from "node:fs";
-import { resolve as resolve6 } from "node:path";
+import { readFileSync as readFileSync5, statSync as statSync3 } from "node:fs";
+import { resolve as resolve5 } from "node:path";
 function readScripts(cwd, command) {
   return new Map(startedScripts(cwd, command).map((file2) => {
     try {
-      const path = resolve6(cwd, file2);
-      if (!statSync4(path).isFile()) return [file2, null];
+      const path = resolve5(cwd, file2);
+      if (!statSync3(path).isFile()) return [file2, null];
       const text2 = readFileSync5(path);
       return [file2, text2.subarray(0, 8e3).includes(0) ? COMPILED : createHash("sha256").update(text2).digest("hex")];
     } catch {
@@ -32386,19 +32386,22 @@ function readScripts(cwd, command) {
   }));
 }
 function isNew(e, s) {
+  const seen = writtenIn(e, "approved", s.file);
+  if (seen.has(printOf(s))) return false;
+  if (s.after !== void 0 && s.sha256 !== null) return true;
+  const now = s.after ?? s.sha256;
   const first = e.db.prepare(
     `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
      WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`
   ).get(s.file)?.sha;
-  const seen = new Set(e.db.prepare(
-    "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = 'approved' AND json_extract(s.value, '$.file') = ?"
-  ).all(s.file).map((r) => printOf(JSON.parse(r.script))));
-  if (seen.has(printOf(s))) return false;
-  if (s.after !== void 0 && s.sha256 !== null) return true;
-  const now = s.after ?? s.sha256;
   return first !== void 0 && now !== first && !(now !== null && seen.has(now));
 }
-var COMPILED, scriptsOf, printOf, newScripts, scriptChanged, named2;
+function newScriptsOn(e, sha) {
+  const row = e.db.prepare("SELECT payload_json p FROM evidence WHERE step = 'verify' AND kind = 'command' AND ok = 1 AND json_extract(payload_json, '$.head_sha') = ? ORDER BY id DESC LIMIT 1").get(sha);
+  const scripts = row === void 0 ? void 0 : JSON.parse(row.p).scripts;
+  return newScripts(e, scripts ?? []);
+}
+var COMPILED, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, named2, changedCheck, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
@@ -32409,9 +32412,14 @@ var init_fingerprint = __esm({
       return { file: file2, sha256, ...now === sha256 ? {} : { after: now } };
     });
     printOf = (s) => s.after === void 0 ? `${s.sha256}` : `${s.sha256} then ${s.after}`;
+    writtenIn = (e, kind, file2) => new Set(e.db.prepare(
+      "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = ? AND json_extract(s.value, '$.file') = ?"
+    ).all(kind, file2).map((r) => printOf(JSON.parse(r.script))));
     newScripts = (e, scripts) => scripts.filter((s) => isNew(e, s));
     scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
     named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
+    changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't seen that yet`;
+    unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
   }
 });
 
@@ -50748,7 +50756,7 @@ import { fileURLToPath } from "node:url";
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute5, join as join11, relative as relative5, resolve as resolve5, sep as sep3 } from "node:path";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute5, join as join11, relative as relative5, resolve as resolve6, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50808,6 +50816,7 @@ init_graph();
 init_handover();
 init_db();
 init_engine();
+init_fingerprint();
 
 // engine/src/hqhooks.ts
 init_handover();
@@ -50933,7 +50942,7 @@ function compactLines(ws, ev, deps) {
 
 // engine/src/mapfirst.ts
 init_graph();
-import { existsSync as existsSync11, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync11, statSync as statSync4 } from "node:fs";
 import { relative as relative4, sep as sep2 } from "node:path";
 init_tasks();
 init_types();
@@ -50953,7 +50962,7 @@ function preRead(e, ev) {
     const isRead = ev.tool_name === "Read";
     const abs = readPath(ev);
     if (abs === null) return null;
-    const top = runBounded(e, existsSync11(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
+    const top = runBounded(e, existsSync11(abs) && statSync4(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();
     if (workerSession) {
@@ -51030,7 +51039,7 @@ function consumeOverride(e, action, ref) {
   });
 }
 function resolveReal(cwd, p) {
-  const abs = resolve5(cwd, p);
+  const abs = resolve6(cwd, p);
   let d = abs;
   const rest = [];
   while (!existsSync12(d)) {
@@ -51110,10 +51119,10 @@ function preEdit(e, ev, noTask) {
   }
   return denyEdit(e, ev, worktree, rel, "no_task", noTask(worktree, rel));
 }
-function recordAsk(e, ev, taskId, action, command) {
+function recordAsk(e, ev, taskId, action, command, scripts = []) {
   const id = ev.tool_use_id;
   if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command, ...scripts.length ? { scripts } : {} });
 }
 function pushedBranch(e, cwd, command) {
   const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
@@ -51198,13 +51207,18 @@ function preBash(e, ev, parsed) {
 function pushGate(e, ev, command, v) {
   const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const ask = (taskId, why) => {
-    recordAsk(e, ev, taskId, v.action, command);
+  const ask = (taskId, why, scripts2 = []) => {
+    recordAsk(e, ev, taskId, v.action, command, scripts2);
     return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
+  };
+  const askAnyway = (taskId, why) => {
+    const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
+    const scripts2 = at.code === 0 ? newScriptsOn(e, at.stdout.trim()) : [];
+    return ask(taskId, scripts2.length ? `${changedCheck(scripts2)}; ${why}` : why, scripts2);
   };
   const denied = (reason, taskId, message) => {
     const found = findOverride(e, v.action);
-    if (found !== null) return ask(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
+    if (found !== null) return askAnyway(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
     logOnce(e, ev, "gate_denied", taskId, { action: v.action, command, reason });
     return deny(message);
   };
@@ -51218,7 +51232,7 @@ function pushGate(e, ev, command, v) {
   if (main2 !== null && kind === "branch" && branch === main2) {
     return denied("default_branch", null, pr ? `a PR from ${main2} is not opened; ${where}` : `${intoDefault(main2)}; ${where}`);
   }
-  if (kind === "tag") return ask(null, "pushes a tag; the owner must confirm");
+  if (kind === "tag") return askAnyway(null, "pushes a tag; the owner must confirm");
   if (kind === "delete") return ask(null, `deletes the remote branch ${dest ?? "named"}; the owner must confirm`);
   const r = pushReadiness(e, branch);
   const t = r.task;
@@ -51236,9 +51250,12 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
-  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
-  if (main2 === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
+  const scripts = newScriptsOn(e, sha), task = `for task #${t.id} "${t.title}":`;
+  const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
+  if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
+  if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);
+  if (main2 === null) return ask(t.id, `${task} ${passed}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`, scripts);
+  if (scripts.length) return ask(t.id, `${task} ${passed}, so the owner must confirm`, scripts);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -51451,7 +51468,7 @@ function postToolUse(e, ev) {
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;
   tx(e, () => {
     e.db.prepare("INSERT INTO approvals (task_id, action, command, decision, by, at) VALUES (?, ?, ?, 'approved', ?, ?)").run(row.task_id, p.action, p.command, by, e.now().toISOString());
-    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action });
+    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action, ...p.scripts ? { scripts: p.scripts } : {} });
   });
   return null;
 }
@@ -51774,6 +51791,7 @@ function ownerReleaseTask(e, input2, env) {
 }
 
 // engine/src/githooks.ts
+init_fingerprint();
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join13, resolve as resolve7 } from "node:path";
@@ -51926,7 +51944,9 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (r.verify === "skipped") return null;
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
-  return r.verify === "failed" ? failedVerify(r.task.id, localSha) : null;
+  if (r.verify === "failed") return failedVerify(r.task.id, localSha);
+  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha)) : [];
+  return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }
 
 // engine/src/cli.ts
