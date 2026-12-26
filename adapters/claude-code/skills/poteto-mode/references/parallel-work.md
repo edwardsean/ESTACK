@@ -17,6 +17,8 @@ In a repository that opted in, the engine makes the worktrees and holds the file
 9. **Bakeoffs.** Give every candidate the same `group`, so they can touch the same files without blocking each other. This holds only for siblings under the same feature. Once the winner is picked and merged, retire each loser with `withdraw_task`.
 10. **Retire a worker you no longer need.** Call `withdraw_task` with its id. It is cancelled, its holds are released, and its worktree is removed, or kept and reported when it has uncommitted changes. A worker already merged into the feature is refused: record its `merge` step instead. The owner's `estack cancel` on a feature cancels every planned, starting and open worker under it the same way.
 
+**The last check of a feature in parts.** Once every part is merged or withdrawn, the feature's own `verify` is the run that has to cover the feature as a whole, also when each part ran only its own tests. A part's `test` or `verify` never counts for the feature. When `test` and `verify` are the same command, the feature's `test` on the merged commit is that run, and `verify` counts it. A check that picks its tests by what changed runs only some of them here too, so the engine can't promise more than the output says. Look at what ran, and say in the PR what that was and where the rest runs.
+
 Outside an estack repository there is no engine to make worktrees, so pass `isolation: "worktree"` on the `Agent` call yourself.
 
 ## Work across repositories (HQ)

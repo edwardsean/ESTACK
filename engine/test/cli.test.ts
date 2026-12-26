@@ -64,7 +64,7 @@ describe("cli", () => {
       expect(r.err).toBe("");
       if (args.length === 2) {
         expect(JSON.parse(r.out)).toEqual({ ok: true, capabilities: ["hooks-main-checkout", "hooks-active-line", "auto-when-verified",
-          "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"] });
+          "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"] });
       } else expect(r.out).toContain("gate-events");
     }
     expect(existsSync(join(dir, ".estack"))).toBe(false);
@@ -266,27 +266,49 @@ describe("cli init and the code map", () => {
     expect(e.policy.code_map.exclude).toEqual(["dist/**", "vendor/**"]);
   });
 
-  const NOT_FOUND = 'code map off: Graphify not found. Install it with uv tool install "graphifyy>=0.9.121,<0.10", then add a code_map block to .estack/policy.yaml yourself (see /estack:setup) and run "estack map update".\n';
   const NOT_APPLIED = "policy.yaml already exists, so --code-map and --exclude were not applied; to change the code map, edit the code_map block in .estack/policy.yaml yourself.\n";
   const supportedGraphify = () => fakeExec({ graphify: { code: 0, stdout: "graphify 0.9.121\n" } });
 
-  test("init without Graphify turns the map off and says how to turn it on later", () => {
-    const dir = makeRepo();
-    const r = run(dir, ["init"]);
-    expect(r.status).toBe(0);
-    expect(openEngine(dir).policy.code_map.enabled).toBe(false);
-    expect(r.out).toContain(NOT_FOUND);
-    expect(r.out).not.toContain("re-run setup");
+  test("init without a word about the map leaves it off and says nothing about it, with and without Graphify", () => {
+    for (const exec of [undefined, supportedGraphify()]) {
+      const dir = makeRepo();
+      writeFakeGraph(dir, [{ id: "a", label: "a()", source_file: "src/a.ts", source_location: "L2" }], []);
+      for (const r of [run(dir, ["init"], {}, exec), run(dir, ["init"], {}, exec)]) {
+        expect(r.status).toBe(0);
+        expect(r.out).not.toMatch(/graphify|code map|map built/i);
+      }
+      expect(openEngine(dir).policy.code_map.enabled).toBe(false);
+      expect(policyOf(dir)).toContain("  enabled: false   # off unless you turn it on here\n");
+    }
   });
 
-  test("re-running init on a policy with no code_map, without Graphify, says how to turn the map on", () => {
+  test("a policy with no code_map stays as it is, and init says nothing about the map", () => {
     const dir = makeRepo();
     run(dir, ["init"]);
     const p = join(dir, ".estack", "policy.yaml");
     writeFileSync(p, policyOf(dir).replace(/^code_map:.*\n(?:  .*\n)+/m, ""));
-    const r = run(dir, ["init"]);
-    expect(r.out).toContain("already initialised\n");
-    expect(r.out).toContain(NOT_FOUND);
+    for (const r of [run(dir, ["init"]), run(dir, ["init"], {}, supportedGraphify())]) {
+      expect(r.out).toContain("already initialised\n");
+      expect(r.out).not.toMatch(/graphify|code map/i);
+    }
+  });
+
+  test("a repository that has the map on keeps it, and init run again there builds it", () => {
+    const dir = makeRepo();
+    run(dir, ["init"]);
+    const p = join(dir, ".estack", "policy.yaml");
+    writeFileSync(p, policyOf(dir).replace("enabled: false", "enabled: true"));
+    writeFakeGraph(dir, [{ id: "a", label: "a()", source_file: "src/a.ts", source_location: "L2" }], []);
+    const before = policyOf(dir), r = run(dir, ["init"], {}, supportedGraphify());
+    expect(policyOf(dir)).toBe(before);
+    expect(r.out).toMatch(/^map built for main: 1 entries, 1 files, \d+ms$/m);
+  });
+
+  test("no page tells anybody to install Graphify, or that the map comes by itself", () => {
+    for (const page of ["README.md", "core/skills/setup/SKILL.md", "core/README.md"]) {
+      const text = readFileSync(join(__dirname, "../..", page), "utf8");
+      expect(text, page).not.toMatch(/tool install|install[^.]{0,40}graphify|if graphify is installed|the map turns on when/i);
+    }
   });
 
   test("init on an existing policy applies neither --code-map nor --exclude, and says so", () => {
@@ -310,11 +332,11 @@ describe("cli init and the code map", () => {
     expect(run(dir, ["init"]).out).not.toContain("code map off");
   });
 
-  test("init with a supported Graphify turns the map on, builds it and prints folder shares", () => {
+  test("init --code-map on turns the map on, builds it and prints folder shares", () => {
     const dir = makeRepo();
     const n = (id: string, f: string) => ({ id, label: `${id}()`, source_file: f, source_location: "L2" });
     writeFakeGraph(dir, [n("a", "src/a.ts"), n("b", "src/orders/b.ts"), n("c", "lib/c.ts")], []);
-    const r = run(dir, ["init"], {}, supportedGraphify());
+    const r = run(dir, ["init", "--code-map", "on"], {}, supportedGraphify());
     expect(r.status).toBe(0);
     expect(openEngine(dir).policy.code_map.enabled).toBe(true);
     expect(r.out).toMatch(/^map built for main: 3 entries, 3 files, \d+ms$/m);
@@ -326,7 +348,7 @@ describe("cli init and the code map", () => {
   test("init turns its own new policy's map off when the first build fails", () => {
     const dir = makeRepo();
     const exec = fakeExec({ "graphify --version": { code: 0, stdout: "graphify 0.9.121\n" }, graphify: { code: 1, stderr: "boom" } });
-    const r = run(dir, ["init"], {}, exec);
+    const r = run(dir, ["init", "--code-map", "on"], {}, exec);
     expect(r.status).toBe(0);
     expect(openEngine(dir).policy.code_map.enabled).toBe(false);
     expect(r.out).toContain(`code map off: graphify exited 1: boom${OFF_LATER}`);
@@ -336,7 +358,7 @@ describe("cli init and the code map", () => {
   test("init turns its own new policy's map off when the first build maps no files", () => {
     const dir = makeRepo();
     writeFakeGraph(dir, [], []);
-    const r = run(dir, ["init", "--exclude", "dist/**"], {}, supportedGraphify());
+    const r = run(dir, ["init", "--code-map", "on", "--exclude", "dist/**"], {}, supportedGraphify());
     expect(r.status).toBe(0);
     expect(openEngine(dir).policy.code_map).toEqual({ enabled: false, exclude: ["dist/**"] });
     expect(r.out).toContain(`code map off: Graphify mapped no files${OFF_LATER}`);
@@ -361,7 +383,7 @@ describe("cli init and the code map", () => {
     writeFileSync(join(dir, "notes.md"), "notes\n");
     execFileSync("git", ["add", "-A"], { cwd: dir });
     execFileSync("git", ["commit", "-m", "docs"], { cwd: dir, stdio: "ignore" });
-    const r = run(dir, ["init"], {}, realExec);
+    const r = run(dir, ["init", "--code-map", "on"], {}, realExec);
     expect(r.status).toBe(0);
     expect(openEngine(dir).policy.code_map.enabled).toBe(false);
     expect(r.out).toMatch(/^code map off: graphify exited 1: /m);

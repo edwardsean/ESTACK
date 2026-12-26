@@ -8,12 +8,12 @@ import { runCheck } from "./checks";
 import { assertOwner, cancelTask, ownerAcceptOverlap, ownerAllowEdit, ownerRelease, ownerReleaseTask, recordOverride, skipStep } from "./owner";
 import { preCommit, prePush, installGitHooks, refusalKind } from "./githooks";
 import { afterCommit } from "./duplicates";
-import { defaultPolicyYaml, initRepo, loadPolicy } from "./policy";
+import { defaultPolicyYaml, initRepo } from "./policy";
 import { realExec, runningBundle, TOOL_TOKEN, type Exec } from "./exec";
 import { findRepo } from "./repo";
 import { pendingHandovers, savedIn, type SessionHandoverBody } from "./handover";
 import {
-  BUILD_TIMEOUT_MS, INSTALL_HINT, buildGraph, checkoutLabel, checkoutOf, folderShares, graphifyVersion, loadGraph, suggestExcludes, versionSupported,
+  BUILD_TIMEOUT_MS, buildGraph, checkoutLabel, checkoutOf, folderShares, graphifyVersion, loadGraph, suggestExcludes, versionSupported,
   type FolderShare,
 } from "./graph";
 import { activeClaims, keptWorktrees, strayWorktrees } from "./claims";
@@ -49,7 +49,7 @@ const USAGE = `usage: estack <command>
 `;
 
 /** What this engine supports (spec 17.8); a name is added when a feature the studio depends on lands. */
-const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
+const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"];
 
 class Usage extends Error {}
 
@@ -163,17 +163,7 @@ const shareLines = (folders: (FolderShare & { sub: FolderShare[] })[]): string =
   folders.map((f) => `  ${f.folder} ${f.percent}%\n` + f.sub.map((s) => `    ${s.folder} ${s.percent}%\n`).join("")).join("");
 
 const MAP_OFF = "the code map is off (code_map.enabled is false in .estack/policy.yaml)\n";
-const NOT_FOUND = `code map off: Graphify not found. Install it with ${INSTALL_HINT}, then add a code_map block to .estack/policy.yaml yourself (see /estack:setup) and run "estack map update".\n`;
 const NOT_APPLIED = "policy.yaml already exists, so --code-map and --exclude were not applied; to change the code map, edit the code_map block in .estack/policy.yaml yourself.\n";
-
-/** Whether the policy on disk turns the map on; false when it can't be read. */
-function mapEnabled(cwd: string): boolean {
-  try {
-    return loadPolicy(findRepo(cwd)).code_map.enabled;
-  } catch {
-    return false;
-  }
-}
 
 function mapStatus(e: Engine, json: boolean, out: (s: string) => void): void {
   const version = graphifyVersion(e);
@@ -213,9 +203,10 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const exec = io.exec ?? realExec;
       const v = opt["code-map"] === "off" ? null : graphifyVersion({ exec, cwd: io.cwd });
       const supported = v !== null && versionSupported(v);
-      const mapOn = opt["code-map"] === "on" || (opt["code-map"] === undefined && supported);
+      // A new policy has the map only when somebody asks for it. One that has it on already gets it built.
+      const asked = opt["code-map"] === "on", mapOn = asked || (opt["code-map"] === undefined && supported);
       const exclude = (opt.exclude ?? "").split(",").map((g) => g.trim()).filter(Boolean);
-      const { created } = initRepo(io.cwd, { codeMap: mapOn, exclude });
+      const { created } = initRepo(io.cwd, { codeMap: asked, exclude });
       // Init never rewrites an existing policy: it is protected, so changing it is the owner's edit.
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
@@ -228,7 +219,6 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
         else io.out(`installed git hooks: ${h.installed.join(", ")}\n`);
         if (h.chained.length) io.out(`chained existing hooks: ${h.chained.join(", ")}\n`);
       }
-      if (opt["code-map"] === undefined && !supported && (fresh || !mapEnabled(io.cwd))) io.out(NOT_FOUND);
       if (mapOn) {
         const e = openEngine(io.cwd, { exec });
         try {
@@ -349,7 +339,7 @@ function dispatch(cmd: string, rest: string[], io: Io): number {
       const step = need(opt, "step");
       const timeout_ms = opt.timeout !== undefined ? num(opt.timeout, "--timeout") * 1000 : undefined;
       const r = runCheck(openEngine(io.cwd), { task_id, step, actor: CLI_ACTOR, timeout_ms });
-      io.out(`${r.ok ? (r.flaky ? "ok, flaky" : "ok") : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)\n`);
+      io.out(`${r.ok ? (r.flaky ? "ok, flaky" : "ok") : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms === null ? "not run again" : `${r.duration_ms}ms`})\n`);
       if (r.output_tail) io.out(r.output_tail.endsWith("\n") ? r.output_tail : r.output_tail + "\n");
       if (r.note) io.out(r.note + "\n");
       return r.ok ? 0 : 3;

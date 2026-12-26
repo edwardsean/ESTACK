@@ -97,8 +97,8 @@ export function listOpen(e: Engine): TaskView[] {
 export const EVIDENCE_TIMEOUT_MS = 30_000;
 
 /** Run git/gh with the evidence timeout; a timeout is BAD_EVIDENCE. */
-/** Git calls made from Claude Code hooks and git hooks must finish well inside the 10 s hook timeout. */
-export const HOOK_GIT_TIMEOUT_MS = 5_000;
+/** One git call made from a Claude Code hook or a git hook. A hook has 120 s for all of its calls (core/hooks/hooks.json), and a push makes seven. */
+export const HOOK_GIT_TIMEOUT_MS = 20_000;
 
 export function runBounded(e: Engine, cwd: string, file: string, args: string[], timeoutMs = EVIDENCE_TIMEOUT_MS): ExecResult {
   const r = e.exec.run(file, args, { cwd, timeoutMs });

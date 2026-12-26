@@ -29,9 +29,7 @@ Inside a Claude Code session:
 /estack:setup-models          # pick a model and effort for each seat, once
 ```
 
-You need Node 22.5 or newer (the engine uses `node:sqlite`). The code map
-needs [Graphify](https://github.com/Graphify-Labs/graphify), which is optional:
-`uv tool install "graphifyy>=0.9.121,<0.10"`.
+You need Node 22.5 or newer (the engine uses `node:sqlite`).
 
 In a repository where you want the engine and its guards (plus the knowledge
 index and governance policy), run once:
@@ -119,15 +117,15 @@ your approval, and nothing reaches the default branch without a PR. Workers neve
 push. In a repo that didn't opt
 in, the hooks do nothing. See [Engine](#engine) and [Hooks](#hooks).
 
-**The code map.** If Graphify is installed, `/estack:setup` builds a map of
-your code's files, functions and who calls what. An agent that starts a task
-with an `area` gets that part of the map, and `find_existing`, `context_for` and
-`who_uses` search it, so a reuse check rests on a real search. A copy of existing
+**The code map.** Off, unless you turn it on: `code_map.enabled: true` in
+`.estack/policy.yaml`, then `estack map update`. It is a map of your code's
+files, functions and who calls what, made with
+[Graphify](https://github.com/Graphify-Labs/graphify). With it on, an agent that
+starts a task with an `area` gets that part of the map, and `find_existing`,
+`context_for` and `who_uses` search it, so a reuse check rests on a real search. A copy of existing
 code that slips in holds back verify until it is removed or a reviewer dismisses
 it. The map leaves out `.estack/` and anything in `code_map.exclude` in the
-policy (setup suggests build output, vendored and generated code). To turn it
-off, set up with `--code-map off` or set `code_map.enabled: false` in
-`.estack/policy.yaml`.
+policy (`estack map suggest` proposes build output, vendored and generated code).
 
 **24 principles.** Short rules the agent cites when they change a decision: fix
 root causes, prove it works, subtract before you add, make illegal states
@@ -249,6 +247,12 @@ Every hook goes through `hooks/scripts/estack-hook.sh`, which runs the bundled e
 `git_push` (which covers `gh pr create`) sits under `actions.auto_when_verified` in the policy `estack init` writes. A policy that keeps it under `ask` asks on a verified push instead, and still denies a changed commit and a push into the default branch. Only a command that sends that one branch, under its own name and without forcing, runs on its own: a second refspec or push, `--tags`, `--follow-tags`, `--all`, `--mirror` or `--prune`, a force (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec) or a remote branch of another name (`feat/x:production`) makes it ask, and so does a repository with no default branch to check against. A code task (one with a `pr` step) does not start in such a repository: set it with `git remote set-head origin --auto`, or create `main`. While a task is open, `run_check` with `verify` can run again after new commits; a passing run records the new commit, and a failing one leaves the step done but stops a push of the commit it failed on until a newer run passes there. Verify refuses to run while tracked files have uncommitted changes or git lists an untracked file it does not ignore (files under `.estack/` aside), since it records the commit it tested and a push would leave those out. The first failed verify on a commit is run once more, unless it timed out or changed the checkout; a pass after a failure on the same commit is recorded as `flaky`, with both runs kept. The `pre-push` hook checks the commit sent to every branch, whether the push names a branch, `HEAD` or a commit, and refuses an agent push of a local branch into a remote branch of another name, whether a refspec or the branch's upstream config names it. Follow-up work on an open PR (review comments, CI fixes) is a new task on the same branch, with its own verify.
 
 **Changed checks.** When the branch changes CI, test configuration, a `package.json` script or a file the policy's commands run, or weakens its tests, a passing verify lists each file, and `complete_step` refuses the `pr` step until the PR has a `## Checks changed` section naming them. Weakened means a test file that is deleted or no longer named as one, fewer tests, fewer assertions, or more skipped or focused tests. The engine compares each test file before and after without its comments, so a test that is commented out counts as gone. It knows the usual ways to skip: `.skip`, `.only` or `.todo` on a test or a suite, `xit`, a `{ skip: true }` option, `t.skip()`, `@pytest.mark.skip`, `t.Skip()`, `@Disabled`, `#[ignore]`. A changed expected value is not caught, and the section's reasons are for you to judge.
+
+**What a passed check stands for.** The commit it began and ended with. When the branch moves on while verify runs, the pass counts for neither commit. Files that change meanwhile are counted and told, and refuse nothing. The result quotes the lines in which the run itself says how many tests ran, failed or were left out, and says so when the output gives no number: a check that picks its tests by what changed proves no more than that. When `test` and `verify` are the same command, a test that passed on exactly this commit stands for verify, so the same check doesn't run twice.
+
+**A check script that was changed.** Often the check is a script that git doesn't know, such as `.estack/verify.sh`, and one shell line could empty it. Each run writes down the content of the scripts its command starts, as it finds them in the task's own folder. When one isn't the content you know, or the policy has another command for `verify`, the result says so, and a push of that commit asks you first and names the file, also under a policy that lets a verified push run. Your yes counts for exactly that content, so you are asked once. What such a script calls by itself is not seen, and neither is what stands behind `npm test`.
+
+**How long a check may take.** 10 minutes, or up to 2 hours with `timeout_sec`; a run that is cut off says by which limit. A longer one runs in your terminal: `estack run --task <id> --step verify --timeout <seconds>`.
 
 **Review.** When the branch changes code, a passing verify adds a `review` step to a task whose type has none, and the task does not close without it. The review comes from an agent that had no hand in the change: not the session that runs the task, and not an agent that edited or committed in its worktree, in this task, in an earlier one on the branch, or as a worker on a part of it. The reviewer notes the commit before it starts reading, names it, and says what it checked. An approval covers exactly that commit. When code changed since, the approval is recorded and the step stays open for the rest. `changes` is a normal result, not an error: it is taken for as long as the task is open, and it opens the step again after an approval. Until a reviewer approves after it, every changed file counts as unreviewed, so what was asked for can't get lost. Approvals count for the branch, so follow-up work is reviewed on its own. When code is taken back and nothing is left to review, the step closes again, and one the engine added goes away.
 

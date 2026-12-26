@@ -17,8 +17,8 @@ Your brief gives your task id and your worktree path. Work only there. The engin
 - The orchestrator has already recorded your first step (`plan` or `reproduce`). Record the steps after it.
 - Search before you write: call `context_for` on your area and `find_existing` for what you are about to build. Then record `reuse_check` with `complete_step`.
 - Record each commit you make as the evidence for your `implement` or `fix` step.
-- Run `run_check` with step `test` before you report.
-- A `quick` task (steps `verify`, `pr`) has no `reuse_check` or `test` step: run only focused tests while you work, and leave the full check to `run_check` with step `verify`.
+- Run `run_check` with step `test` before you report. A check that takes longer than 10 minutes needs `timeout_sec`, up to 7200.
+- A `quick` task (steps `verify`, `pr`) has no `reuse_check` or `test` step: run only focused tests while you work, and leave the project's check to `run_check` with step `verify`.
 - A verifier or reviewer seat runs `run_check` with step `verify` and records `review`. Before you read anything, note the commit with `git -C <worktree> rev-parse HEAD`, and name it in the evidence: `{kind: "review", verdict: "approve" | "changes", commit, findings}`. An approval covers exactly that commit. `changes` is a normal result, not an error.
 - Once you edit or commit in a task's worktree, you had a hand in the change, and the engine refuses your review of it.
 - The orchestrator records `plan`, `merge` and `pr`. Never push.

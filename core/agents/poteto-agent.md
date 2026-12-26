@@ -5,6 +5,8 @@ model: opus
 effort: high
 color: yellow
 disallowedTools: [AskUserQuestion]
+experimental:
+  cacheTtl: 1h
 ---
 # Poteto subagent
 

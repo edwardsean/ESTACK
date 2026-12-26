@@ -58,7 +58,7 @@ function summarize(ev: Evidence): string {
   const p = ev.payload as Record<string, unknown>;
   switch (ev.kind) {
     case "commit": return String(p.sha ?? "").slice(0, 7);
-    case "command": return p.timed_out ? `${p.command} timed out` : `${p.command} exit ${p.exit_code}`;
+    case "command": return p.timed_out ? `${p.command} timed out` : p.printed_too_much ? `${p.command} printed too much` : `${p.command} exit ${p.exit_code}`;
     case "pr": return String(p.url ?? "");
     case "review": return `${p.verdict} by ${ev.recorded_by}`;
     default: return String(p.text ?? "").replace(/\s+/g, " ").slice(0, 120);

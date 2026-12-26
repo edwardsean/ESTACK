@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Policy } from "./policy";
 import { SETTINGS, folded } from "./settings";
 
@@ -475,12 +475,12 @@ function runAt(words: string[], at: number): number {
 }
 
 /**
- * Whether an interpreter's arguments make it run a string or its input rather than a script. Its options are read up to
- * the first positional (the script, whose arguments are its own): a flag that runs code (`-c`, `-e`, `-pe`, `--eval`,
- * per INTERPRETERS) or `-`; then `eval` (deno, bun) or the script `/dev/stdin`. With no script, it runs its input when
- * that is a pipe (`piped`), a here-document or `<`, or when it is given nothing at all.
+ * What an interpreter's arguments make it run: a string or its input (`code`), or else the script they name. Its options are
+ * read up to the first positional (the script, whose arguments are its own): a flag that runs code (`-c`, `-e`, `-pe`,
+ * `--eval`, per INTERPRETERS) or `-`; then `eval` (deno, bun) or the script `/dev/stdin`. With no script, it runs its input
+ * when that is a pipe (`piped`), a here-document or `<`, or when it is given nothing at all.
  */
-function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): boolean {
+function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): { code: boolean; script: string | null } {
   let input = piped;
   for (let k = 0; k < args.length; k++) {
     const w = args[k];
@@ -490,7 +490,7 @@ function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): boo
       if (/^\d*[<>]+$/.test(w)) k++;   // a bare operator takes the next word
       continue;
     }
-    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w === "-" || LONG_RUNS.test(w)) return { code: true, script: null };
     if (w.startsWith("--")) {
       if (LONG_VALUES.has(w)) k++;
       continue;
@@ -498,10 +498,10 @@ function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): boo
     if (w.startsWith("-")) {
       for (let j = 1; j < w.length; j++) {
         const f = w[j];
-        if (spec.runs.includes(f)) return true;
+        if (spec.runs.includes(f)) return { code: true, script: null };
         if (spec.values.includes(f)) {
           if (j === w.length - 1) k++;   // the value is the next word
-          if (spec.ends?.includes(f)) return false;
+          if (spec.ends?.includes(f)) return { code: false, script: null };
           break;
         }
         if (spec.joined?.includes(f)) break;
@@ -510,10 +510,13 @@ function interpreterRuns(spec: Interpreter, args: string[], piped: boolean): boo
       continue;
     }
     if (spec.skip?.includes(w)) continue;
-    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
+    return { code: ["eval", "/dev/stdin", "/dev/fd/0"].includes(w), script: w };
   }
-  return input || args.length === 0;
+  return { code: input || args.length === 0, script: null };
 }
+
+/** The interpreter a word names, or undefined. */
+const interpreterOf = (word: string | undefined): Interpreter | undefined => INTERPRETERS.find((i) => i.name.test(basename(word ?? "")));
 
 /**
  * What in a part may run text as code, or undefined: a shell or `eval` anywhere in it; and when the part names a
@@ -527,12 +530,12 @@ function runnerOf(words: string[], at: number, program: boolean, piped: boolean)
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  const spec = interpreterOf(w);
   if (basename(w) === "ssh") {
     // Whatever it runs remotely, its input is code it may run: a pipe, `<` or a here-document.
     return piped || sshCall(words, run).input ? w : undefined;
   }
-  return /^[$`]/.test(w) || (spec !== undefined && interpreterRuns(spec, words.slice(run + 1), piped)) ? w : undefined;
+  return /^[$`]/.test(w) || (spec !== undefined && interpreterRuns(spec, words.slice(run + 1), piped).code) ? w : undefined;
 }
 
 /**
@@ -775,6 +778,65 @@ export function setupTarget(cwd: string, command: string): SetupTarget | null {
   return setupTargets(shellSegments(cwd, command))[0] ?? null;
 }
 
+// ---- The scripts a check starts.
+
+/** Where installed tools lie, and where a build writes: what is there changes with an update or with the work, and nobody wrote it. No build writes a shell script. */
+const INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//, BUILT = /(?:^|\/)(?:dist|build|out|target)\/(?!.*\.(?:ba|z)?sh$)/;
+/** Settings that a command reads in (`source .env`). A worktree can have its own. */
+const SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
+/** The endings of a script. A program elsewhere on the disk without one is an installed tool. */
+const SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
+
+/** The script a part starts, as the part names it, or null. `words` begin with its program, and `cwd` is where the command runs. */
+function startedBy(words: string[], cwd: string): string | null {
+  const [program = "", ...args] = words, name = basename(program);
+  const input = args.findIndex((w) => /^0?<(?!<)/.test(w)), read = input < 0 ? null : args[input].replace(/^0?</, "") || (args[input + 1] ?? null);
+  if (name === "source" || program === ".") return args[0] ?? null;
+  if (SHELL.test(program)) {
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k], option = shellOption(program, w);
+      if (/^\d*[<>]/.test(w)) { if (/^\d*[<>]+$/.test(w)) k++; }
+      else if (option.string) return null;   // its parts are read by themselves
+      else if (option.value) k++;
+      else if (!/^[-+]/.test(w)) return w;
+    }
+    return read;
+  }
+  const spec = interpreterOf(program) ?? (/^(?:tsx|ts-node)$/.test(name) ? interpreterOf("node") : undefined);
+  if (spec !== undefined) {
+    if (args.includes("--test")) return null;   // what follows are tests
+    const { code, script } = interpreterRuns(spec, args, false);
+    // `bun run check` names a script of the package, `node test` a folder.
+    return script !== null && !code ? (/[./]/.test(script) ? script : null) : read;
+  }
+  return program.includes("/") && (!isAbsolute(program) || program.startsWith(`${cwd}/`) || SCRIPT_END.test(program)) ? program : null;
+}
+
+/** Two substitutions whose answer is known: the folder a part runs in, and the top of the checkout, where the command begins. */
+const HERE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, TOP = /\$\(\s*git rev-parse --show-toplevel\s*\)|`\s*git rev-parse --show-toplevel\s*`/g;
+
+/**
+ * The scripts a command starts by itself, in their order and each once, as a path from `cwd`, the top of a checkout (one outside
+ * of it as it stands): what a shell or an interpreter is given or reads, what `source` reads, and a program named by its path.
+ * Not what a script starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build
+ * writes, settings that are read in, what sets the shell up from outside the checkout, or anything on another machine. A name
+ * with another variable or substitution in it stands as it is, and nobody can read it.
+ */
+export function startedScripts(cwd: string, command: string): string[] {
+  const out = new Set<string>();
+  for (const s of readCommand(parseCommand(cwd, command.replace(HERE, () => "${PWD}").replace(TOP, () => cwd))).segments) {
+    const words = launched(s.words) ?? s.words.slice(programOf(s.words)), file = s.cd || s.remote ? null : startedBy(words, cwd);
+    if (file === null) continue;
+    // One in the checkout goes by its name from there, however the command spells it: each task has a folder of its own.
+    const from = relative(cwd, resolve(s.dir, file)), outside = from.startsWith("../"), path = isAbsolute(file) && outside ? file : from;
+    if (INSTALLED.test(path) || SETTINGS_FILE.test(path) || (!isAbsolute(path) && BUILT.test(path))) continue;
+    // What is read in from elsewhere sets the shell up, as `source ~/.nvm/nvm.sh` does: it changes with an update.
+    if (/^(?:source|\.)$/.test(words[0]) && (outside || /^[$`]/.test(file))) continue;
+    out.add(path);
+  }
+  return [...out];
+}
+
 // ---- The command gate reads each command's own words, not its text (spec 17.7).
 
 /** Where the program a part runs is: past shell keywords, assignments, `builtin`, `command` and wrappers (WRAPPERS). */
@@ -800,6 +862,14 @@ const MAX_DEPTH = 4;
 const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
 /** Shell options that take the next word as their value. */
 const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+/** bash's long options that look like short ones when they have one dash, as bash takes them too. */
+const BASH_LONG = /^-(?=(?:login|posix|noprofile|noediting|verbose|norc|restricted|protected|rcfile|init-file)$)/;
+/** What an option tells a shell: the command comes as a string (`-c`), and the next word is its value (`-o`, also as one among others: `-euo pipefail`). */
+function shellOption(program: string, word: string): { string: boolean; value: boolean } {
+  const bash = /(^|\/)(?:ba|da)?sh$/.test(program), w = bash ? word.replace(BASH_LONG, "--") : word;
+  // zsh and ksh take the name from the same word when it goes on: `-euopipefail`.
+  return { string: /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w), value: SHELL_VALUES.has(w) || (bash ? /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/ : /^[-+][a-zA-Z]*[oO]$/).test(w) };
+}
 
 /**
  * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
@@ -826,9 +896,10 @@ function runString(s: Segment): { string: string; remote?: boolean } | "followed
     const w = words[k];
     if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
     if (/^\d*<</.test(w)) return "followed";
-    if (SHELL_VALUES.has(w)) k++;
-    else if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
-    else return c ? { string: w } : "unfollowed";
+    if (!/^[-+]/.test(w)) return c ? { string: w } : "unfollowed";
+    const option = shellOption(program, w);
+    c ||= option.string;
+    if (option.value) k++;
   }
   return "unfollowed";
 }

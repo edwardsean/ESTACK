@@ -1569,3 +1569,20 @@ A first version reviewed only a list of risky folders, to save cost. The owner c
 An independent review before the merge found ways round the first version: an author could approve its own change, an approval counted for commits nobody had read, and a folder in `review_paths` turned the review off. The rules above are the repaired ones.
 
 Not covered: a reviewer that approves without care, or names a commit it did not read. It runs on the same vendor's models as the author.
+
+## 23. A pass means this commit, with this check (amendment 10)
+
+*Added 2026-12-26, after an audit of the harness. It adds to sections 19 and 20.*
+
+One shell line could empty a check that git doesn't know, such as `.estack/verify.sh`, and nobody was told. A commit made while `verify` ran left a pass on the commit before it. The sum "412 passed" was pushed out of the answer by warnings, and the answer of a check of 40 minutes was lost.
+
+- **A pass belongs to the commit it began and ended with.** When the branch moves on meanwhile, the row stays a pass and has no commit. Files that change meanwhile are counted and told, and refuse nothing.
+- **A check has a fingerprint:** its command, and the content of each script the command starts, read in the task's own folder before and after the run. Another content than the owner knows is marked in every row until the owner says yes to a push whose question names it. It is compared with what the owner knows and not with the row before, or a `test`, a part or the engine's own second run would use the change up.
+- **The answer quotes what the output says about what ran**, also beside a pass, and says when the output gives no number. The end of both outputs is kept.
+- **The same check runs once on one commit.** A `test` with the command of `verify`, on exactly that commit, counts as it. Asked for again, `verify` runs.
+- **Of two runs at once each leaves its row**, and the newest decides: a failure that comes after a pass takes it back.
+- **The last `verify` of a feature in parts** says that it has to cover the feature as a whole. The engine has one command, so it can't say that it did.
+- **Time.** A tool call may stay silent for 4.5 hours, since a check may take 2 hours and a failed `verify` runs twice. A hook has 120 seconds in place of 10, and one git call in it 20 in place of 5: with a git that needs 12 seconds, the question at a push takes 85.
+- **The code map is off** in a new policy, also where Graphify is installed.
+
+Not covered: what a script calls in turn, what stands behind `npm test`, files that git ignores, and a check that was empty before its first run was written down. After a no, the git hook can't tell a push hidden in a script from the one the owner was asked about.

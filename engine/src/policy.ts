@@ -101,7 +101,7 @@ commands:                 # the engine runs these itself for test and verify (se
 claims:                   # files that parallel tasks may all edit; never held (lockfiles and the like)
   exempt: ${JSON.stringify(DEFAULT_CLAIMS_EXEMPT)}
 code_map:                 # Graphify code map (section 9 of the design)
-  enabled: ${opts.codeMap}   # false when Graphify is missing or finds no supported language
+  enabled: ${opts.codeMap}   # off unless you turn it on here
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use

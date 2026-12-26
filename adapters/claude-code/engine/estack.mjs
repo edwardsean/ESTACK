@@ -162,12 +162,13 @@ INSERT OR REPLACE INTO meta (key, value) VALUES ('reader_version', '1');
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 function toResult(r, started) {
-  const timedOut = r.error?.code === "ETIMEDOUT";
+  const why = r.error?.code, timedOut = why === "ETIMEDOUT";
   return {
     code: timedOut ? null : r.status,
     stdout: r.stdout?.toString() ?? "",
     stderr: r.stderr?.toString() ?? (r.error && !timedOut ? r.error.message : ""),
     timedOut,
+    ...why === "ENOBUFS" ? { tooLong: true } : {},
     durationMs: Date.now() - started
   };
 }
@@ -187,12 +188,12 @@ var init_exec = __esm({
         const env = { ...process.env, LC_ALL: "C", ...extra };
         return toResult(spawnSync(file2, args, { cwd, env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER }), t);
       },
-      // The command gets its own process group, so a timeout kills everything it started, not only the shell.
+      // The command gets its own process group, so a limit that cuts it off kills everything it started, not only the shell.
       shell(command, { cwd, timeoutMs }) {
         const t = Date.now();
         const opts = { cwd, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, detached: true };
         const r = spawnSync("/bin/sh", ["-c", command], opts);
-        if (r.pid && r.error?.code === "ETIMEDOUT") {
+        if (r.pid && ["ETIMEDOUT", "ENOBUFS"].includes(r.error?.code ?? "")) {
           try {
             process.kill(-r.pid, "SIGKILL");
           } catch {
@@ -212,14 +213,14 @@ var require_identity = __commonJS({
     var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias");
     var DOC = /* @__PURE__ */ Symbol.for("yaml.document");
     var MAP = /* @__PURE__ */ Symbol.for("yaml.map");
-    var PAIR = /* @__PURE__ */ Symbol.for("yaml.pair");
+    var PAIR2 = /* @__PURE__ */ Symbol.for("yaml.pair");
     var SCALAR = /* @__PURE__ */ Symbol.for("yaml.scalar");
     var SEQ = /* @__PURE__ */ Symbol.for("yaml.seq");
     var NODE_TYPE = /* @__PURE__ */ Symbol.for("yaml.node.type");
     var isAlias = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === ALIAS;
     var isDocument = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === DOC;
     var isMap = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === MAP;
-    var isPair = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === PAIR;
+    var isPair = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === PAIR2;
     var isScalar = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === SCALAR;
     var isSeq = (node2) => !!node2 && typeof node2 === "object" && node2[NODE_TYPE] === SEQ;
     function isCollection(node2) {
@@ -247,7 +248,7 @@ var require_identity = __commonJS({
     exports.DOC = DOC;
     exports.MAP = MAP;
     exports.NODE_TYPE = NODE_TYPE;
-    exports.PAIR = PAIR;
+    exports.PAIR = PAIR2;
     exports.SCALAR = SCALAR;
     exports.SEQ = SEQ;
     exports.hasAnchor = hasAnchor;
@@ -12072,7 +12073,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve9) {
+function isRecursive(inst, stack, resolve10) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -12082,7 +12083,7 @@ function isRecursive(inst, stack, resolve9) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve9);
+      const answer = isRecursive(child, stack, resolve10);
       if (answer > result)
         result = answer;
     }
@@ -12093,7 +12094,7 @@ function isRecursive(inst, stack, resolve9) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve9) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve10) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -12157,7 +12158,7 @@ function isRecursive(inst, stack, resolve9) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve9 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve10 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -27991,7 +27992,7 @@ var init_settings = __esm({
 // engine/src/match.ts
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve as resolve2 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolve2 } from "node:path";
 function pathGlob(glob, ignoreCase = false) {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
@@ -28302,7 +28303,7 @@ function interpreterRuns(spec, args, piped) {
       if (/^\d*[<>]+$/.test(w)) k++;
       continue;
     }
-    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w === "-" || LONG_RUNS.test(w)) return { code: true, script: null };
     if (w.startsWith("--")) {
       if (LONG_VALUES.has(w)) k++;
       continue;
@@ -28310,10 +28311,10 @@ function interpreterRuns(spec, args, piped) {
     if (w.startsWith("-")) {
       for (let j = 1; j < w.length; j++) {
         const f = w[j];
-        if (spec.runs.includes(f)) return true;
+        if (spec.runs.includes(f)) return { code: true, script: null };
         if (spec.values.includes(f)) {
           if (j === w.length - 1) k++;
-          if (spec.ends?.includes(f)) return false;
+          if (spec.ends?.includes(f)) return { code: false, script: null };
           break;
         }
         if (spec.joined?.includes(f)) break;
@@ -28322,9 +28323,9 @@ function interpreterRuns(spec, args, piped) {
       continue;
     }
     if (spec.skip?.includes(w)) continue;
-    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
+    return { code: ["eval", "/dev/stdin", "/dev/fd/0"].includes(w), script: w };
   }
-  return input2 || args.length === 0;
+  return { code: input2 || args.length === 0, script: null };
 }
 function runnerOf(words, at, program, piped) {
   const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
@@ -28332,11 +28333,11 @@ function runnerOf(words, at, program, piped) {
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  const spec = interpreterOf(w);
   if (basename(w) === "ssh") {
     return piped || sshCall(words, run).input ? w : void 0;
   }
-  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
+  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped).code ? w : void 0;
 }
 function sshCall(words, run) {
   let k = run + 1;
@@ -28442,10 +28443,10 @@ function parseCommand(cwd, command, bodies = false) {
       shell = true;
     }
     let dir = here;
-    const named2 = program === "env" ? envDir(words.slice(at + 1)) : void 0;
-    if (named2 !== void 0) {
+    const named3 = program === "env" ? envDir(words.slice(at + 1)) : void 0;
+    if (named3 !== void 0) {
       note("env -C");
-      dir = folder(here, named2, "env -C");
+      dir = folder(here, named3, "env -C");
     }
     let git3 = dir;
     const g = words.findIndex((w) => /(^|\/)git$/.test(w));
@@ -28488,8 +28489,8 @@ function setupTargets(segments) {
     if (cd || i < 0) continue;
     if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
     else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
-      const named2 = positionals(words.slice(i + 3))[0];
-      out.push({ kind: "workspace_init", folder: named2 === void 0 ? dir : resolve2(dir, named2) });
+      const named3 = positionals(words.slice(i + 3))[0];
+      out.push({ kind: "workspace_init", folder: named3 === void 0 ? dir : resolve2(dir, named3) });
     }
   }
   return out;
@@ -28515,12 +28516,47 @@ function gitInits(segments) {
       if (INIT_VALUE_OPTS.has(words[k])) k++;
       else args.push(words[k]);
     }
-    const named2 = positionals(args)[0];
-    const plain = unfollowed === null && ![named2 ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
-    const folders = [named2 === void 0 ? dir : resolve2(dir, named2), ...gitDirs.map((d) => resolve2(dir, d))];
+    const named3 = positionals(args)[0];
+    const plain = unfollowed === null && ![named3 ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
+    const folders = [named3 === void 0 ? dir : resolve2(dir, named3), ...gitDirs.map((d) => resolve2(dir, d))];
     out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname(f)] : [f]), followed: plain });
   }
   return out;
+}
+function startedBy(words, cwd) {
+  const [program = "", ...args] = words, name = basename(program);
+  const input2 = args.findIndex((w) => /^0?<(?!<)/.test(w)), read = input2 < 0 ? null : args[input2].replace(/^0?</, "") || (args[input2 + 1] ?? null);
+  if (name === "source" || program === ".") return args[0] ?? null;
+  if (SHELL.test(program)) {
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k], option = shellOption(program, w);
+      if (/^\d*[<>]/.test(w)) {
+        if (/^\d*[<>]+$/.test(w)) k++;
+      } else if (option.string) return null;
+      else if (option.value) k++;
+      else if (!/^[-+]/.test(w)) return w;
+    }
+    return read;
+  }
+  const spec = interpreterOf(program) ?? (/^(?:tsx|ts-node)$/.test(name) ? interpreterOf("node") : void 0);
+  if (spec !== void 0) {
+    if (args.includes("--test")) return null;
+    const { code, script: script2 } = interpreterRuns(spec, args, false);
+    return script2 !== null && !code ? /[./]/.test(script2) ? script2 : null : read;
+  }
+  return program.includes("/") && (!isAbsolute(program) || program.startsWith(`${cwd}/`) || SCRIPT_END.test(program)) ? program : null;
+}
+function startedScripts(cwd, command) {
+  const out = /* @__PURE__ */ new Set();
+  for (const s of readCommand(parseCommand(cwd, command.replace(HERE, () => "${PWD}").replace(TOP, () => cwd))).segments) {
+    const words = launched(s.words) ?? s.words.slice(programOf(s.words)), file2 = s.cd || s.remote ? null : startedBy(words, cwd);
+    if (file2 === null) continue;
+    const from = relative(cwd, resolve2(s.dir, file2)), outside = from.startsWith("../"), path = isAbsolute(file2) && outside ? file2 : from;
+    if (INSTALLED.test(path) || SETTINGS_FILE.test(path) || !isAbsolute(path) && BUILT.test(path)) continue;
+    if (/^(?:source|\.)$/.test(words[0]) && (outside || /^[$`]/.test(file2))) continue;
+    out.add(path);
+  }
+  return [...out];
 }
 function programOf(words) {
   return runAt(words, programAt(words));
@@ -28531,6 +28567,10 @@ function gitCall(words) {
   let i = g + 1;
   for (; i < words.length && words[i].startsWith("-"); i++) if (GIT_VALUE_OPTS.has(words[i])) i++;
   return { globals: words.slice(g + 1, i), sub: words[i], args: words.slice(i + 1) };
+}
+function shellOption(program, word) {
+  const bash = /(^|\/)(?:ba|da)?sh$/.test(program), w = bash ? word.replace(BASH_LONG, "--") : word;
+  return { string: /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w), value: SHELL_VALUES.has(w) || (bash ? /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/ : /^[-+][a-zA-Z]*[oO]$/).test(w) };
 }
 function runString(s) {
   const { words } = s;
@@ -28551,9 +28591,10 @@ function runString(s) {
     const w = words[k];
     if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
     if (/^\d*<</.test(w)) return "followed";
-    if (SHELL_VALUES.has(w)) k++;
-    else if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
-    else return c ? { string: w } : "unfollowed";
+    if (!/^[-+]/.test(w)) return c ? { string: w } : "unfollowed";
+    const option = shellOption(program, w);
+    c ||= option.string;
+    if (option.value) k++;
   }
   return "unfollowed";
 }
@@ -28797,8 +28838,8 @@ function readOnly(form) {
 function partsOf(r) {
   return r.segments.filter((s) => !s.cd).map((s) => {
     const forms = commandForms(s.words);
-    const written = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
-    const all = [...written, ...written.map(plainForm).filter((f) => f !== null)];
+    const written2 = [...forms, ...withoutOptions(forms[0]), ...forms[2] === void 0 ? [] : withoutOptions(forms[2])];
+    const all = [...written2, ...written2.map(plainForm).filter((f) => f !== null)];
     return {
       texts: [...new Set(all.flatMap(formTexts))],
       acting: [...new Set(all.filter((f) => !readOnly(f)).flatMap(formTexts))],
@@ -28908,24 +28949,24 @@ function builtinWordDeny(s, before) {
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
   if (args.some((w) => CONFIG_READS.has(w))) return false;
-  const named2 = [];
+  const named3 = [];
   for (let i = 0; i < args.length; i++) {
     if (CONFIG_VALUES.has(args[i])) i++;
-    else if (!args[i].startsWith("-")) named2.push(args[i]);
+    else if (!args[i].startsWith("-")) named3.push(args[i]);
   }
-  if (named2[0] === "get" || named2[0] === "list") return false;
-  return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named2[0]) || named2.length >= 2;
+  if (named3[0] === "get" || named3[0] === "list") return false;
+  return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named3[0]) || named3.length >= 2;
 }
 function movesRemoteRef(git3) {
-  const named2 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
+  const named3 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
   const renames = (spec) => {
     const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
     return as !== void 0 && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?[-/]/.test(as);
   };
-  if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named2.some(remote);
-  if (git3.sub === "symbolic-ref") return remote(named2[0]) && (named2.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
-  if (git3.sub === "fetch" || git3.sub === "pull") return named2.slice(1).some((w) => named2[0] === "." ? remote(w.split(":")[1]) : renames(w));
-  return git3.sub === "remote" && named2[0] === "set-head" && (named2.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
+  if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named3.some(remote);
+  if (git3.sub === "symbolic-ref") return remote(named3[0]) && (named3.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
+  if (git3.sub === "fetch" || git3.sub === "pull") return named3.slice(1).some((w) => named3[0] === "." ? remote(w.split(":")[1]) : renames(w));
+  return git3.sub === "remote" && named3[0] === "set-head" && (named3.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
 }
 function gitDeny(git3) {
   for (let i = 0; i < git3.globals.length; i++) {
@@ -29054,9 +29095,9 @@ function settingsDeny(s, run, there) {
       if (/^\d*<+$/.test(words[k])) k++;
     } else if (k > run) args.push(words[k]);
   }
-  const named2 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  const named3 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
   if (program === "git") return null;
-  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named2)) return no;
+  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named3)) return no;
   const output2 = args.map((w, i) => {
     const m = OUTPUT_SHORT.get(program)?.exec(w) ?? OUTPUT_LONG.exec(w);
     return m === null ? "" : m[1] || (args[i + 1] ?? "");
@@ -29071,7 +29112,7 @@ function settingsDeny(s, run, there) {
   const t = args.findIndex((w) => /^(?:-t|--target-directory)$/.test(w)), given = t >= 0 ? args[t + 1] : args.map((w) => /^(?:-t|--target-directory=)(.+)$/.exec(w)?.[1]).find((x) => x !== void 0);
   const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === void 0 ? plain.slice(0, -1) : plain;
   if (to === void 0) return null;
-  if (named2(to) || program === "mv" && from.some((w) => named2(w) || holds(w))) return no;
+  if (named3(to) || program === "mv" && from.some((w) => named3(w) || holds(w))) return no;
   const files = filesOf(resolve2(dir, to));
   const brings = (w) => /\/\.?$/.test(w) || unbraced(w).some((x) => {
     const name = folded(basename(x)), glob = globOf(name);
@@ -29090,7 +29131,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SETTINGS_FILE, SCRIPT_END, HERE, TOP, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, BASH_LONG, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29160,13 +29201,21 @@ var init_match = __esm({
     ]);
     ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
     KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
+    interpreterOf = (word) => INTERPRETERS.find((i) => i.name.test(basename(word ?? "")));
     segmentsFolder = (segments, cwd) => (segments.find((s) => !s.cd) ?? segments.at(-1))?.git ?? cwd;
     ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
     SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
     INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
+    INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//;
+    BUILT = /(?:^|\/)(?:dist|build|out|target)\/(?!.*\.(?:ba|z)?sh$)/;
+    SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
+    SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
+    HERE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g;
+    TOP = /\$\(\s*git rev-parse --show-toplevel\s*\)|`\s*git rev-parse --show-toplevel\s*`/g;
     MAX_DEPTH = 4;
     SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
     SHELL_VALUES = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+    BASH_LONG = /^-(?=(?:login|posix|noprofile|noediting|verbose|norc|restricted|protected|rcfile|init-file)$)/;
     DATA_PROGRAMS = /* @__PURE__ */ new Set([
       "cat",
       "ls",
@@ -29899,7 +29948,7 @@ var init_worktree = __esm({
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve3, sep } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, relative as relative2, resolve as resolve3, sep } from "node:path";
 function subjectOf(e, t) {
   const col = (sql) => e.db.prepare(sql).all(t.id).map((r) => r.v);
   return {
@@ -29917,8 +29966,8 @@ function realish(p) {
 }
 function areaPath(checkout, path) {
   const root = realish(checkout);
-  const rel = relative(root, realish(resolve3(root, path))).split(sep).join("/");
-  if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
+  const rel = relative2(root, realish(resolve3(root, path))).split(sep).join("/");
+  if (rel === ".." || rel.startsWith("../") || isAbsolute2(rel)) {
     throw new EngineError("POLICY_INVALID", `${path} is outside the checkout ${checkout}; give a path inside it`);
   }
   return rel;
@@ -30271,7 +30320,7 @@ var init_plan = __esm({
 
 // engine/src/claims.ts
 import { existsSync as existsSync5 } from "node:fs";
-import { basename as basename3, isAbsolute as isAbsolute2, join as join5 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute3, join as join5 } from "node:path";
 function isClaimExempt(e, path) {
   return isExempt(path, e.policy) || e.policy.claims.exempt.some((p) => pathMatches(path, p));
 }
@@ -30470,7 +30519,7 @@ function releaseTaskClaims(e, task_id, reason) {
 }
 function claimPath(e, path, task) {
   let base = task?.cwd ?? e.repo.root;
-  if (isAbsolute2(path)) {
+  if (isAbsolute3(path)) {
     const cwds = e.db.prepare("SELECT cwd FROM tasks WHERE cwd != ''").all().map((r) => r.cwd).filter((c) => path === c || path.startsWith(c + "/")).sort((x, y) => y.length - x.length);
     if (cwds.length > 0) base = cwds[0];
   }
@@ -30750,8 +30799,8 @@ function pythonWhy(before, after) {
   return sections(before) === sections(after) ? null : "test configuration changed";
 }
 function uncommented(text2, file2) {
-  const ext = extname(file2).slice(1).toLowerCase(), slash = SLASH.has(ext), hash2 = HASH.has(ext);
-  if (!slash && !hash2) return text2;
+  const ext = extname(file2).slice(1).toLowerCase(), slash = SLASH.has(ext), hash3 = HASH.has(ext);
+  if (!slash && !hash3) return text2;
   let out = "";
   let i = 0;
   const to = (at) => at < 0 ? text2.length : at;
@@ -30771,7 +30820,7 @@ function uncommented(text2, file2) {
       i += 2;
     } else if (ext === "py" && (text2.startsWith('"""', i) || text2.startsWith("'''", i))) {
       i = to(text2.indexOf(text2.slice(i, i + 3), i + 3)) + 3;
-    } else if (slash && text2.startsWith("//", i) || hash2 && c === "#") {
+    } else if (slash && text2.startsWith("//", i) || hash3 && c === "#") {
       i = to(text2.indexOf("\n", i));
     } else if (slash && text2.startsWith("/*", i)) {
       i = to(text2.indexOf("*/", i + 2)) + 2;
@@ -30815,8 +30864,7 @@ function checkChanges(e, t, into) {
     return r.stdout;
   };
   const at = (ref, f) => git3(["show", `${ref}:${f}`]);
-  const commands = Object.values(e.policy.commands).join(" ");
-  const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
+  const run = new Set(Object.values(e.policy.commands).flatMap((c) => [...c.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean), ...startedScripts(t.cwd, c)]));
   if (run.has("make")) run.add("Makefile");
   if (run.has("just")) run.add("justfile");
   const fields = git3(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
@@ -30864,6 +30912,7 @@ var init_weakened = __esm({
   "engine/src/weakened.ts"() {
     "use strict";
     init_duplicates();
+    init_match();
     init_tasks();
     init_types();
     CI = /^(\.github\/(workflows|actions)\/|\.circleci\/|\.buildkite\/|(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|Jenkinsfile)$)/;
@@ -31005,7 +31054,7 @@ ${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? 
 
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
-import { relative as relative2 } from "node:path";
+import { relative as relative3 } from "node:path";
 function tx(e, fn) {
   e.db.exec("BEGIN IMMEDIATE");
   try {
@@ -31118,8 +31167,8 @@ function insertAreas(e, id, area) {
 }
 function defaultBranch(e, cwd) {
   const head = runBounded(e, cwd, "git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], HOOK_GIT_TIMEOUT_MS);
-  const named2 = head.code === 0 ? /^refs\/remotes\/origin\/([^-].*)$/.exec(head.stdout.trim())?.[1] : void 0;
-  if (named2) return named2;
+  const named3 = head.code === 0 ? /^refs\/remotes\/origin\/([^-].*)$/.exec(head.stdout.trim())?.[1] : void 0;
+  if (named3) return named3;
   for (const name of ["main", "master"]) {
     if (runBounded(e, cwd, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${name}^{commit}`], HOOK_GIT_TIMEOUT_MS).code === 0) return name;
   }
@@ -31504,10 +31553,10 @@ var init_tasks = __esm({
     init_weakened();
     iso2 = (e) => e.now().toISOString();
     ASIDE_BUSY_MS = 100;
-    checkoutName = (e, checkout) => relative2(e.repo.root, checkout) || ".";
+    checkoutName = (e, checkout) => relative3(e.repo.root, checkout) || ".";
     NOTE_ONCE_MS = 10 * 60 * 1e3;
     EVIDENCE_TIMEOUT_MS = 3e4;
-    HOOK_GIT_TIMEOUT_MS = 5e3;
+    HOOK_GIT_TIMEOUT_MS = 2e4;
     workerSteps = (steps) => steps.map((s) => s === "pr" ? "merge" : s);
     FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
     HOOK_FETCH_TIMEOUT_MS = 2e4;
@@ -31520,7 +31569,7 @@ var init_tasks = __esm({
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync7, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute3, join as join6, resolve as resolve4 } from "node:path";
+import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute4, join as join6, resolve as resolve4 } from "node:path";
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -31595,7 +31644,7 @@ function memberOf(ws, root) {
 function resolveRepo(ws, repo) {
   let member = ws.members.find((m) => m.name === repo) ?? null;
   if (!member) {
-    const t = targetOf(isAbsolute3(repo) ? repo : join6(ws.root, repo));
+    const t = targetOf(isAbsolute4(repo) ? repo : join6(ws.root, repo));
     if (t.kind === "repo") member = memberOf(ws, t.root);
   }
   if (!member) {
@@ -31780,7 +31829,7 @@ commands:                 # the engine runs these itself for test and verify (se
 claims:                   # files that parallel tasks may all edit; never held (lockfiles and the like)
   exempt: ${JSON.stringify(DEFAULT_CLAIMS_EXEMPT)}
 code_map:                 # Graphify code map (section 9 of the design)
-  enabled: ${opts.codeMap}   # false when Graphify is missing or finds no supported language
+  enabled: ${opts.codeMap}   # off unless you turn it on here
   exclude: ${JSON.stringify(opts.exclude)}      # generated or copied code, kept out of the map
 # handover:               # when to suggest handing the session over (all optional)
 #   threshold: 0.5        # fraction of the context window in use
@@ -31982,7 +32031,7 @@ function summarize(ev) {
     case "commit":
       return String(p.sha ?? "").slice(0, 7);
     case "command":
-      return p.timed_out ? `${p.command} timed out` : `${p.command} exit ${p.exit_code}`;
+      return p.timed_out ? `${p.command} timed out` : p.printed_too_much ? `${p.command} printed too much` : `${p.command} exit ${p.exit_code}`;
     case "pr":
       return String(p.url ?? "");
     case "review":
@@ -32235,8 +32284,8 @@ function pickGroup(ws, groups, sel) {
   return group;
 }
 function consumeWorkspaceHandover(ws, deps, actor, sel = {}) {
-  const named2 = sel.repo !== void 0 || sel.handover_id !== void 0;
-  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, void 0, { includeAuto: named2 })), sel);
+  const named3 = sel.repo !== void 0 || sel.handover_id !== void 0;
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, void 0, { includeAuto: named3 })), sel);
   const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
   const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) => ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name) }) }));
   return {
@@ -32331,11 +32380,208 @@ var init_handover = __esm({
   }
 });
 
+// engine/src/fingerprint.ts
+import { createHash } from "node:crypto";
+import { readFileSync as readFileSync5, statSync as statSync3 } from "node:fs";
+import { resolve as resolve5 } from "node:path";
+function readScripts(cwd, command) {
+  return new Map(startedScripts(cwd, command).map((file2) => {
+    try {
+      const path = resolve5(cwd, file2), is = statSync3(path), text2 = is.isFile() && is.size < TOO_BIG ? readFileSync5(path) : null;
+      return [file2, text2 === null || text2.includes(0) ? null : hash2(text2)];
+    } catch {
+      return [file2, null];
+    }
+  }));
+}
+function isNew(e, s) {
+  const seen = writtenIn(e, "approved", s.file);
+  if (seen.has(printOf(s))) return false;
+  if (s.after !== void 0 && s.sha256 !== null) return true;
+  const now = s.after ?? s.sha256;
+  const first = e.db.prepare(
+    `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
+     WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`
+  ).get(s.file)?.sha;
+  return first !== void 0 && now !== first && !(now !== null && seen.has(now));
+}
+function newScripts(e, scripts, verify) {
+  const out = scripts.filter((s) => isNew(e, s));
+  if (verify === void 0) return out;
+  const command = { file: COMMAND, sha256: hash2(verify) }, first = e.db.prepare(
+    "SELECT json_extract(payload_json, '$.command') command FROM evidence WHERE step = 'verify' AND kind = 'command' AND json_type(payload_json, '$.scripts') IS NOT NULL ORDER BY id LIMIT 1"
+  ).get();
+  return first === void 0 || first.command === verify || writtenIn(e, "approved", COMMAND).has(printOf(command)) ? out : [...out, command];
+}
+function newScriptsOn(e, sha, task_id) {
+  const newest2 = (where, value) => {
+    const row = e.db.prepare(`SELECT payload_json p FROM evidence WHERE kind = 'command' AND ok = 1 AND ${where} ORDER BY id DESC LIMIT 1`).get(value);
+    return row === void 0 ? void 0 : JSON.parse(row.p);
+  };
+  const verify = newest2("step = 'verify' AND json_extract(payload_json, '$.head_sha') = ?", sha), ran = verify?.scripts;
+  if (verify === void 0 || ran === void 0) return { verify: [], test: [] };
+  const test = task_id === null ? void 0 : newest2("step = 'test' AND task_id = ?", task_id);
+  return { verify: newScripts(e, ran, verify.command), test: newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file))) };
+}
+function newScriptsBehind(e, dir, names, task_id) {
+  const revs = names.filter((n) => !n.startsWith("-")).map((n) => n.includes("*") ? `--glob=${n}` : n);
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", ...revs], HOOK_GIT_TIMEOUT_MS);
+  const verified = new Set(e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all().map((v) => v.sha));
+  return r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => Object.values(newScriptsOn(e, sha, task_id)).flat());
+}
+var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, changedPass, unasked;
+var init_fingerprint = __esm({
+  "engine/src/fingerprint.ts"() {
+    "use strict";
+    init_match();
+    init_tasks();
+    TOO_BIG = 5e6;
+    hash2 = (content) => createHash("sha256").update(content).digest("hex");
+    scriptsOf = (before, after) => [...before].map(([file2, sha256]) => {
+      const now = after.get(file2) ?? null;
+      return { file: file2, sha256, ...now === sha256 ? {} : { after: now } };
+    });
+    printOf = (s) => s.after === void 0 ? `${s.sha256}` : `${s.sha256} then ${s.after}`;
+    writtenIn = (e, kind, file2) => new Set(e.db.prepare(
+      "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = ? AND json_extract(s.value, '$.file') = ?"
+    ).all(kind, file2).map((r) => printOf(JSON.parse(r.script))));
+    COMMAND = "commands.verify in .estack/policy.yaml";
+    scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
+    sameScripts = (ran, now) => ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
+    named2 = (scripts) => [...new Set(scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file))].join(", ");
+    changedCheck = (scripts) => `the check itself was changed (${named2(scripts)}), and the owner hasn't said yes to that yet`;
+    changedPass = (sha, { verify, test }) => verify.length === 0 ? `${changedCheck(test)}. Commit ${sha} passed verify, and the task's test passed in that form` : `${changedCheck(verify)}. It passed on ${sha} in that form${test.length ? `. The task's test passed with a changed script too (${named2(test)})` : ""}`;
+    unasked = (e, scripts) => scripts.filter((s) => !writtenIn(e, "ask", s.file).has(printOf(s)));
+  }
+});
+
+// engine/src/look.ts
+import { lstatSync } from "node:fs";
+import { join as join12 } from "node:path";
+function lookAt(e, t) {
+  const git3 = (...args) => {
+    try {
+      const r = runBounded(e, t.cwd, "git", args);
+      return r.code === 0 ? r.stdout : null;
+    } catch (x) {
+      if (x instanceof EngineError) return null;
+      throw x;
+    }
+  };
+  const at = git3("rev-parse", "HEAD", `refs/heads/${t.branch}`);
+  if (at === null) return null;
+  const [head, branch] = at.trim().split("\n");
+  const listed = git3("status", "--porcelain", "-z", "--untracked-files=all");
+  if (listed === null) return { head, branch, files: null };
+  const files = /* @__PURE__ */ new Map(), entries = listed.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const how = entries[i].slice(0, 2), file2 = entries[i].slice(3);
+    if (/[RC]/.test(how)) i++;
+    if (file2 === "" || how === "??" && file2.startsWith(".estack/")) continue;
+    let now = "gone";
+    try {
+      const s = lstatSync(join12(t.cwd, file2));
+      now = `${s.size} ${s.mtimeMs}`;
+    } catch {
+    }
+    files.set(file2, `${how} ${now}`);
+  }
+  return { head, branch, files };
+}
+function changedBetween(a, b) {
+  if (!a?.files || !b?.files) return null;
+  const was = a.files, is = b.files, to = [b.branch, b.head].find((sha) => sha !== a.head);
+  const names = [...[...is.keys()].filter((f) => is.get(f) !== was.get(f)), ...to === void 0 ? [...was.keys()].filter((f) => !is.has(f)) : []].sort();
+  return names.length === 0 && to === void 0 ? void 0 : { files: names.length, names: names.slice(0, NAMED), ...to === void 0 ? {} : { from: a.head, to } };
+}
+var NAMED, isAt;
+var init_look = __esm({
+  "engine/src/look.ts"() {
+    "use strict";
+    init_tasks();
+    init_types();
+    NAMED = 10;
+    isAt = (l, sha) => l !== null && l.head === sha && l.branch === sha && l.files?.size === 0;
+  }
+});
+
+// engine/src/output.ts
+import { stripVTControlCharacters } from "node:util";
+function endOf(text2, room) {
+  if (text2.length <= room) return text2;
+  let end = text2.slice(-(room - 40));
+  const next = end.indexOf("\n") + 1;
+  if (next > 0 && next < Math.min(200, end.length)) end = end.slice(next);
+  return `[${text2.length - end.length} letters cut]
+${end}`;
+}
+function bothEnds(out, err) {
+  if (out === "" || err === "") return endOf(out + err, MOST);
+  const between2 = `${out.endsWith("\n") ? "" : "\n"}${SECOND}`, room = MOST - between2.length;
+  const first = endOf(out, Math.max(Math.floor(room / 2), room - err.length));
+  return first + between2 + endOf(err, room - first.length);
+}
+function isSum(line) {
+  if (line.length > 300) return false;
+  if (NO_TESTS.test(line) || FIRST.test(line) || LABEL.test(line)) return true;
+  const plain = (text2) => (text2.toLowerCase().match(/[a-z_]+/g) ?? []).every((w) => WORDS.has(w));
+  const pairs = line.match(PAIR)?.length ?? 0;
+  if (pairs > 1 && !ONE_FILE.test(line)) return true;
+  return (pairs === 1 || /\bno tests\b/i.test(line)) && (plain(line) || plain(line.replace(/^(?:\[\w+\]|.*:)\s+/, "")));
+}
+function countLines(out, err) {
+  const sums = [out, err].flatMap((text2) => stripVTControlCharacters(text2).split(/\r?\n|\r/)).map((l) => l.trim()).filter(isSum);
+  if (sums.length <= QUOTED) return sums;
+  const failed = [...sums.keys()].filter((i) => namesFailure(sums[i])).slice(-QUOTED), others2 = [...sums.keys()].filter((i) => !failed.includes(i));
+  const kept = /* @__PURE__ */ new Set([...failed, ...others2.slice(others2.length - (QUOTED - failed.length))]);
+  return [...sums.filter((_, i) => kept.has(i)), `[${sums.length - kept.size} more lines like these]`];
+}
+var MOST, SECOND, COUNTED, NUMBER, PAIR, FIRST, LABEL, NO_TESTS, WORDS, ONE_FILE, QUOTED, FAILED, namesFailure, hiddenFailures;
+var init_output = __esm({
+  "engine/src/output.ts"() {
+    "use strict";
+    MOST = 4e3;
+    SECOND = "--- stderr ---\n";
+    COUNTED = "passed|passing|pass|failed|failing|fail|failures?|errors?|errored|skipped|skips?|pending|todo|ignored|flaky|cancelled|canceled|interrupted|success|did not run|tests?|examples?|specs?";
+    NUMBER = String.raw`(?<![\w.])\d+(?:,\d{3})*`;
+    PAIR = new RegExp(String.raw`${NUMBER}%?\s+(?:tests?\s+)?(?:${COUNTED})\b|\b(?:${COUNTED}|test files|suites)\s*[:=]?\s*\d`, "gi");
+    FIRST = new RegExp(String.raw`^[=#*]*\s*${NUMBER}\s+(?:tests?\s+)?(?:passed|passing|failed|failing|skipped|pending|flaky|did not run)\b`, "i");
+    LABEL = /(?:^|[\s,])tests?\s*[:=]\s*\d|^\d+:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)$/i;
+    NO_TESTS = /\bno tests?(?: files?| suites?)?(?: were)? (?:found|ran|run|to run|executed|collected|matched)\b|\[no test files\]/i;
+    WORDS = new Set("passed passing pass failed failing fail failure failures error errors errored skipped skip skips pending todo ignored flaky cancelled canceled interrupted success succeeded expected did not run runs deselected xfailed xpassed rerun reruns warning warnings measured filtered incomplete risky unexpected total completed executed ran done finished found occurred outside written updated obsolete test tests subtest subtests case cases file files suite suites spec specs example examples doctest doctests assertion assertions snapshot snapshots summary result results type all no none ok in of out from with and after across time duration ms s sec secs second seconds m min mins minute minutes h hour hours".split(" "));
+    ONE_FILE = /\S\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|cs|swift|vue|svelte)\b/;
+    QUOTED = 12;
+    FAILED = new RegExp(String.raw`${NUMBER}\s+(?:tests?\s+)?(?:failed|failing|fail|failures?|errors?)\b(?! as expected)|(?<!\bexpected(?:ly)?\s)\b(?:failed|fail|failures?|errors?)\s*[:=]?\s*\d+`, "gi");
+    namesFailure = (line) => (line.match(FAILED) ?? []).some((count) => /[1-9]/.test(count));
+    hiddenFailures = (sums) => sums.find(namesFailure) ?? null;
+  }
+});
+
 // engine/src/checks.ts
+function cutNote(r, given) {
+  if (r.tooLong) return `cut off because it printed more than ${MAX_BUFFER / 1024 / 1024} MB, the most the engine reads. Nobody knows whether it passes: let it print less.`;
+  if (!r.timedOut) return null;
+  return given === void 0 ? `cut off after ${spell(DEFAULT_CHECK_TIMEOUT_MS)}, the limit when timeout_sec isn't given. Nobody knows whether it passes: call it again with a timeout_sec it fits into, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}.` : `cut off after ${spell(given)}, the timeout_sec of this call. Nobody knows whether it passes.`;
+}
+function changedNote(c, step) {
+  if (c === void 0) return null;
+  if (c === null) return "nobody could look what changed while it ran: git gave no answer.";
+  const files = c.files === 0 ? [] : [`${c.files} file${c.files === 1 ? "" : "s"} changed while it ran. The check may have seen them before or after.`];
+  const moved = c.to === void 0 ? [] : [`the branch moved from ${c.from.slice(0, 12)} to ${c.to.slice(0, 12)} while it ran, so this run says nothing certain about either.${step === "verify" ? " Run verify again before you push." : ""}`];
+  return [...moved, ...files].join(" ");
+}
 function assertRunnable(v, step) {
   if (v.task.status !== "open") throw new EngineError("TASK_CLOSED", `task ${v.task.id} is ${v.task.status}`);
   if (v.next?.name === step || step === "verify" && verifyDone(v)) return;
   throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
+}
+function assertWritable(v, step, row) {
+  const closed = v.task.status !== "open";
+  if (!closed && !v.steps.some((s) => s.name === step && s.status === "skipped")) return;
+  throw new EngineError(
+    closed ? "TASK_CLOSED" : "OUT_OF_ORDER",
+    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out || row.printed_too_much ? "was cut off" : "failed"}`
+  );
 }
 function notCommitted(e, cwd) {
   const r = runBounded(e, cwd, "git", ["status", "--porcelain", "--untracked-files=normal"]);
@@ -32350,9 +32596,18 @@ function notCommitted(e, cwd) {
   return `the worktree ${cwd} has untracked files a push would leave out: ${files.slice(0, 10).join(", ")}${more}; commit the ones the change needs, and delete the ones you made and don't need or add them to .gitignore`;
 }
 function failedOn(e, task_id, head) {
-  return head !== null && e.db.prepare(
-    "SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ? LIMIT 1"
+  return e.db.prepare(
+    `SELECT 1 FROM evidence WHERE task_id = ? AND step = 'verify' AND kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?
+       AND json_extract(payload_json, '$.timed_out') IS NOT 1 AND json_extract(payload_json, '$.printed_too_much') IS NOT 1 LIMIT 1`
   ).get(task_id, head) !== void 0;
+}
+function failedBefore(e, command, head, took, scripts) {
+  return e.db.prepare(
+    `SELECT 1 FROM evidence WHERE kind = 'command' AND ok = 0 AND json_extract(payload_json, '$.head_sha') = ?1 AND json_extract(payload_json, '$.command') = ?2
+       AND (step = 'verify' OR json_extract(payload_json, '$.uncommitted') = 0)
+       AND (json_extract(payload_json, '$.timed_out') IS NOT 1 OR json_extract(payload_json, '$.duration_ms') > ?3)
+       AND (json_extract(payload_json, '$.printed_too_much') IS NOT 1 OR json_extract(payload_json, '$.scripts') = ?4) LIMIT 1`
+  ).get(head, command, took, JSON.stringify(scripts)) !== void 0;
 }
 function runCheck(e, input2) {
   const v = getTask(e, input2.task_id);
@@ -32366,30 +32621,31 @@ function runCheck(e, input2) {
   if (on !== v.task.branch) {
     throw new EngineError("BAD_EVIDENCE", `worktree ${v.task.cwd} is on ${on || "no branch"}, task is on ${v.task.branch}`);
   }
-  if (input2.step === "verify") {
-    const dirty = notCommitted(e, v.task.cwd);
-    if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
-    ensureDuplicateCheck(e, v.task.id);
-    const open2 = openDuplicates(e, v.task.id);
-    if (open2.length > 0) {
-      const list = open2.map((d) => `${d.new_symbol} (${d.new_file}:${d.new_line}) matches ${d.existing_symbol} (${d.existing_file}:${d.existing_line}) [#${d.id}]`).join(", ");
-      throw new EngineError(
-        "BAD_EVIDENCE",
-        `task #${v.task.id} has possible duplicates: ${list}; remove the copy and commit, or have an agent other than the author call dismiss_duplicate with a reason`
-      );
-    }
+  if (input2.step !== "verify") return runOnce(e, input2, v, command, lookAt(e, v.task)).result;
+  const dirty = notCommitted(e, v.task.cwd);
+  if (dirty !== null) throw new EngineError("BAD_EVIDENCE", dirty);
+  ensureDuplicateCheck(e, v.task.id);
+  const open2 = openDuplicates(e, v.task.id);
+  if (open2.length > 0) {
+    const list = open2.map((d) => `${d.new_symbol} (${d.new_file}:${d.new_line}) matches ${d.existing_symbol} (${d.existing_file}:${d.existing_line}) [#${d.id}]`).join(", ");
+    throw new EngineError(
+      "BAD_EVIDENCE",
+      `task #${v.task.id} has possible duplicates: ${list}; remove the copy and commit, or have an agent other than the author call dismiss_duplicate with a reason`
+    );
   }
-  const head_sha = headOf(e, v.task.cwd);
-  const failedBefore = input2.step === "verify" && failedOn(e, input2.task_id, head_sha);
-  const first = runOnce(e, input2, v, command, head_sha, failedBefore);
-  if (input2.step !== "verify") return first;
-  if (first.ok) return withChanges(e, v, first, input2.actor);
-  const again = !failedBefore && !first.timed_out && head_sha !== null && headOf(e, v.task.cwd) === head_sha && notCommitted(e, v.task.cwd) === null;
-  if (again) {
-    const second = runOnce(e, input2, v, command, head_sha, true);
-    return second.ok ? withChanges(e, v, second, input2.actor) : { ...second, note: TWICE_NOTE };
+  const began = lookAt(e, v.task);
+  if (began === null || !isAt(began, began.head)) {
+    throw new EngineError("BAD_EVIDENCE", notCommitted(e, v.task.cwd) ?? `git could not say which commit ${v.task.cwd} is at; run the check again`);
   }
-  return failedBefore ? { ...first, note: TWICE_NOTE } : first;
+  const counted = countTest(e, input2, v, command, began.head);
+  if (counted !== null) return withChanges(e, v, counted, input2.actor);
+  const already = failedOn(e, input2.task_id, began.head), first = runOnce(e, input2, v, command, began);
+  if (first.result.ok) return withChanges(e, v, first.result, input2.actor);
+  if (first.cut) return first.result;
+  if (already) return saying(first.result, TWICE_NOTE);
+  if (!isAt(first.ended, began.head)) return first.result;
+  const second = runOnce(e, input2, v, command, first.ended);
+  return second.result.ok ? withChanges(e, v, second.result, input2.actor) : second.cut ? second.result : saying(second.result, TWICE_NOTE);
 }
 function withChanges(e, v, r, actor) {
   let changed, unreviewed, idle;
@@ -32412,51 +32668,113 @@ ${listChanges(changed)}`] : [],
   ];
   return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...unreviewed.length ? { review_needed: unreviewed } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
-function runOnce(e, input2, v, command, head_sha, failedBefore) {
+function runOnce(e, input2, v, command, began) {
+  const before = readScripts(v.task.cwd, command);
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
-  const result = {
-    ok: r.code === 0 && !r.timedOut,
+  const scripts = scriptsOf(before, readScripts(v.task.cwd, command)), ended = lookAt(e, v.task), changed = changedBetween(began, ended);
+  const cut2 = cutNote(r, input2.timeout_ms), ok = r.code === 0 && cut2 === null;
+  const result = written(e, input2, {
+    command,
+    ok,
     exit_code: r.code,
     timed_out: r.timedOut,
     duration_ms: r.durationMs,
-    output_tail: (r.stdout + r.stderr).slice(-4e3)
-  };
-  if (result.ok && failedBefore) result.flaky = true;
-  const closed = tx(e, () => {
+    output_tail: bothEnds(r.stdout, r.stderr),
+    covered: countLines(r.stdout, r.stderr),
+    // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
+    head_sha: ok && changed?.to !== void 0 ? null : began?.head ?? null,
+    scripts,
+    uncommitted: began?.files?.size ?? null,
+    ...changed === void 0 ? {} : { changed_while_it_ran: changed },
+    ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {},
+    ...r.tooLong ? { printed_too_much: true } : {}
+  }, r.durationMs, cut2);
+  return { result, ended, cut: cut2 !== null };
+}
+function coversTheParts(e, input2, row) {
+  if (!row.ok || row.head_sha === null || input2.step !== "verify" && (row.command !== e.policy.commands.verify || !onOneCommit(row))) return false;
+  const parts = e.db.prepare("SELECT status FROM tasks WHERE parent_id = ?").all(input2.task_id);
+  return parts.some((p) => p.status === "done") && !parts.some((p) => ["planned", "starting", "open"].includes(p.status));
+}
+function countTest(e, input2, v, command, head) {
+  const now = readScripts(v.task.cwd, command), row = newestRun(e, command, head);
+  if (row === void 0 || row.task_id !== v.task.id || row.step !== "test" || row.ok !== 1) return null;
+  const run = JSON.parse(row.payload_json);
+  if (!onOneCommit(run) || !sameScripts(run.scripts, now)) return null;
+  const { command: _c, ok, exit_code, timed_out, output_tail, covered, scripts, uncommitted } = run;
+  return written(e, input2, { command, ok, exit_code, timed_out, duration_ms: null, output_tail, covered, head_sha: head, scripts, uncommitted, counted_run: row.id }, run.duration_ms ?? 0, countedNote(row.id, row.recorded_at));
+}
+function written(e, input2, row, took, ...notes) {
+  const done = tx(e, () => {
     const cur = getTask(e, input2.task_id);
-    assertRunnable(cur, input2.step);
-    insertEvidence(e, input2.task_id, input2.step, "command", result.ok, { command, ...result, head_sha }, input2.actor);
-    logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: result.ok });
-    if (result.ok && cur.next?.name === input2.step) {
-      const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
-      logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
-      return closed2;
-    }
-    return false;
+    assertWritable(cur, input2.step, row);
+    if (row.counted_run !== void 0 && newestRun(e, row.command, row.head_sha)?.id !== row.counted_run) return null;
+    const passed = cur.evidence.filter((x) => x.step === "verify" && x.ok).at(-1)?.payload.head_sha;
+    const late3 = !row.ok && input2.step === "test" && row.command === e.policy.commands.verify && row.uncommitted === 0 && row.head_sha === passed;
+    const step = late3 ? "verify" : input2.step;
+    const changed2 = newScripts(e, row.scripts, step === "verify" ? row.command : void 0), marks2 = {
+      ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took, row.scripts) ? { flaky: true } : {},
+      script_changed: scriptChanged(row.scripts, changed2)
+    };
+    insertEvidence(e, input2.task_id, step, "command", row.ok, { ...row, ...marks2 }, input2.actor);
+    logEvent(e, input2.actor, "evidence", input2.task_id, { step, kind: "command", ok: row.ok });
+    if (!row.ok || cur.next?.name !== step) return { changed: changed2, marks: marks2, late: late3, closed: false };
+    const closed2 = finishStep(e, input2.task_id, step, input2.actor);
+    logEvent(e, input2.actor, "step_done", input2.task_id, { step, closed: closed2 });
+    return { changed: changed2, marks: marks2, late: late3, closed: closed2 };
   });
+  if (done === null) return null;
+  const { changed, marks, late: late2, closed } = done;
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
-  return result.flaky ? { ...result, note: FLAKY_NOTE } : result;
+  const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, printed_too_much: _tooMuch, covered, ...ran } = row;
+  const hidden = row.ok ? hiddenFailures(covered) : null;
+  return saying(
+    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...marks.flaky ? { flaky: true } : {}, ...changed.length ? { script_changed: true } : {} },
+    changed.length ? scriptNote(changed) : null,
+    marks.flaky ? FLAKY_NOTE : null,
+    late2 ? LATE_NOTE : null,
+    ...notes,
+    hidden === null ? null : hiddenNote(hidden),
+    changedNote(row.changed_while_it_ran, input2.step),
+    coversTheParts(e, input2, row) ? WHOLE_NOTE : null
+  );
 }
-var DEFAULT_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, verifyDone, headOf;
+var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, countedNote, WHOLE_NOTE, LATE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone, onOneCommit, newestRun;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
     init_duplicates();
+    init_exec();
     init_claims();
+    init_fingerprint();
+    init_look();
     init_outcomes();
+    init_output();
     init_tasks();
     init_types();
     init_review();
     init_weakened();
     DEFAULT_CHECK_TIMEOUT_MS = 6e5;
-    FLAKY_NOTE = "flaky: this commit also failed verify. Say so in the PR, with what failed; both runs are recorded.";
+    MAX_CHECK_TIMEOUT_MS = 72e5;
+    FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
-    verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
-    headOf = (e, cwd) => {
-      const r = runBounded(e, cwd, "git", ["rev-parse", "HEAD"]);
-      return r.code === 0 ? r.stdout.trim() : null;
+    scriptNote = (scripts) => `${changedCheck(scripts)}: say what changed in it and why, before anything is pushed.`;
+    countedNote = (id, at) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
+    WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
+    LATE_NOTE = "verify has passed on this commit, and this newer run of the same check didn't. The newest run decides, so a push is refused until verify passes again. Find out why it ended like this, then call run_check with step verify.";
+    NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
+    hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
+    spell = (ms) => ms >= 6e4 && ms % 6e4 === 0 ? `${ms / 6e4} minute${ms === 6e4 ? "" : "s"}` : `${ms / 1e3} seconds`;
+    saying = (r, ...more) => {
+      const notes = [r.note, ...more].filter(Boolean);
+      return notes.length ? { ...r, note: notes.join("\n") } : r;
     };
+    verifyDone = (v) => v.steps.some((s) => s.name === "verify" && s.status === "done");
+    onOneCommit = (r) => r.uncommitted === 0 && r.changed_while_it_ran === void 0;
+    newestRun = (e, command, head) => e.db.prepare(
+      "SELECT id, task_id, step, ok, payload_json, recorded_at FROM evidence WHERE kind = 'command' AND json_extract(payload_json, '$.head_sha') = ? AND json_extract(payload_json, '$.command') = ? ORDER BY id DESC LIMIT 1"
+    ).get(head, command);
   }
 });
 
@@ -40436,7 +40754,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
+            await new Promise((resolve10) => setTimeout(resolve10, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error62) {
@@ -40453,7 +40771,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve9, reject) => {
+        return new Promise((resolve10, reject) => {
           const earlyReject = (error62) => {
             reject(error62);
           };
@@ -40531,7 +40849,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject(parseResult.error);
               } else {
-                resolve9(parseResult.data);
+                resolve10(parseResult.data);
               }
             } catch (error62) {
               reject(error62);
@@ -40793,12 +41111,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve9, reject) => {
+        return new Promise((resolve10, reject) => {
           if (signal.aborted) {
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve9, interval);
+          const timeoutId = setTimeout(resolve10, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -41902,10 +42220,10 @@ var require_util = __commonJS({
     var codegen_1 = require_codegen();
     var code_1 = require_code();
     function toHash(arr) {
-      const hash2 = {};
+      const hash3 = {};
       for (const item of arr)
-        hash2[item] = true;
-      return hash2;
+        hash3[item] = true;
+      return hash3;
     }
     exports.toHash = toHash;
     function alwaysValidSchema(it, schema) {
@@ -43825,7 +44143,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve9.call(this, root, ref);
+      let _sch = resolve10.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -43852,7 +44170,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve9(root, ref) {
+    function resolve10(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -44716,7 +45034,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve9(baseURI, relativeURI, options) {
+    function resolve10(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -44752,50 +45070,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative6, options, skipNormalization) {
+    function resolveComponent(base, relative7, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize(base, options), options);
-        relative6 = parse5(serialize(relative6, options), options);
+        relative7 = parse5(serialize(relative7, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative6.scheme) {
-        target.scheme = relative6.scheme;
-        target.userinfo = relative6.userinfo;
-        target.host = relative6.host;
-        target.port = relative6.port;
-        target.path = removeDotSegments(relative6.path || "");
-        target.query = relative6.query;
+      if (!options.tolerant && relative7.scheme) {
+        target.scheme = relative7.scheme;
+        target.userinfo = relative7.userinfo;
+        target.host = relative7.host;
+        target.port = relative7.port;
+        target.path = removeDotSegments(relative7.path || "");
+        target.query = relative7.query;
       } else {
-        if (relative6.userinfo !== void 0 || relative6.host !== void 0 || relative6.port !== void 0) {
-          target.userinfo = relative6.userinfo;
-          target.host = relative6.host;
-          target.port = relative6.port;
-          target.path = removeDotSegments(relative6.path || "");
-          target.query = relative6.query;
+        if (relative7.userinfo !== void 0 || relative7.host !== void 0 || relative7.port !== void 0) {
+          target.userinfo = relative7.userinfo;
+          target.host = relative7.host;
+          target.port = relative7.port;
+          target.path = removeDotSegments(relative7.path || "");
+          target.query = relative7.query;
         } else {
-          if (!relative6.path) {
+          if (!relative7.path) {
             target.path = base.path;
-            if (relative6.query !== void 0) {
-              target.query = relative6.query;
+            if (relative7.query !== void 0) {
+              target.query = relative7.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative6.path[0] === "/") {
-              target.path = removeDotSegments(relative6.path);
+            if (relative7.path[0] === "/") {
+              target.path = removeDotSegments(relative7.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative6.path;
+                target.path = "/" + relative7.path;
               } else if (!base.path) {
-                target.path = relative6.path;
+                target.path = relative7.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative6.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative7.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative6.query;
+            target.query = relative7.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -44803,7 +45121,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative6.fragment;
+      target.fragment = relative7.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -45107,7 +45425,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve9,
+      resolve: resolve10,
       resolveComponent,
       equal,
       serialize,
@@ -49266,7 +49584,7 @@ var init_mcp = __esm({
         let task = createTaskResult.task;
         const pollInterval = task.pollInterval ?? 5e3;
         while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-          await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
+          await new Promise((resolve10) => setTimeout(resolve10, pollInterval));
           const updatedTask = await extra.taskStore.getTask(taskId);
           if (!updatedTask) {
             throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -49875,12 +50193,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve9) => {
+        return new Promise((resolve10) => {
           const json2 = serializeMessage(message);
           if (this._stdout.write(json2)) {
-            resolve9();
+            resolve10();
           } else {
-            this._stdout.once("drain", resolve9);
+            this._stdout.once("drain", resolve10);
           }
         });
       }
@@ -49890,15 +50208,15 @@ var init_stdio2 = __esm({
 
 // engine/src/codemap.ts
 import { existsSync as existsSync14, realpathSync as realpathSync7 } from "node:fs";
-import { isAbsolute as isAbsolute5, relative as relative5, resolve as resolve7, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute6, relative as relative6, resolve as resolve8, sep as sep4 } from "node:path";
 function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative5(root, real(resolve7(root, path))).split(sep4).join("/");
-  if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
+  const rel = relative6(root, real(resolve8(root, path))).split(sep4).join("/");
+  if (rel === ".." || rel.startsWith("../") || isAbsolute6(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
   return rel;
@@ -50117,9 +50435,9 @@ __export(mcp_exports, {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync as existsSync15 } from "node:fs";
-import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join13 } from "node:path";
+import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute7, join as join14 } from "node:path";
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join13(dirname6(own2), repo));
+  const t = targetOf(isAbsolute7(repo) ? repo : join14(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -50249,6 +50567,9 @@ function toolHandlers(cwd, deps = {}) {
     claim_symbol: tool("claim_symbol", (e, a, actor) => claimSymbol(e, { task_id: a.task_id, name: a.name, file: a.file, actor }), void 0, (a) => a.task_id),
     complete_step: tool("complete_step", (e, a, actor) => withoutOutput(completeStep(e, { task_id: a.task_id, step: a.step, evidence: a.evidence, actor })), void 0, (a) => a.task_id),
     run_check: tool("run_check", (e, a, actor) => {
+      if (a.timeout_sec !== void 0 && a.timeout_sec * 1e3 > MAX_CHECK_TIMEOUT_MS) {
+        throw new EngineError("BAD_INPUT", `timeout_sec can be at most ${MAX_CHECK_TIMEOUT_MS / 1e3}; a longer check runs in a terminal, in the repository: estack run --task ${a.task_id} --step ${a.step} --timeout <seconds>`);
+      }
       const check2 = runCheck(e, {
         task_id: a.task_id,
         step: a.step,
@@ -50304,7 +50625,7 @@ function runTool(cwd, name, input2) {
   return { isError: r.isError === true, text: r.content[0].text };
 }
 function inChild(bundle, cwd, token, name, args) {
-  return new Promise((resolve9) => {
+  return new Promise((resolve10) => {
     const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: { ...process.env, [TOOL_TOKEN]: token } });
     let out = "", err = "";
     child.stdout.setEncoding("utf8").on("data", (d) => {
@@ -50315,14 +50636,14 @@ function inChild(bundle, cwd, token, name, args) {
     });
     child.stdin.on("error", () => {
     });
-    child.on("error", (x) => resolve9(text(`internal error: ${x.message}`, true)));
+    child.on("error", (x) => resolve10(text(`internal error: ${x.message}`, true)));
     child.on("close", (code) => {
       try {
         const r = JSON.parse(out);
         if (typeof r.text !== "string") throw new Error("no text");
-        resolve9(text(r.text, r.isError === true));
+        resolve10(text(r.text, r.isError === true));
       } catch {
-        resolve9(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
+        resolve10(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
       }
     });
     child.stdin.end(JSON.stringify(args));
@@ -50380,8 +50701,8 @@ var init_mcp2 = __esm({
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
     withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
-      const { output_tail: _tail, ...payload } = x.payload;
-      return { ...x, payload };
+      const { output_tail: _tail, covered: _covered, scripts: _scripts, uncommitted: _uncommitted, changed_while_it_ran: _changed, script_changed, ...payload } = x.payload;
+      return { ...x, payload: { ...payload, ...script_changed === true ? { script_changed } : {} } };
     }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
     HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
@@ -50471,8 +50792,8 @@ var init_mcp2 = __esm({
         inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), evidence: evidenceSchema, repo: repoSchema, actor: actorSchema }
       },
       run_check: {
-        description: "Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result.",
-        inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional(), repo: repoSchema, actor: actorSchema }
+        description: `Run the policy's fixed test or verify command for the task's next step and record the result. verify may run again while the task is open, after new commits: a push needs the newest verify on the pushed commit to have passed. The first failed verify on a commit is run once more by the engine; follow the note in the result. A run is cut off after ${DEFAULT_CHECK_TIMEOUT_MS / 6e4} minutes: when the check needs longer, pass timeout_sec, up to ${MAX_CHECK_TIMEOUT_MS / 1e3}. It holds for each run, so a verify that fails can take twice as long. The answer comes when the check has ended. Until then change nothing in the worktree and start no other check there.`,
+        inputSchema: { task_id: external_exports.number().int(), step: external_exports.string(), timeout_sec: external_exports.number().positive().optional().describe(`the limit of one run in seconds; ${DEFAULT_CHECK_TIMEOUT_MS / 1e3} when left out, at most ${MAX_CHECK_TIMEOUT_MS / 1e3}`), repo: repoSchema, actor: actorSchema }
       },
       handover: {
         description: "Save a handover so a fresh session (after /clear) can pick up the work. With task_id it covers that task; without, the whole session (from a workspace folder, in every repository it works in).",
@@ -50507,13 +50828,13 @@ var init_mcp2 = __esm({
 // engine/src/cli.ts
 init_engine();
 import { readSync as readSync2, realpathSync as realpathSync8, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join14, resolve as resolve8 } from "node:path";
+import { join as join15, resolve as resolve9 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join11, relative as relative4, resolve as resolve5, sep as sep3 } from "node:path";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute5, join as join11, relative as relative5, resolve as resolve6, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50573,6 +50894,7 @@ init_graph();
 init_handover();
 init_db();
 init_engine();
+init_fingerprint();
 
 // engine/src/hqhooks.ts
 init_handover();
@@ -50698,8 +51020,8 @@ function compactLines(ws, ev, deps) {
 
 // engine/src/mapfirst.ts
 init_graph();
-import { existsSync as existsSync11, statSync as statSync3 } from "node:fs";
-import { relative as relative3, sep as sep2 } from "node:path";
+import { existsSync as existsSync11, statSync as statSync4 } from "node:fs";
+import { relative as relative4, sep as sep2 } from "node:path";
 init_tasks();
 init_types();
 var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep"]);
@@ -50718,7 +51040,7 @@ function preRead(e, ev) {
     const isRead = ev.tool_name === "Read";
     const abs = readPath(ev);
     if (abs === null) return null;
-    const top = runBounded(e, existsSync11(abs) && statSync3(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
+    const top = runBounded(e, existsSync11(abs) && statSync4(abs).isDirectory() ? abs : nearestDir(abs), "git", ["rev-parse", "--show-toplevel"], HOOK_GIT_TIMEOUT_MS);
     if (top.code !== 0) return null;
     const checkout = top.stdout.trim();
     if (workerSession) {
@@ -50738,7 +51060,7 @@ function preRead(e, ev) {
     if (!task) return null;
     const mapped = mappedFiles(checkout);
     if (!mapped) return null;
-    const rel = relative3(checkout, abs).split(sep2).join("/") || ".";
+    const rel = relative4(checkout, abs).split(sep2).join("/") || ".";
     if (isRead && !mapped.has(rel)) return null;
     const by = actorId(actorOf(ev));
     const searched = e.db.prepare(
@@ -50795,7 +51117,7 @@ function consumeOverride(e, action, ref) {
   });
 }
 function resolveReal(cwd, p) {
-  const abs = resolve5(cwd, p);
+  const abs = resolve6(cwd, p);
   let d = abs;
   const rest = [];
   while (!existsSync12(d)) {
@@ -50851,13 +51173,13 @@ function preEdit(e, ev, noTask) {
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
     const inGit = `${abs}${sep3}`.toLowerCase().startsWith(`${commonReal}${sep3}`.toLowerCase());
-    const path = relative4(e.repo.root, abs).split(sep3).join("/");
+    const path = relative5(e.repo.root, abs).split(sep3).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const given = relative4(worktree, abs).split(sep3).join("/");
-  if (given.startsWith("..") || isAbsolute4(given)) return null;
-  const spelt = relative4(onDisk(worktree), onDisk(abs)).split(sep3).join("/"), rel = spelt.startsWith("..") || isAbsolute4(spelt) ? given : spelt;
+  const given = relative5(worktree, abs).split(sep3).join("/");
+  if (given.startsWith("..") || isAbsolute5(given)) return null;
+  const spelt = relative5(onDisk(worktree), onDisk(abs)).split(sep3).join("/"), rel = spelt.startsWith("..") || isAbsolute5(spelt) ? given : spelt;
   if (/^\.git(\/|$)/.test(folded(rel))) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
@@ -50875,10 +51197,10 @@ function preEdit(e, ev, noTask) {
   }
   return denyEdit(e, ev, worktree, rel, "no_task", noTask(worktree, rel));
 }
-function recordAsk(e, ev, taskId, action, command) {
+function recordAsk(e, ev, taskId, action, command, scripts = []) {
   const id = ev.tool_use_id;
   if (id && e.db.prepare("SELECT 1 FROM events WHERE kind = 'ask' AND json_extract(payload_json, '$.tool_use_id') = ? LIMIT 1").get(id)) return;
-  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command });
+  logEvent(e, actorOf(ev), "ask", taskId, { tool_use_id: id ?? null, action, command, ...scripts.length ? { scripts } : {} });
 }
 function pushedBranch(e, cwd, command) {
   const current = (dir) => runBounded(e, dir, "git", ["branch", "--show-current"], HOOK_GIT_TIMEOUT_MS).stdout.trim();
@@ -50909,9 +51231,9 @@ function pushedBranch(e, cwd, command) {
   if (args.some((w) => w === "--delete" || w === "-d")) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
-  if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
-  const named2 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
-  const [from, to] = named2 === void 0 ? [] : named2.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  if (ref === void 0 && args.includes("--tags")) return { branch: "refs/tags/*", pr: false, kind: "tag", dir: gitDir, single };
+  const named3 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
+  const [from, to] = named3 === void 0 ? [] : named3.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
   if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
   const branch = from !== void 0 && from !== "" && from !== "HEAD" ? from : current(gitDir);
@@ -50963,13 +51285,17 @@ function preBash(e, ev, parsed) {
 function pushGate(e, ev, command, v) {
   const { branch, pr, dest, kind, dir, single } = pushedBranch(e, ev.cwd, command);
   const where = pr ? "open the feature PR from its worktree (cd <feature cwd> && gh pr create) or pass --head <feature branch>" : "push the feature branch from its worktree (git -C <feature cwd> push) or name it (git push origin <feature branch>)";
-  const ask = (taskId, why) => {
-    recordAsk(e, ev, taskId, v.action, command);
+  const ask = (taskId, why, scripts2 = []) => {
+    recordAsk(e, ev, taskId, v.action, command, scripts2);
     return pre("ask", `${v.action} (pattern ${v.pattern}) ${why}`);
+  };
+  const askAnyway = (taskId, why) => {
+    const scripts2 = newScriptsBehind(e, dir, [branch || "HEAD"], taskId);
+    return ask(taskId, scripts2.length ? `${changedCheck(scripts2)}; ${why}` : why, scripts2);
   };
   const denied = (reason, taskId, message) => {
     const found = findOverride(e, v.action);
-    if (found !== null) return ask(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
+    if (found !== null) return askAnyway(taskId, `allowed once by an owner override (approval #${found}); the owner must confirm`);
     logOnce(e, ev, "gate_denied", taskId, { action: v.action, command, reason });
     return deny(message);
   };
@@ -50983,7 +51309,7 @@ function pushGate(e, ev, command, v) {
   if (main2 !== null && kind === "branch" && branch === main2) {
     return denied("default_branch", null, pr ? `a PR from ${main2} is not opened; ${where}` : `${intoDefault(main2)}; ${where}`);
   }
-  if (kind === "tag") return ask(null, "pushes a tag; the owner must confirm");
+  if (kind === "tag") return askAnyway(null, "pushes a tag; the owner must confirm");
   if (kind === "delete") return ask(null, `deletes the remote branch ${dest ?? "named"}; the owner must confirm`);
   const r = pushReadiness(e, branch);
   const t = r.task;
@@ -51001,9 +51327,12 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  if (v.kind === "ask") return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, the owner must confirm`);
-  if (!single) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`);
-  if (main2 === null) return ask(t.id, `for task #${t.id} "${t.title}": verify passed on ${sha}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`);
+  const changed = newScriptsOn(e, sha, t.id), scripts = [...changed.verify, ...changed.test], task = `for task #${t.id} "${t.title}":`;
+  const passed = scripts.length ? changedPass(sha, changed) : `verify passed on ${sha}`;
+  if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
+  if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);
+  if (main2 === null) return ask(t.id, `${task} ${passed}, but the repository has no default branch to check the push against (origin/HEAD is not set and there is no main or master), so the owner must confirm`, scripts);
+  if (scripts.length) return ask(t.id, `${task} ${passed}, so the owner must confirm`, scripts);
   logOnce(e, ev, "auto_allowed", t.id, { action: v.action, command, task_id: t.id, head_sha: sha });
   return pre("allow", `${v.action} for task #${t.id} "${t.title}": verify passed on ${sha}`);
 }
@@ -51216,7 +51545,7 @@ function postToolUse(e, ev) {
   const by = `${actor.session_id}/${actor.agent_id ?? "main"}`;
   tx(e, () => {
     e.db.prepare("INSERT INTO approvals (task_id, action, command, decision, by, at) VALUES (?, ?, ?, 'approved', ?, ?)").run(row.task_id, p.action, p.command, by, e.now().toISOString());
-    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action });
+    logEvent(e, actor, "approved", row.task_id, { tool_use_id: ev.tool_use_id, action: p.action, ...p.scripts ? { scripts: p.scripts } : {} });
   });
   return null;
 }
@@ -51539,9 +51868,10 @@ function ownerReleaseTask(e, input2, env) {
 }
 
 // engine/src/githooks.ts
+init_fingerprint();
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join12, resolve as resolve6 } from "node:path";
+import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join13, resolve as resolve7 } from "node:path";
 init_claims();
 init_match();
 init_tasks();
@@ -51602,12 +51932,12 @@ function installGitHooks(repoRoot, enginePath) {
   const hp = cfg.status === 0 ? cfg.stdout.trim() : "";
   if (hp) return { installed: [], chained: [], skipped: `core.hooksPath is set (${hp})` };
   const r = runGit(repoRoot, ["rev-parse", "--git-path", "hooks"]);
-  const dir = resolve6(repoRoot, r);
+  const dir = resolve7(repoRoot, r);
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
-    const p = join12(dir, name);
-    if (existsSync13(p) && !readFileSync5(p, "utf8").includes(MANAGED_MARK)) {
+    const p = join13(dir, name);
+    if (existsSync13(p) && !readFileSync6(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
       for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);
@@ -51639,7 +51969,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync13(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync13(resolve7(toplevel, mergeHead.stdout.trim()))) return null;
   const git3 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -51665,16 +51995,21 @@ function prePush(e, cwd, stdin) {
   } catch (x) {
     if (!(x instanceof EngineError)) throw x;
   }
+  const tags = [];
   for (const line of stdin.split("\n")) {
     const [localRef, localSha, remoteRef] = line.trim().split(/\s+/);
     if (!localRef || !localSha || !remoteRef) continue;
+    if (remoteRef.startsWith("refs/tags/") && !ZEROS.test(localSha)) tags.push(localSha);
     const refusal = main2 !== null && remoteRef === `refs/heads/${main2}` ? intoDefault(main2) : branchRefusal(e, cwd, localRef, localSha, remoteRef);
     if (refusal === null) continue;
     if (consumeOverride(e, "git_push", `pre-push:${remoteRef.replace(/^refs\/heads\//, "")}`) !== null) continue;
     return refusal;
   }
-  return null;
+  const scripts = tags.length ? unnamed(e, newScriptsBehind(e, cwd, tags, null)) : [];
+  if (scripts.length === 0 || consumeOverride(e, "git_push", "pre-push:tags") !== null) return null;
+  return `${changedCheck(scripts)}; push each tag with a git push command of its own, so that they are asked`;
 }
+var unnamed = (e, scripts) => [...e.policy.actions.ask, ...e.policy.actions.auto_when_verified].includes("git_push") ? unasked(e, scripts) : [];
 function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (ZEROS.test(localSha) || !remoteRef.startsWith("refs/heads/")) return null;
   const remote = remoteRef.slice("refs/heads/".length);
@@ -51691,7 +52026,9 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (r.verify === "skipped") return null;
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
-  return r.verify === "failed" ? failedVerify(r.task.id, localSha) : null;
+  if (r.verify === "failed") return failedVerify(r.task.id, localSha);
+  const scripts = unnamed(e, Object.values(newScriptsOn(e, localSha, r.task.id)).flat());
+  return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }
 
 // engine/src/cli.ts
@@ -51729,7 +52066,7 @@ var USAGE = `usage: estack <command>
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
   tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
-var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
+var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"];
 var Usage = class extends Error {
 };
 var runHookDeny = (reason) => ({
@@ -51844,16 +52181,7 @@ var shareLines = (folders) => folders.map((f) => `  ${f.folder} ${f.percent}%
 ` + f.sub.map((s) => `    ${s.folder} ${s.percent}%
 `).join("")).join("");
 var MAP_OFF = "the code map is off (code_map.enabled is false in .estack/policy.yaml)\n";
-var NOT_FOUND = `code map off: Graphify not found. Install it with ${INSTALL_HINT}, then add a code_map block to .estack/policy.yaml yourself (see /estack:setup) and run "estack map update".
-`;
 var NOT_APPLIED = "policy.yaml already exists, so --code-map and --exclude were not applied; to change the code map, edit the code_map block in .estack/policy.yaml yourself.\n";
-function mapEnabled(cwd) {
-  try {
-    return loadPolicy(findRepo(cwd)).code_map.enabled;
-  } catch {
-    return false;
-  }
-}
 function mapStatus(e, json2, out) {
   const version2 = graphifyVersion(e);
   const supported = version2 !== null && versionSupported(version2);
@@ -51903,13 +52231,13 @@ function dispatch(cmd, rest, io) {
       const exec = io.exec ?? realExec;
       const v = opt["code-map"] === "off" ? null : graphifyVersion({ exec, cwd: io.cwd });
       const supported = v !== null && versionSupported(v);
-      const mapOn = opt["code-map"] === "on" || opt["code-map"] === void 0 && supported;
+      const asked = opt["code-map"] === "on", mapOn = asked || opt["code-map"] === void 0 && supported;
       const exclude = (opt.exclude ?? "").split(",").map((g) => g.trim()).filter(Boolean);
-      const { created } = initRepo(io.cwd, { codeMap: mapOn, exclude });
+      const { created } = initRepo(io.cwd, { codeMap: asked, exclude });
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
-      const enginePath = opt.engine !== void 0 ? resolve8(io.cwd, opt.engine) : runningBundle();
+      const enginePath = opt.engine !== void 0 ? resolve9(io.cwd, opt.engine) : runningBundle();
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -51920,7 +52248,6 @@ function dispatch(cmd, rest, io) {
         if (h.chained.length) io.out(`chained existing hooks: ${h.chained.join(", ")}
 `);
       }
-      if (opt["code-map"] === void 0 && !supported && (fresh || !mapEnabled(io.cwd))) io.out(NOT_FOUND);
       if (mapOn) {
         const e = openEngine(io.cwd, { exec });
         try {
@@ -51928,7 +52255,7 @@ function dispatch(cmd, rest, io) {
             const checkout = e.repo.root;
             const r = buildGraph(e, checkout, BUILD_TIMEOUT_MS);
             if (fresh && (!r.ok || r.files === 0)) {
-              writeFileSync5(join14(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
+              writeFileSync5(join15(e.repo.estackDir, "policy.yaml"), defaultPolicyYaml({ codeMap: false, exclude }));
               io.out(`code map off: ${r.ok ? "Graphify mapped no files" : r.error}; nothing to map yet. Turn it on later by editing the code_map block in .estack/policy.yaml.
 `);
             } else {
@@ -52011,7 +52338,7 @@ function dispatch(cmd, rest, io) {
       const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
       if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
       try {
-        const r = initWorkspace(resolve8(io.cwd, pos[0] ?? "."));
+        const r = initWorkspace(resolve9(io.cwd, pos[0] ?? "."));
         if (bool.has("json")) {
           io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
           return 0;
@@ -52056,7 +52383,7 @@ function dispatch(cmd, rest, io) {
       const step = need(opt, "step");
       const timeout_ms = opt.timeout !== void 0 ? num(opt.timeout, "--timeout") * 1e3 : void 0;
       const r = runCheck(openEngine(io.cwd), { task_id, step, actor: CLI_ACTOR, timeout_ms });
-      io.out(`${r.ok ? r.flaky ? "ok, flaky" : "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms}ms)
+      io.out(`${r.ok ? r.flaky ? "ok, flaky" : "ok" : "failed"} (exit ${r.exit_code ?? "none"}${r.timed_out ? ", timed out" : ""}, ${r.duration_ms === null ? "not run again" : `${r.duration_ms}ms`})
 `);
       if (r.output_tail) io.out(r.output_tail.endsWith("\n") ? r.output_tail : r.output_tail + "\n");
       if (r.note) io.out(r.note + "\n");

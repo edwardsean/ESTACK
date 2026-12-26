@@ -158,11 +158,25 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
     expect(v(`bash -c "git push origin main"`)).toMatchObject({ kind: "verified", action: "git_push" });
     expect(denied(`eval "git commit --no-verify"`)).toBe(true);
     expect(v(`sh -c 'grep "git push" docs'`)).toEqual({ kind: "none" });
+    // An option among others can take the next word: `pipefail` is neither the string nor a script.
+    expect(v("bash -co pipefail 'npx wrangler deploy'")).toMatchObject({ kind: "ask", action: "deploy" });
+    expect(v(`bash -euo pipefail -c 'grep "git push" docs'`)).toEqual({ kind: "none" });
     expect(denied(`ssh host 'git commit --no-verify'`)).toBe(true);
     expect(denied(`bash -lc "rm -rf .estack"`)).toBe(true);
     // Piped into a shell or an interpreter: today's text match.
     expect(v(`echo "git push origin x" | sh`)).toMatchObject({ kind: "verified", action: "git_push" });
     expect(denied(`python3 -c "import os; os.system('git commit --no-verify')"`)).toBe(true);
+  });
+
+  test("an option takes the next word as that shell reads it, so the string behind it is always found", () => {
+    // bash takes its long options with one dash as well: `-login` is no `-o`, and `-rcfile` no `-c`.
+    for (const shell of ["bash", "sh"]) for (const options of ["-login", "-posix", "-noprofile", "-noediting", "-verbose", "-norc", "-noprofile -norc", "-restricted", "-rcfile x", "-init-file x", "--rcfile x", "-euo pipefail", "-oe pipefail", "+o errexit"]) {
+      expect.soft(denied(`${shell} ${options} -c "rm -rf .estack"`), `${shell} ${options}`).toBe(true);
+    }
+    // zsh and ksh take a name in the same word too.
+    for (const shell of ["zsh", "/bin/ksh", "$SHELL"]) for (const options of ["-opipefail -c", "-euopipefail -c", "+oerrexit -c", "-copipefail", "-euo pipefail -c", "-co pipefail"]) {
+      expect.soft(denied(`${shell} ${options} "rm -rf .estack"`), `${shell} ${options}`).toBe(true);
+    }
   });
 
   test("read-only forms of deploy and migration commands pass; the others still ask", () => {
