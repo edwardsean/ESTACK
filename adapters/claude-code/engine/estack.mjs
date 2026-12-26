@@ -32424,7 +32424,8 @@ function newScriptsOn(e, sha, task_id) {
   return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
 }
 function newScriptsBehind(e, dir, names, task_id) {
-  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...names.map((n) => n.includes("*") ? `--glob=${n}` : n)], HOOK_GIT_TIMEOUT_MS);
+  const revs = names.filter((n) => !n.startsWith("-")).map((n) => n.includes("*") ? `--glob=${n}` : n);
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set(e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all().map((v) => v.sha));
   const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
   return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];

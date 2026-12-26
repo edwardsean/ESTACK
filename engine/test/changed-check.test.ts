@@ -121,6 +121,14 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     expect(w.push("git push --tags", "after").reason).toMatch(PLAIN);
   });
 
+  test("what a push names is never an option of the engine's own git: this one would empty the file", () => {
+    const { e, dir, w } = emptied(), file = join(dir, "kept.txt");
+    writeFileSync(file, "kept\n");
+    expect(w.push(`git push origin '+--output=${file}:refs/tags/v2'`).decision).toBe("ask");
+    expect(prePush(e, w.cwd, `x --output=${file} refs/tags/v2 ${"0".repeat(40)}\n`)).toBeNull();
+    expect(readFileSync(file, "utf8")).toBe("kept\n");
+  });
+
   test("a script that changed while it ran: a yes covers that run, not the script it became", () => {
     const { work } = checkRepo({ test: "true", verify: SCRIPT, worktree_setup: COPY }, { script: `echo '# more' >> ${OWN}\ntrue\n` }), w = work({ title: 'a "task": verify passed on 1234567' }), sha = w.commit();
     w.verify();

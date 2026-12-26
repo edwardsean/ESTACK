@@ -102,10 +102,12 @@ export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Sc
 
 /**
  * The same for every commit that a push takes along by these names, as git reads them: `v1`, `HEAD`, a tag's own object, or
- * `refs/tags/*` for all of them. There can be thousands, so only those with a verify are looked at.
+ * `refs/tags/*` for all of them. There can be thousands, so only those with a verify are looked at. A name comes from the
+ * command, so one with a dash in front, which no name has, is left out: `--output=<file>` would write that file.
  */
 export function newScriptsBehind(e: Engine, dir: string, names: string[], task_id: number | null): Script[] {
-  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...names.map((n) => (n.includes("*") ? `--glob=${n}` : n))], HOOK_GIT_TIMEOUT_MS);
+  const revs = names.filter((n) => !n.startsWith("-")).map((n) => (n.includes("*") ? `--glob=${n}` : n));
+  const r = runBounded(e, dir, "git", ["rev-list", "--no-walk", "--ignore-missing", ...revs], HOOK_GIT_TIMEOUT_MS);
   const verified = new Set((e.db.prepare("SELECT DISTINCT json_extract(payload_json, '$.head_sha') sha FROM evidence WHERE step = 'verify' AND ok = 1").all() as { sha: string | null }[]).map((v) => v.sha));
   const found = r.stdout.split("\n").filter((sha) => verified.has(sha)).flatMap((sha) => newScriptsOn(e, sha, task_id));
   return [...new Map(found.map((s) => [JSON.stringify(s), s])).values()];
