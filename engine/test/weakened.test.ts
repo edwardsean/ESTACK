@@ -118,6 +118,14 @@ describe("checkChanges", () => {
     });
   });
 
+  test("a script that the verify command starts is flagged however the command names it", () => {
+    for (const [verify, file] of [["cd scripts && ./check.sh", "scripts/check.sh"], ["bash $(git rev-parse --show-toplevel)/scripts/check.sh", "scripts/check.sh"], ["bash 'scripts/my check.sh'", "scripts/my check.sh"]]) {
+      const t = setup({ [file]: "exit 1\n", "scripts/other.sh": "exit 1\n" }, verify);
+      t.commit({ [file]: "exit 0\n", "scripts/other.sh": "exit 0\n" });
+      expect(t.whys(), verify).toEqual({ [file]: "run by the test or verify command" });
+    }
+  });
+
   test("the settings of other test runners, and what make runs, are flagged too", () => {
     const pyproject = '[project]\nname = "x"\n\n[tool.pytest.ini_options]\naddopts = "--strict"\n';
     const t = setup({ Makefile: "check:\n\ttrue\n", "jest.config.js": "a", "pytest.ini": "a", "pyproject.toml": pyproject, "setup.cfg": "[metadata]\nname = x\n", "web/package.json": '{"jest":{"bail":true}}' }, "make -v");

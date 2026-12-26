@@ -30864,8 +30864,7 @@ function checkChanges(e, t, into) {
     return r.stdout;
   };
   const at = (ref, f) => git3(["show", `${ref}:${f}`]);
-  const commands = Object.values(e.policy.commands).join(" ");
-  const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
+  const run = new Set(Object.values(e.policy.commands).flatMap((c) => [...c.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean), ...startedScripts(t.cwd, c)]));
   if (run.has("make")) run.add("Makefile");
   if (run.has("just")) run.add("justfile");
   const fields = git3(["diff", "--name-status", "-M", "-z", base, head]).split("\0").filter((x) => x !== "");
@@ -30913,6 +30912,7 @@ var init_weakened = __esm({
   "engine/src/weakened.ts"() {
     "use strict";
     init_duplicates();
+    init_match();
     init_tasks();
     init_types();
     CI = /^(\.github\/(workflows|actions)\/|\.circleci\/|\.buildkite\/|(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|Jenkinsfile)$)/;

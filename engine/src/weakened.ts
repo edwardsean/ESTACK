@@ -1,6 +1,7 @@
 import { basename, extname } from "node:path";
 import { isTestFile } from "./duplicates";
 import type { Engine } from "./engine";
+import { startedScripts } from "./match";
 import { defaultBranch, runBounded } from "./tasks";
 import { EngineError, type Task } from "./types";
 
@@ -132,8 +133,9 @@ export function checkChanges(e: Engine, t: Task, into?: string): CheckChange[] {
     return r.stdout;
   };
   const at = (ref: string, f: string) => git(["show", `${ref}:${f}`]);
-  const commands = Object.values(e.policy.commands).join(" ");
-  const run = new Set(commands.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean));
+  // Every file a command names, and the scripts it starts: after a `cd`, one has another name than the command says.
+  const run = new Set(Object.values(e.policy.commands).flatMap((c) =>
+    [...c.split(/[\s;&|()"']+/).map((w) => w.replace(/^\.\//, "")).filter(Boolean), ...startedScripts(t.cwd, c)]));
   if (run.has("make")) run.add("Makefile");
   if (run.has("just")) run.add("justfile");
 
