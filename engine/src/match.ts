@@ -857,8 +857,10 @@ export function gitCall(words: string[]): GitCall | null {
 const MAX_DEPTH = 4;
 /** ssh options that take the next word as their value. */
 const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
-/** Whether a shell's option takes the next word as its value, also when it stands among others: `-euo pipefail`. */
-const shellValue = (w: string): boolean => /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w) || w === "--rcfile" || w === "--init-file";
+/** Shell options that take the next word as their value. */
+const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+/** Whether a shell's option takes the next word, also as one among others: `-euo pipefail`. */
+const shellValue = (w: string): boolean => SHELL_VALUES.has(w) || /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w);
 
 /**
  * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
