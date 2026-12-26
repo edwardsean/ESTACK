@@ -41,6 +41,7 @@ const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If you
 const scriptNote = (scripts: Script[]) => `${changedCheck(scripts)}: say what changed in it and why, before anything is pushed.`;
 const countedNote = (id: number, at: string) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
 const WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
+const LATE_NOTE = "verify has passed on this commit, and this newer run of the same check didn't. The newest run decides, so a push is refused until verify passes again. Find out why it ended like this, then call run_check with step verify.";
 const NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
 const hiddenNote = (line: string) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
 
@@ -79,6 +80,17 @@ function assertRunnable(v: TaskView, step: string): void {
   throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
 }
 const verifyDone = (v: TaskView): boolean => v.steps.some((s) => s.name === "verify" && s.status === "done");
+/**
+ * Whether a run that has ended can be written down. Another run may have finished its step meanwhile: that is no reason to lose
+ * this one, since the newest decides. Only a closed task and a step the owner skipped take none, and then the refusal says how
+ * the run ended, because nothing else will.
+ */
+function assertWritable(v: TaskView, step: string, row: Row): void {
+  const closed = v.task.status !== "open";
+  if (!closed && !v.steps.some((s) => s.name === step && s.status === "skipped")) return;
+  throw new EngineError(closed ? "TASK_CLOSED" : "OUT_OF_ORDER",
+    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out ? "was cut off" : "failed"}`);
+}
 
 /**
  * What keeps the checkout from being its HEAD commit, or null: changed tracked files, or untracked files git does not
@@ -246,33 +258,36 @@ function countTest(e: Engine, input: { task_id: number; step: string; actor: Act
 /**
  * Write a run's row, finish its step when it passed, and say what the agent should know about it. Whether it is flaky and
  * whether the owner knows its scripts is read from the other rows under the write lock, so their order decides, not when a run
- * began. Null, and nothing is written, for a verify whose test isn't the newest run any more.
+ * began. A test with verify's own command that fails on the commit after verify passed there is written as the newest verify, or
+ * the older pass would stand. Null, and nothing is written, for a verify whose test isn't the newest run any more.
  */
 function written(e: Engine, input: { task_id: number; step: string; actor: Actor }, row: Row, took: number, ...notes: (string | null)[]): CheckResult | null {
   const done = tx(e, () => {
-    // Re-check under the write lock: the task may have moved while the command ran.
-    // Another run may have finished the step in the meantime: then this one only adds its evidence.
+    // Looked at again under the write lock: the task may have moved while the command ran.
     const cur = getTask(e, input.task_id);
-    assertRunnable(cur, input.step);
+    assertWritable(cur, input.step, row);
     if (row.counted_run !== undefined && newestRun(e, row.command, row.head_sha!)?.id !== row.counted_run) return null;
-    const changed = newScripts(e, row.scripts, input.step === "verify" ? row.command : undefined), marks = {
+    const passed = cur.evidence.filter((x) => x.step === "verify" && x.ok).at(-1)?.payload.head_sha;
+    const late = !row.ok && input.step === "test" && row.command === e.policy.commands.verify && row.uncommitted === 0 && row.head_sha === passed;
+    const step = late ? "verify" : input.step;
+    const changed = newScripts(e, row.scripts, step === "verify" ? row.command : undefined), marks = {
       ...(row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true as const } : {}),
       script_changed: scriptChanged(row.scripts, changed),
     };
-    insertEvidence(e, input.task_id, input.step, "command", row.ok, { ...row, ...marks }, input.actor);
-    logEvent(e, input.actor, "evidence", input.task_id, { step: input.step, kind: "command", ok: row.ok });
-    if (!row.ok || cur.next?.name !== input.step) return { changed, marks, closed: false };
-    const closed = finishStep(e, input.task_id, input.step, input.actor);
-    logEvent(e, input.actor, "step_done", input.task_id, { step: input.step, closed });
-    return { changed, marks, closed };
+    insertEvidence(e, input.task_id, step, "command", row.ok, { ...row, ...marks }, input.actor);
+    logEvent(e, input.actor, "evidence", input.task_id, { step, kind: "command", ok: row.ok });
+    if (!row.ok || cur.next?.name !== step) return { changed, marks, late, closed: false };
+    const closed = finishStep(e, input.task_id, step, input.actor);
+    logEvent(e, input.actor, "step_done", input.task_id, { step, closed });
+    return { changed, marks, late, closed };
   });
   if (done === null) return null;
-  const { changed, marks, closed } = done;
+  const { changed, marks, late, closed } = done;
   if (closed) removeOnClose(e, input.task_id);
   recordOutcomes(e, { remote: false });
   const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
   const hidden = row.ok ? hiddenFailures(covered) : null;
   return saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(marks.flaky ? { flaky: true } : {}), ...(changed.length ? { script_changed: true } : {}) },
-    changed.length ? scriptNote(changed) : null, marks.flaky ? FLAKY_NOTE : null, ...notes, hidden === null ? null : hiddenNote(hidden), changedNote(row.changed_while_it_ran, input.step),
+    changed.length ? scriptNote(changed) : null, marks.flaky ? FLAKY_NOTE : null, late ? LATE_NOTE : null, ...notes, hidden === null ? null : hiddenNote(hidden), changedNote(row.changed_while_it_ran, input.step),
     coversTheParts(e, input, row) ? WHOLE_NOTE : null);
 }

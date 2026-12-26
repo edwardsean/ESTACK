@@ -32562,6 +32562,14 @@ function assertRunnable(v, step) {
   if (v.next?.name === step || step === "verify" && verifyDone(v)) return;
   throw new EngineError("OUT_OF_ORDER", `step "${step}" is not next; the next step is "${v.next?.name}"`);
 }
+function assertWritable(v, step, row) {
+  const closed = v.task.status !== "open";
+  if (!closed && !v.steps.some((s) => s.name === step && s.status === "skipped")) return;
+  throw new EngineError(
+    closed ? "TASK_CLOSED" : "OUT_OF_ORDER",
+    `${closed ? `task ${v.task.id} is ${v.task.status}` : `the owner skipped ${step}`}, so this result is not written down: the check ${row.ok ? "passed" : row.timed_out ? "was cut off" : "failed"}`
+  );
+}
 function notCommitted(e, cwd) {
   const r = runBounded(e, cwd, "git", ["status", "--porcelain", "--untracked-files=normal"]);
   if (r.code !== 0) throw new EngineError("BAD_EVIDENCE", `git status failed in ${cwd}: ${r.stderr.trim()}`);
@@ -32684,21 +32692,24 @@ function countTest(e, input2, v, command, head) {
 function written(e, input2, row, took, ...notes) {
   const done = tx(e, () => {
     const cur = getTask(e, input2.task_id);
-    assertRunnable(cur, input2.step);
+    assertWritable(cur, input2.step, row);
     if (row.counted_run !== void 0 && newestRun(e, row.command, row.head_sha)?.id !== row.counted_run) return null;
-    const changed2 = newScripts(e, row.scripts, input2.step === "verify" ? row.command : void 0), marks2 = {
+    const passed = cur.evidence.filter((x) => x.step === "verify" && x.ok).at(-1)?.payload.head_sha;
+    const late3 = !row.ok && input2.step === "test" && row.command === e.policy.commands.verify && row.uncommitted === 0 && row.head_sha === passed;
+    const step = late3 ? "verify" : input2.step;
+    const changed2 = newScripts(e, row.scripts, step === "verify" ? row.command : void 0), marks2 = {
       ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true } : {},
       script_changed: scriptChanged(row.scripts, changed2)
     };
-    insertEvidence(e, input2.task_id, input2.step, "command", row.ok, { ...row, ...marks2 }, input2.actor);
-    logEvent(e, input2.actor, "evidence", input2.task_id, { step: input2.step, kind: "command", ok: row.ok });
-    if (!row.ok || cur.next?.name !== input2.step) return { changed: changed2, marks: marks2, closed: false };
-    const closed2 = finishStep(e, input2.task_id, input2.step, input2.actor);
-    logEvent(e, input2.actor, "step_done", input2.task_id, { step: input2.step, closed: closed2 });
-    return { changed: changed2, marks: marks2, closed: closed2 };
+    insertEvidence(e, input2.task_id, step, "command", row.ok, { ...row, ...marks2 }, input2.actor);
+    logEvent(e, input2.actor, "evidence", input2.task_id, { step, kind: "command", ok: row.ok });
+    if (!row.ok || cur.next?.name !== step) return { changed: changed2, marks: marks2, late: late3, closed: false };
+    const closed2 = finishStep(e, input2.task_id, step, input2.actor);
+    logEvent(e, input2.actor, "step_done", input2.task_id, { step, closed: closed2 });
+    return { changed: changed2, marks: marks2, late: late3, closed: closed2 };
   });
   if (done === null) return null;
-  const { changed, marks, closed } = done;
+  const { changed, marks, late: late2, closed } = done;
   if (closed) removeOnClose(e, input2.task_id);
   recordOutcomes(e, { remote: false });
   const { command: _command, head_sha: _head, scripts: _scripts, uncommitted: _uncommitted, limit_ms: _limit, covered, ...ran } = row;
@@ -32707,13 +32718,14 @@ function written(e, input2, row, took, ...notes) {
     { ...ran, covered: covered.length ? covered : NO_NUMBER, ...marks.flaky ? { flaky: true } : {}, ...changed.length ? { script_changed: true } : {} },
     changed.length ? scriptNote(changed) : null,
     marks.flaky ? FLAKY_NOTE : null,
+    late2 ? LATE_NOTE : null,
     ...notes,
     hidden === null ? null : hiddenNote(hidden),
     changedNote(row.changed_while_it_ran, input2.step),
     coversTheParts(e, input2, row) ? WHOLE_NOTE : null
   );
 }
-var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, countedNote, WHOLE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone, onOneCommit, newestRun;
+var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, countedNote, WHOLE_NOTE, LATE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone, onOneCommit, newestRun;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
@@ -32735,6 +32747,7 @@ var init_checks3 = __esm({
     scriptNote = (scripts) => `${changedCheck(scripts)}: say what changed in it and why, before anything is pushed.`;
     countedNote = (id, at) => `this verify did not run again: it counts run #${id}, the test of ${at}, which passed on this same commit with the same check and nothing uncommitted. Call verify once more to run it.`;
     WHOLE_NOTE = "this feature was built in parts, and this is the run that has to cover it as a whole. The parts may have run only their own tests, and a check that picks its tests by what changed runs only some of them here too. Say in the PR what ran, by the numbers in `covered`, and where the rest runs.";
+    LATE_NOTE = "verify has passed on this commit, and this newer run of the same check didn't. The newest run decides, so a push is refused until verify passes again. Find out why it ended like this, then call run_check with step verify.";
     NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
     hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
     spell = (ms) => ms >= 6e4 && ms % 6e4 === 0 ? `${ms / 6e4} minute${ms === 6e4 ? "" : "s"}` : `${ms / 1e3} seconds`;

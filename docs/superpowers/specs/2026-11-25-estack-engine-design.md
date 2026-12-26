@@ -1580,6 +1580,7 @@ One shell line could empty a check that git doesn't know, such as `.estack/verif
 - **A check has a fingerprint:** its command, and the content of each script the command starts, read in the task's own folder before and after the run. Another content than the owner knows is marked in every row until the owner says yes to a push whose question names it. It is compared with what the owner knows and not with the row before, or a `test`, a part or the engine's own second run would use the change up.
 - **The answer quotes what the output says about what ran**, also beside a pass, and says when the output gives no number. The end of both outputs is kept.
 - **The same check runs once on one commit.** A `test` with the command of `verify`, on exactly that commit, counts as it. Asked for again, `verify` runs.
+- **Of two runs at once each leaves its row**, and the newest decides: a failure that comes after a pass takes it back.
 - **The last `verify` of a feature in parts** says that it has to cover the feature as a whole. The engine has one command, so it can't say that it did.
 - **Time.** A tool call may stay silent for 4.5 hours, since a check may take 2 hours and a failed `verify` runs twice. A hook has 120 seconds in place of 10, and one git call in it 20 in place of 5: with a git that needs 12 seconds, the question at a push takes 85.
 - **The code map is off** in a new policy, also where Graphify is installed.

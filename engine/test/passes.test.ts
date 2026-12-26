@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { MAX_CHECK_TIMEOUT_MS } from "../src/checks";
 import { realExec, type Exec } from "../src/exec";
 import { planTasks, withdrawTask } from "../src/plan";
+import type { EngineError } from "../src/types";
 import { COPY, SCRIPT, checkRepo, main, put, sh } from "./check-rig";
 import { tempDir } from "./helpers";
 
@@ -157,6 +158,80 @@ console.log(JSON.stringify(runCheck(openEngine(${JSON.stringify(dir)}), { task_i
     rmSync(flag);
     expect(w2.test()).toMatchObject({ ok: true, flaky: true });
     expect(w2.verify()).toMatchObject({ ok: true, flaky: true });
+  });
+
+  /** A feature at its test step. What stands in `during` happens while the next command is at work: another run that ends before it, for example. */
+  const meeting = (commands: { test: string; verify: string }) => {
+    const during: (() => void)[] = [];
+    const exec: Exec = { run: realExec.run, shell: (command, opts) => { during.shift()?.(); return realExec.shell(command, opts); } };
+    const { e, work } = checkRepo(commands, { exec }), w = work({ type: "feature" }).ready();
+    w.commit({ "b.md": "1\n" });
+    return { e, during, w, seen: () => w.rows().map((x) => [x.step, x.ok, x.payload.flaky ?? false]) };
+  };
+  /** One command for both steps, which fails while the file is there. */
+  const oneCheck = () => { const broken = join(tempDir("estack-flag-"), "broken"), command = `test ! -f ${broken}`; return { broken, ...meeting({ test: command, verify: command }) }; };
+
+  test("of two tests at once the one that fails later leaves its row and says so, and verify really runs", () => {
+    const { broken, during, w, seen } = oneCheck();
+    during.push(() => { expect(w.test().ok).toBe(true); writeFileSync(broken, ""); });
+    expect(w.test()).toMatchObject({ ok: false, exit_code: 1 });
+    expect(seen()).toEqual([["test", true, false], ["test", false, false]]);
+    expect(w.push().decision).toBe("deny");
+    rmSync(broken);
+    const verify = w.verify();
+    expect(verify).toMatchObject({ ok: true, flaky: true });
+    expect(verify.counted_run).toBeUndefined();
+    expect(w.push(undefined, "push-2").decision).toBe("allow");
+  });
+
+  test("a test that fails after verify was answered from another one takes that pass back, until verify has run", () => {
+    const { broken, during, w, seen } = oneCheck();
+    during.push(() => {
+      w.test();
+      expect(w.verify().counted_run).toBeDefined();
+      expect(w.push().decision).toBe("allow");
+      writeFileSync(broken, "");
+    });
+    const late = w.test();
+    expect(late.ok).toBe(false);
+    expect(late.note).toContain("a push is refused until verify passes again");
+    expect(seen()).toEqual([["test", true, false], ["verify", true, false], ["verify", false, false]]);
+    expect(w.push("gh pr create --fill", "pr")).toMatchObject({ decision: "deny", reason: expect.stringContaining("failed on") });
+    rmSync(broken);
+    expect(w.verify()).toMatchObject({ ok: true, flaky: true });
+    expect(w.push("gh pr create --fill", "pr-2").decision).toBe("allow");
+  });
+
+  test("verify's pass stands when that failure is of another check, of more than the commit, or of an older commit", () => {
+    for (const other of ["check", "files", "commit"]) {
+      const broken = join(tempDir("estack-flag-"), "broken"), one = `test ! -f ${broken}`, { during, w, seen } = meeting({ test: one, verify: other === "check" ? `${one} && true` : one });
+      if (other === "files") put(w.cwd, { "a.ts": "2\n" });
+      during.push(() => {
+        w.test();
+        sh(w.cwd, "git checkout -q -- a.ts");
+        if (other === "commit") w.commit();
+        w.verify();
+        writeFileSync(broken, "");
+      });
+      const late = w.test();
+      expect(late.ok).toBe(false);
+      expect(late.note ?? "", other).not.toContain("a push is refused");
+      expect(seen(), other).toEqual([["test", true, false], ["verify", true, false], ["test", false, false]]);
+      expect(w.push().decision, other).toBe("allow");
+    }
+  });
+
+  test("a run that ends after its task was closed or its step skipped isn't written down, and the refusal says how it ended", () => {
+    for (const [change, says] of [["UPDATE tasks SET status = 'done'", "TASK_CLOSED: task 1 is done"], ["UPDATE steps SET status = 'skipped' WHERE name = 'test'", "OUT_OF_ORDER: the owner skipped test"]]) {
+      for (const [command, how] of [["exit 1", "failed"], ["exit 0", "passed"], ["sleep 5", "was cut off"]]) {
+        const { e, during, w } = meeting({ test: command, verify: "true" });
+        during.push(() => e.db.prepare(change).run());
+        let said = "";
+        try { w.test(300); } catch (x) { said = `${(x as EngineError).code}: ${(x as Error).message}`; }
+        expect(said).toBe(`${says}, so this result is not written down: the check ${how}`);
+        expect(w.rows()).toEqual([]);
+      }
+    }
   });
 
   test("a failed test row of an older engine doesn't say whether the folder was clean, so it makes nothing flaky", () => {
