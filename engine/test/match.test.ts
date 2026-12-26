@@ -168,6 +168,17 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
     expect(denied(`python3 -c "import os; os.system('git commit --no-verify')"`)).toBe(true);
   });
 
+  test("an option takes the next word as that shell reads it, so the string behind it is always found", () => {
+    // bash takes its long options with one dash as well: `-login` is no `-o`, and `-rcfile` no `-c`.
+    for (const shell of ["bash", "sh"]) for (const options of ["-login", "-posix", "-noprofile", "-noediting", "-verbose", "-norc", "-noprofile -norc", "-restricted", "-rcfile x", "-init-file x", "--rcfile x", "-euo pipefail", "-oe pipefail", "+o errexit"]) {
+      expect.soft(denied(`${shell} ${options} -c "rm -rf .estack"`), `${shell} ${options}`).toBe(true);
+    }
+    // zsh and ksh take a name in the same word too.
+    for (const shell of ["zsh", "/bin/ksh", "$SHELL"]) for (const options of ["-opipefail -c", "-euopipefail -c", "+oerrexit -c", "-copipefail", "-euo pipefail -c", "-co pipefail"]) {
+      expect.soft(denied(`${shell} ${options} "rm -rf .estack"`), `${shell} ${options}`).toBe(true);
+    }
+  });
+
   test("read-only forms of deploy and migration commands pass; the others still ask", () => {
     for (const c of ["kubectl rollout status deployment/web", "kubectl apply --dry-run=client -f k8s/",
       "helm upgrade --install web ./chart --dry-run", "rails db:migrate:status", "npm run migrate:status", `psql mydb -c "select count(*) from users"`,

@@ -15,6 +15,7 @@ const marks = (w: Work, step?: string) => w.rows(step).map((x) => x.payload.scri
 describe("the scripts a command starts by itself", () => {
   const table: [string, string[]][] = [
     ["bash .estack/verify.sh", [OWN]], ["sh .estack/verify.sh --all tests/a.test.ts", [OWN]], ["bash -e '.estack/my check.sh' --all", [".estack/my check.sh"]],
+    ["bash -login .estack/verify.sh", [OWN]], ["bash -norc .estack/verify.sh", [OWN]], ["sh -rcfile ci.rc .estack/verify.sh", [OWN]], ["zsh -euopipefail .estack/verify.sh", [OWN]],
     ["bash -euo pipefail .estack/verify.sh", [OWN]], ["cd web && ./check.sh", ["web/check.sh"]], ["(cd web && ./check.sh) && bash e2e.sh", ["web/check.sh", "e2e.sh"]],
     ["CI=1 bash .estack/verify.sh && bash .estack/e2e.sh", [OWN, ".estack/e2e.sh"]], ["bash a.sh || bash a.sh", ["a.sh"]], ["if bash a.sh; then bash b.sh; fi", ["a.sh", "b.sh"]],
     ["sh -c 'bash .estack/verify.sh'", [OWN]], ["/opt/homebrew/bin/bash .estack/verify.sh", [OWN]], ["timeout 900 bash .estack/verify.sh | tail -40", [OWN]],

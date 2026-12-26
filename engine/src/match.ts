@@ -794,10 +794,10 @@ function startedBy(words: string[], cwd: string): string | null {
   if (name === "source" || program === ".") return args[0] ?? null;
   if (SHELL.test(program)) {
     for (let k = 0; k < args.length; k++) {
-      const w = args[k];
+      const w = args[k], option = shellOption(program, w);
       if (/^\d*[<>]/.test(w)) { if (/^\d*[<>]+$/.test(w)) k++; }
-      else if (/^-[a-zA-Z]*c/.test(w)) return null;   // a string: its parts are read by themselves
-      else if (shellValue(w)) k++;
+      else if (option.string) return null;   // its parts are read by themselves
+      else if (option.value) k++;
       else if (!/^[-+]/.test(w)) return w;
     }
     return read;
@@ -862,8 +862,14 @@ const MAX_DEPTH = 4;
 const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
 /** Shell options that take the next word as their value. */
 const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
-/** Whether a shell's option takes the next word, also as one among others: `-euo pipefail`. */
-const shellValue = (w: string): boolean => SHELL_VALUES.has(w) || /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w);
+/** bash's long options that look like short ones when they have one dash, as bash takes them too. */
+const BASH_LONG = /^-(?=(?:login|posix|noprofile|noediting|verbose|norc|restricted|protected|rcfile|init-file)$)/;
+/** What an option tells a shell: the command comes as a string (`-c`), and the next word is its value (`-o`, also as one among others: `-euo pipefail`). */
+function shellOption(program: string, word: string): { string: boolean; value: boolean } {
+  const bash = /(^|\/)(?:ba|da)?sh$/.test(program), w = bash ? word.replace(BASH_LONG, "--") : word;
+  // zsh and ksh take the name from the same word when it goes on: `-euopipefail`.
+  return { string: /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w), value: SHELL_VALUES.has(w) || (bash ? /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/ : /^[-+][a-zA-Z]*[oO]$/).test(w) };
+}
 
 /**
  * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
@@ -890,9 +896,10 @@ function runString(s: Segment): { string: string; remote?: boolean } | "followed
     const w = words[k];
     if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
     if (/^\d*<</.test(w)) return "followed";
-    if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
-    else return c ? { string: w } : "unfollowed";
-    if (shellValue(w)) k++;
+    if (!/^[-+]/.test(w)) return c ? { string: w } : "unfollowed";
+    const option = shellOption(program, w);
+    c ||= option.string;
+    if (option.value) k++;
   }
   return "unfollowed";
 }

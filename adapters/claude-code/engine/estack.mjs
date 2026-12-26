@@ -28529,11 +28529,11 @@ function startedBy(words, cwd) {
   if (name === "source" || program === ".") return args[0] ?? null;
   if (SHELL.test(program)) {
     for (let k = 0; k < args.length; k++) {
-      const w = args[k];
+      const w = args[k], option = shellOption(program, w);
       if (/^\d*[<>]/.test(w)) {
         if (/^\d*[<>]+$/.test(w)) k++;
-      } else if (/^-[a-zA-Z]*c/.test(w)) return null;
-      else if (shellValue(w)) k++;
+      } else if (option.string) return null;
+      else if (option.value) k++;
       else if (!/^[-+]/.test(w)) return w;
     }
     return read;
@@ -28568,6 +28568,10 @@ function gitCall(words) {
   for (; i < words.length && words[i].startsWith("-"); i++) if (GIT_VALUE_OPTS.has(words[i])) i++;
   return { globals: words.slice(g + 1, i), sub: words[i], args: words.slice(i + 1) };
 }
+function shellOption(program, word) {
+  const bash = /(^|\/)(?:ba|da)?sh$/.test(program), w = bash ? word.replace(BASH_LONG, "--") : word;
+  return { string: /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w), value: SHELL_VALUES.has(w) || (bash ? /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/ : /^[-+][a-zA-Z]*[oO]$/).test(w) };
+}
 function runString(s) {
   const { words } = s;
   const at = programAt(words);
@@ -28587,9 +28591,10 @@ function runString(s) {
     const w = words[k];
     if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
     if (/^\d*<</.test(w)) return "followed";
-    if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
-    else return c ? { string: w } : "unfollowed";
-    if (shellValue(w)) k++;
+    if (!/^[-+]/.test(w)) return c ? { string: w } : "unfollowed";
+    const option = shellOption(program, w);
+    c ||= option.string;
+    if (option.value) k++;
   }
   return "unfollowed";
 }
@@ -29126,7 +29131,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SETTINGS_FILE, SCRIPT_END, HERE, TOP, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, shellValue, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SETTINGS_FILE, SCRIPT_END, HERE, TOP, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, BASH_LONG, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29210,7 +29215,7 @@ var init_match = __esm({
     MAX_DEPTH = 4;
     SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
     SHELL_VALUES = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
-    shellValue = (w) => SHELL_VALUES.has(w) || /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w);
+    BASH_LONG = /^-(?=(?:login|posix|noprofile|noediting|verbose|norc|restricted|protected|rcfile|init-file)$)/;
     DATA_PROGRAMS = /* @__PURE__ */ new Set([
       "cat",
       "ls",
