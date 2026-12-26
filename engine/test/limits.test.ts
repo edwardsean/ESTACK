@@ -5,6 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, test } from "vitest";
 import { DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS } from "../src/checks";
 import { createServer } from "../src/mcp";
+import { HOOK_GIT_TIMEOUT_MS } from "../src/tasks";
 import { WORKTREE_ADD_TIMEOUT_MS, WORKTREE_SETUP_TIMEOUT_MS } from "../src/worktree";
 import { checkRepo, main, sh } from "./check-rig";
 
@@ -36,5 +37,17 @@ describe("how long Claude Code waits for a tool of the engine", () => {
     expect(w.rows()).toEqual([]);
     expect(JSON.parse((await call(MAX_CHECK_TIMEOUT_MS / 1000)).content[0].text).check.ok).toBe(true);
     expect(sh(dir, "ls .estack/ran")).toBe(".estack/ran");
+  });
+});
+
+describe("how long a hook may take", () => {
+  test("every one has room for the git calls inside it, not only the guard", () => {
+    for (const { hooks } of shipped("hooks/hooks.json")) {
+      const entries = Object.entries(hooks as Record<string, { matcher?: string; hooks: { timeout: number }[] }[]>).flatMap(([name, groups]) => groups.flatMap((g) => g.hooks.map((h) => ({ name: `${name} ${g.matcher ?? ""}`, seconds: h.timeout }))));
+      expect(entries.map((x) => x.name.split(" ")[0])).toEqual(["PreToolUse", "PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SubagentStop"]);
+      // One git call may take HOOK_GIT_TIMEOUT_MS, and a push makes seven, one after the other.
+      for (const x of entries) expect(x.seconds * 1000, x.name).toBeGreaterThanOrEqual(6 * HOOK_GIT_TIMEOUT_MS);
+    }
+    expect(HOOK_GIT_TIMEOUT_MS).toBe(20_000);
   });
 });

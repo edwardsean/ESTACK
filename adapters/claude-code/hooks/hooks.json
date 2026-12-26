@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" pre-tool-use",
-            "timeout": 10,
+            "timeout": 120,
             "onFailure": "block"
           }
         ]
@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" pre-tool-use",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }
@@ -31,7 +31,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" post-tool-use",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }
@@ -42,7 +42,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" session-start",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }
@@ -53,7 +53,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" user-prompt-submit",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }
@@ -64,7 +64,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" stop",
-            "timeout": 30
+            "timeout": 120
           }
         ]
       }
@@ -75,7 +75,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" pre-compact",
-            "timeout": 30
+            "timeout": 120
           }
         ]
       }
@@ -86,7 +86,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/estack-hook.sh\" subagent-stop",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }

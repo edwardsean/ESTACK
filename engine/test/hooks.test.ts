@@ -522,7 +522,7 @@ describe("hooks", () => {
     }
   });
 
-  test("C3 every git call from the hooks uses a 5 s timeout", () => {
+  test("C3 every git call from the hooks uses a 20 s timeout", () => {
     const dir = repo();
     const seen: { args: string; timeoutMs?: number }[] = [];
     const exec: Exec = {
@@ -547,7 +547,7 @@ describe("hooks", () => {
     // The edit's worktree lookup, the stop's commit count, and the git hooks' calls at least.
     expect(seen.map((c) => c.args)).toEqual(expect.arrayContaining(["rev-parse --show-toplevel", expect.stringMatching(/^rev-list --count /)]));
     expect(seen.length).toBeGreaterThanOrEqual(4);
-    for (const c of seen) expect(c.timeoutMs, c.args).toBe(5000);
+    for (const c of seen) expect(c.timeoutMs, c.args).toBe(20_000);
   });
 
   test("a broken policy denies gates with a one-line reason", () => {

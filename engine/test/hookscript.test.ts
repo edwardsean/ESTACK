@@ -151,7 +151,7 @@ describe("the hook script, as shipped", { timeout: 60_000 }, () => {
     expect(groups.map((g: any) => g.matcher)).toEqual(["Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__plugin_estack_estack__.*", "Read|Grep"]);
     expect(groups[0].hooks[0].onFailure).toBe("block");
     expect(groups[1].hooks[0].onFailure).toBeUndefined();
-    expect(groups.every((g: any) => g.hooks[0].timeout === 10)).toBe(true);
+    expect(groups.every((g: any) => g.hooks[0].timeout === 120)).toBe(true);
   });
 
   for (const kb of [70, 300, 1024]) {

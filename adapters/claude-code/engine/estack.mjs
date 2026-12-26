@@ -31545,7 +31545,7 @@ var init_tasks = __esm({
     checkoutName = (e, checkout) => relative3(e.repo.root, checkout) || ".";
     NOTE_ONCE_MS = 10 * 60 * 1e3;
     EVIDENCE_TIMEOUT_MS = 3e4;
-    HOOK_GIT_TIMEOUT_MS = 5e3;
+    HOOK_GIT_TIMEOUT_MS = 2e4;
     workerSteps = (steps) => steps.map((s) => s === "pr" ? "merge" : s);
     FEATURE_KEY_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
     HOOK_FETCH_TIMEOUT_MS = 2e4;
