@@ -64,7 +64,7 @@ describe("cli", () => {
       expect(r.err).toBe("");
       if (args.length === 2) {
         expect(JSON.parse(r.out)).toEqual({ ok: true, capabilities: ["hooks-main-checkout", "hooks-active-line", "auto-when-verified",
-          "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"] });
+          "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"] });
       } else expect(r.out).toContain("gate-events");
     }
     expect(existsSync(join(dir, ".estack"))).toBe(false);

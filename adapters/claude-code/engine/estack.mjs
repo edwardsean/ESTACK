@@ -52018,7 +52018,7 @@ var USAGE = `usage: estack <command>
   hook <pre-tool-use|post-tool-use|session-start|user-prompt-submit|stop|subagent-stop>   (event JSON on stdin)
   tool <name>                                        (one engine tool call, arguments as JSON on stdin; run by the MCP server)
 `;
-var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
+var CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"];
 var Usage = class extends Error {
 };
 var runHookDeny = (reason) => ({

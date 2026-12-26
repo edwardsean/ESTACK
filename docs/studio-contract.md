@@ -4,6 +4,8 @@ What estack studio relies on from estack. If a change touches anything listed he
 
 State as of amendment 8 (every change reviewed). Schema version 6, reader version 1: amendments 4 to 8 have no migration, and nothing they change alters the meaning of an existing column or value, so neither version moves. Everything they add (event kinds, an error code, a policy key, CLI output) is listed below as new. `estack capabilities --json` tells an old engine from a new one.
 
+The same holds for `check-fingerprint` (what a check's row says about the run): new payload fields only, no migration, both versions as before. Two fields that were there keep their meaning and can hold something they held less often. `output_tail` is still the end of what the run printed, now of each output by itself, and `head_sha` is still null when nobody can say which commit a run stands for, now also when a pass began on one commit and ended on another. An older engine can write into the same database: its rows lack the new fields, and that is never read as "the same" or as "changed".
+
 ## Rules for both sides
 
 - The studio opens `state.db` read-only. It never writes to it.
@@ -302,7 +304,7 @@ In every row, `task_id` is the event's own column. Payloads:
 
 **`estack capabilities [--json]`**
 - Prints what this engine supports; `--json` prints `{"ok": true, "capabilities": [...]}`. It writes nothing, opens no `state.db`, works from any folder and runs even with `CLAUDECODE=1`. An engine that predates the command exits 2 (unknown command); the studio reads that as "no capabilities".
-- The seven names: `hooks-main-checkout` (the hooks find the policy from the main checkout), `hooks-active-line` (the session-start lines), `auto-when-verified` (the policy key and the no-ask verified push), `json-cancel-skip` (`--json` on cancel and skip), `resume-binds-workers` (`resume` with a feature's `task_id` binds its open workers), `gate-events` (`auto_allowed` and `gate_denied`) and `refusal-notes` (`edit_denied` and `git_denied`, and `harness.json` in the plugin folder). New names may be added later; the studio should test for the ones it needs.
+- The eight names: `hooks-main-checkout` (the hooks find the policy from the main checkout), `hooks-active-line` (the session-start lines), `auto-when-verified` (the policy key and the no-ask verified push), `json-cancel-skip` (`--json` on cancel and skip), `resume-binds-workers` (`resume` with a feature's `task_id` binds its open workers), `gate-events` (`auto_allowed` and `gate_denied`), `refusal-notes` (`edit_denied` and `git_denied`, and `harness.json` in the plugin folder) and `check-fingerprint` (a check's row says with which scripts it ran and whether the owner knows them, what was uncommitted or changed meanwhile, what its output says it covered, and which run it counts; the question at a push names a changed check). New names may be added later; the studio should test for the ones it needs.
 
 **`harness.json`** in the plugin folder
 - The steps and gates in plain words, for a program that shows them: `{version: 1, steps: [{id, name, does, more}], gates: [{id, name, owner, before, stops, blind}]}`. The ids are fixed; `before` is the step a gate stands in front of. The words can change. A reader that doesn't know the `version` shows none of it.

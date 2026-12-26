@@ -49,7 +49,7 @@ const USAGE = `usage: estack <command>
 `;
 
 /** What this engine supports (spec 17.8); a name is added when a feature the studio depends on lands. */
-const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes"];
+const CAPABILITIES = ["hooks-main-checkout", "hooks-active-line", "auto-when-verified", "json-cancel-skip", "resume-binds-workers", "gate-events", "refusal-notes", "check-fingerprint"];
 
 class Usage extends Error {}
 
