@@ -28552,7 +28552,7 @@ function startedScripts(cwd, command) {
     const file2 = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)));
     if (file2 === null) continue;
     const path = isAbsolute(file2) ? file2 : relative(cwd, resolve2(s.dir, file2));
-    if (!INSTALLED.test(path) && (isAbsolute(file2) || !BUILT.test(path))) out.add(path);
+    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(file2) || !BUILT.test(path))) out.add(path);
   }
   return [...out];
 }
@@ -29124,7 +29124,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SCRIPT_END, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SETTINGS_FILE, SCRIPT_END, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29201,6 +29201,7 @@ var init_match = __esm({
     INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
     INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//;
     BUILT = /(?:^|\/)(?:dist|build|out|target)\//;
+    SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
     SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
     MAX_DEPTH = 4;
     SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
@@ -30788,8 +30789,8 @@ function pythonWhy(before, after) {
   return sections(before) === sections(after) ? null : "test configuration changed";
 }
 function uncommented(text2, file2) {
-  const ext = extname(file2).slice(1).toLowerCase(), slash = SLASH.has(ext), hash2 = HASH.has(ext);
-  if (!slash && !hash2) return text2;
+  const ext = extname(file2).slice(1).toLowerCase(), slash = SLASH.has(ext), hash3 = HASH.has(ext);
+  if (!slash && !hash3) return text2;
   let out = "";
   let i = 0;
   const to = (at) => at < 0 ? text2.length : at;
@@ -30809,7 +30810,7 @@ function uncommented(text2, file2) {
       i += 2;
     } else if (ext === "py" && (text2.startsWith('"""', i) || text2.startsWith("'''", i))) {
       i = to(text2.indexOf(text2.slice(i, i + 3), i + 3)) + 3;
-    } else if (slash && text2.startsWith("//", i) || hash2 && c === "#") {
+    } else if (slash && text2.startsWith("//", i) || hash3 && c === "#") {
       i = to(text2.indexOf("\n", i));
     } else if (slash && text2.startsWith("/*", i)) {
       i = to(text2.indexOf("*/", i + 2)) + 2;
@@ -32377,7 +32378,7 @@ function readScripts(cwd, command) {
   return new Map(startedScripts(cwd, command).map((file2) => {
     try {
       const path = resolve5(cwd, file2), is = statSync3(path), text2 = is.isFile() && is.size < TOO_BIG ? readFileSync5(path) : null;
-      return [file2, text2 === null || text2.includes(0) ? null : createHash("sha256").update(text2).digest("hex")];
+      return [file2, text2 === null || text2.includes(0) ? null : hash2(text2)];
     } catch {
       return [file2, null];
     }
@@ -32394,17 +32395,31 @@ function isNew(e, s) {
   ).get(s.file)?.sha;
   return first !== void 0 && now !== first && !(now !== null && seen.has(now));
 }
-function newScriptsOn(e, sha) {
-  const row = e.db.prepare("SELECT payload_json p FROM evidence WHERE step = 'verify' AND kind = 'command' AND ok = 1 AND json_extract(payload_json, '$.head_sha') = ? ORDER BY id DESC LIMIT 1").get(sha);
-  const scripts = row === void 0 ? void 0 : JSON.parse(row.p).scripts;
-  return newScripts(e, scripts ?? []);
+function newScripts(e, scripts, verify) {
+  const out = scripts.filter((s) => isNew(e, s));
+  if (verify === void 0) return out;
+  const command = { file: COMMAND, sha256: hash2(verify) }, first = e.db.prepare(
+    "SELECT json_extract(payload_json, '$.command') command FROM evidence WHERE step = 'verify' AND kind = 'command' AND json_type(payload_json, '$.scripts') IS NOT NULL ORDER BY id LIMIT 1"
+  ).get();
+  return first === void 0 || first.command === verify || writtenIn(e, "approved", COMMAND).has(printOf(command)) ? out : [...out, command];
 }
-var TOO_BIG, scriptsOf, printOf, writtenIn, newScripts, scriptChanged, sameScripts, named2, changedCheck, unasked;
+function newScriptsOn(e, sha, task_id) {
+  const newest2 = (where, value) => {
+    const row = e.db.prepare(`SELECT payload_json p FROM evidence WHERE kind = 'command' AND ok = 1 AND ${where} ORDER BY id DESC LIMIT 1`).get(value);
+    return row === void 0 ? void 0 : JSON.parse(row.p);
+  };
+  const verify = newest2("step = 'verify' AND json_extract(payload_json, '$.head_sha') = ?", sha), ran = verify?.scripts;
+  if (verify === void 0 || ran === void 0) return [];
+  const test = task_id === null ? void 0 : newest2("step = 'test' AND task_id = ?", task_id);
+  return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
+}
+var TOO_BIG, hash2, scriptsOf, printOf, writtenIn, COMMAND, scriptChanged, sameScripts, named2, changedCheck, unasked;
 var init_fingerprint = __esm({
   "engine/src/fingerprint.ts"() {
     "use strict";
     init_match();
     TOO_BIG = 5e6;
+    hash2 = (content) => createHash("sha256").update(content).digest("hex");
     scriptsOf = (before, after) => [...before].map(([file2, sha256]) => {
       const now = after.get(file2) ?? null;
       return { file: file2, sha256, ...now === sha256 ? {} : { after: now } };
@@ -32413,7 +32428,7 @@ var init_fingerprint = __esm({
     writtenIn = (e, kind, file2) => new Set(e.db.prepare(
       "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = ? AND json_extract(s.value, '$.file') = ?"
     ).all(kind, file2).map((r) => printOf(JSON.parse(r.script))));
-    newScripts = (e, scripts) => scripts.filter((s) => isNew(e, s));
+    COMMAND = "commands.verify in .estack/policy.yaml";
     scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
     sameScripts = (ran, now) => ran.length === now.size && ran.every((s) => s.sha256 !== null && s.after === void 0 && s.sha256 === now.get(s.file));
     named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
@@ -32665,7 +32680,7 @@ function written(e, input2, row, took, ...notes) {
     const cur = getTask(e, input2.task_id);
     assertRunnable(cur, input2.step);
     if (row.counted_run !== void 0 && newestRun(e, row.command, row.head_sha)?.id !== row.counted_run) return null;
-    const changed2 = newScripts(e, row.scripts), marks2 = {
+    const changed2 = newScripts(e, row.scripts, input2.step === "verify" ? row.command : void 0), marks2 = {
       ...row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true } : {},
       script_changed: scriptChanged(row.scripts, changed2)
     };
@@ -42171,10 +42186,10 @@ var require_util = __commonJS({
     var codegen_1 = require_codegen();
     var code_1 = require_code();
     function toHash(arr) {
-      const hash2 = {};
+      const hash3 = {};
       for (const item of arr)
-        hash2[item] = true;
-      return hash2;
+        hash3[item] = true;
+      return hash3;
     }
     exports.toHash = toHash;
     function alwaysValidSchema(it, schema) {
@@ -51242,7 +51257,7 @@ function pushGate(e, ev, command, v) {
   };
   const askAnyway = (taskId, why) => {
     const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
-    const scripts2 = at.code === 0 ? newScriptsOn(e, at.stdout.trim()) : [];
+    const scripts2 = at.code === 0 ? newScriptsOn(e, at.stdout.trim(), taskId) : [];
     return ask(taskId, scripts2.length ? `${changedCheck(scripts2)}; ${why}` : why, scripts2);
   };
   const denied = (reason, taskId, message) => {
@@ -51279,7 +51294,7 @@ function pushGate(e, ev, command, v) {
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  const scripts = newScriptsOn(e, sha), task = `for task #${t.id} "${t.title}":`;
+  const scripts = newScriptsOn(e, sha, t.id), task = `for task #${t.id} "${t.title}":`;
   const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
   if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
   if (!single) return ask(t.id, `${task} ${passed}, but the command sends more than that branch, forces it or sends it under another name, so the owner must confirm`, scripts);
@@ -51974,7 +51989,7 @@ function branchRefusal(e, cwd, localRef, localSha, remoteRef) {
   if (r.verify === "none") return `branch ${b} has no verify evidence (task #${r.task.id})`;
   if (localSha !== r.verified_head) return changedCommit(localSha);
   if (r.verify === "failed") return failedVerify(r.task.id, localSha);
-  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha)) : [];
+  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha, r.task.id)) : [];
   return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }
 

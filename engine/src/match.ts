@@ -782,6 +782,8 @@ export function setupTarget(cwd: string, command: string): SetupTarget | null {
 
 /** Where installed tools lie, and where a build writes: what is there changes with an update or with the work, and nobody wrote it. */
 const INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//, BUILT = /(?:^|\/)(?:dist|build|out|target)\//;
+/** Settings that a command reads in (`source .env`). A worktree can have its own. */
+const SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
 /** The endings of a script. A program elsewhere on the disk without one is an installed tool. */
 const SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
 
@@ -813,8 +815,8 @@ function startedBy(words: string[]): string | null {
 /**
  * The scripts a command starts by itself, in their order and each once, as a path from `cwd` (an absolute one as it stands):
  * what a shell or an interpreter is given or reads, what `source` reads, and a program named by its path. Not what a script
- * starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build writes, or
- * anything on another machine. A name with a variable or a substitution in it stands as it is, and nobody can read it.
+ * starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build writes, settings
+ * that are read in, or anything on another machine. A name with a variable or a substitution in it stands as it is, and nobody can read it.
  */
 export function startedScripts(cwd: string, command: string): string[] {
   const out = new Set<string>();
@@ -822,7 +824,7 @@ export function startedScripts(cwd: string, command: string): string[] {
     const file = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)));
     if (file === null) continue;
     const path = isAbsolute(file) ? file : relative(cwd, resolve(s.dir, file));
-    if (!INSTALLED.test(path) && (isAbsolute(file) || !BUILT.test(path))) out.add(path);
+    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(file) || !BUILT.test(path))) out.add(path);
   }
   return [...out];
 }

@@ -326,7 +326,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   // A question that isn't about a task: the pushed commit can have passed with a changed check all the same.
   const askAnyway = (taskId: number | null, why: string) => {
     const at = runBounded(e, dir, "git", ["rev-parse", "--verify", "--quiet", `refs/${kind === "tag" ? "tags" : "heads"}/${branch}^{commit}`], HOOK_GIT_TIMEOUT_MS);
-    const scripts = at.code === 0 ? newScriptsOn(e, at.stdout.trim()) : [];
+    const scripts = at.code === 0 ? newScriptsOn(e, at.stdout.trim(), taskId) : [];
     return ask(taskId, scripts.length ? `${changedCheck(scripts)}; ${why}` : why, scripts);
   };
   const denied = (reason: "unverified" | "changed_commit" | "default_branch", taskId: number | null, message: string) => {
@@ -357,7 +357,7 @@ function pushGate(e: Engine, ev: HookEvent, command: string, v: Extract<CommandV
   if (sha === null) return denied("changed_commit", t.id, `no branch ${branch} in ${dir}; push the branch task #${t.id} verified`);
   if (sha !== r.verified_head) return denied("changed_commit", t.id, changedCommit(sha));
   if (r.verify === "failed") return denied("unverified", t.id, failedVerify(t.id, sha));
-  const scripts = newScriptsOn(e, sha), task = `for task #${t.id} "${t.title}":`;
+  const scripts = newScriptsOn(e, sha, t.id), task = `for task #${t.id} "${t.title}":`;
   const passed = scripts.length ? `${changedCheck(scripts)}. It passed on ${sha} in that form` : `verify passed on ${sha}`;
   if (v.kind === "ask") return ask(t.id, `${task} ${passed}, the owner must confirm`, scripts);
   // Only a command that sends the one branch judged runs on its own; one that may send more refs asks.

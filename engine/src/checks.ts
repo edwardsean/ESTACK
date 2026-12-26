@@ -255,7 +255,7 @@ function written(e: Engine, input: { task_id: number; step: string; actor: Actor
     const cur = getTask(e, input.task_id);
     assertRunnable(cur, input.step);
     if (row.counted_run !== undefined && newestRun(e, row.command, row.head_sha!)?.id !== row.counted_run) return null;
-    const changed = newScripts(e, row.scripts), marks = {
+    const changed = newScripts(e, row.scripts, input.step === "verify" ? row.command : undefined), marks = {
       ...(row.ok && row.head_sha !== null && failedBefore(e, row.command, row.head_sha, took) ? { flaky: true as const } : {}),
       script_changed: scriptChanged(row.scripts, changed),
     };

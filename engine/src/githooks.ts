@@ -193,6 +193,6 @@ function branchRefusal(e: Engine, cwd: string, localRef: string, localSha: strin
   if (localSha !== r.verified_head) return changedCommit(localSha);
   if (r.verify === "failed") return failedVerify(r.task.id, localSha);
   // Where the policy guards a push, the Bash gate asks about a changed check first. One it didn't see (inside a script) goes no further.
-  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha)) : [];
+  const { ask, auto_when_verified } = e.policy.actions, scripts = [...ask, ...auto_when_verified].includes("git_push") ? unasked(e, newScriptsOn(e, localSha, r.task.id)) : [];
   return scripts.length ? `${changedCheck(scripts)}; run git push as a command of its own, so that they are asked` : null;
 }

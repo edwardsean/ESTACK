@@ -12,6 +12,7 @@ export interface Script { file: string; sha256: string | null; after?: string | 
 
 /** Larger than any script. */
 const TOO_BIG = 5_000_000;
+const hash = (content: string | Buffer): string => createHash("sha256").update(content).digest("hex");
 
 /**
  * The content of each script the command starts, as the run in `cwd` finds it: through links, whatever its date or mode. Null
@@ -21,7 +22,7 @@ export function readScripts(cwd: string, command: string): Map<string, string | 
   return new Map(startedScripts(cwd, command).map((file) => {
     try {
       const path = resolve(cwd, file), is = statSync(path), text = is.isFile() && is.size < TOO_BIG ? readFileSync(path) : null;
-      return [file, text === null || text.includes(0) ? null : createHash("sha256").update(text).digest("hex")];
+      return [file, text === null || text.includes(0) ? null : hash(text)];
     } catch { return [file, null]; }
   }));
 }
@@ -57,10 +58,20 @@ function isNew(e: Engine, s: Script): boolean {
   return first !== undefined && now !== first && !(now !== null && seen.has(now));
 }
 
-/** The scripts of a run that the owner doesn't know yet. */
-export const newScripts = (e: Engine, scripts: Script[]): Script[] => scripts.filter((s) => isNew(e, s));
+/** The policy's own command for verify, named beside the scripts: `true` in its place empties the check as well. */
+const COMMAND = "commands.verify in .estack/policy.yaml";
 
-/** What a row says about its scripts: true when one is new to the owner, false when all are the ones they know, null when nobody could look: the command names none, or one can't be read. */
+/** What of a run the owner doesn't know yet: its scripts, and for a verify its command (`verify`). */
+export function newScripts(e: Engine, scripts: Script[], verify?: string): Script[] {
+  const out = scripts.filter((s) => isNew(e, s));
+  if (verify === undefined) return out;
+  const command: Script = { file: COMMAND, sha256: hash(verify) }, first = e.db.prepare(
+    "SELECT json_extract(payload_json, '$.command') command FROM evidence WHERE step = 'verify' AND kind = 'command' AND json_type(payload_json, '$.scripts') IS NOT NULL ORDER BY id LIMIT 1",
+  ).get() as { command: string } | undefined;
+  return first === undefined || first.command === verify || writtenIn(e, "approved", COMMAND).has(printOf(command)) ? out : [...out, command];
+}
+
+/** What a row says about its scripts: true when something is new to the owner, false when all are the ones they know, null when nobody could look: the command names none, or one can't be read. */
 export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | null =>
   changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
 
@@ -72,12 +83,20 @@ export const sameScripts = (ran: Script[], now: Map<string, string | null>): boo
 const named = (scripts: Script[]): string => scripts.map((s) =>
   s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
 
-/** What the owner doesn't know yet of the check that this commit passed with: from its newest passing verify, in whatever task. */
-export function newScriptsOn(e: Engine, sha: string): Script[] {
-  const row = e.db.prepare("SELECT payload_json p FROM evidence WHERE step = 'verify' AND kind = 'command' AND ok = 1 AND json_extract(payload_json, '$.head_sha') = ? ORDER BY id DESC LIMIT 1")
-    .get(sha) as { p: string } | undefined;
-  const scripts = row === undefined ? undefined : (JSON.parse(row.p) as { scripts?: Script[] }).scripts;
-  return newScripts(e, scripts ?? []);
+/**
+ * What the owner doesn't know yet of the checks behind this commit: of its newest passing verify, in whatever task, and of the
+ * scripts that only the task's test runs, or nobody would ever ask about those. A verify of an older engine keeps its pass.
+ */
+export function newScriptsOn(e: Engine, sha: string, task_id: number | null): Script[] {
+  type Run = { command: string; scripts?: Script[] };
+  const newest = (where: string, value: string | number): Run | undefined => {
+    const row = e.db.prepare(`SELECT payload_json p FROM evidence WHERE kind = 'command' AND ok = 1 AND ${where} ORDER BY id DESC LIMIT 1`).get(value) as { p: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.p) as Run;
+  };
+  const verify = newest("step = 'verify' AND json_extract(payload_json, '$.head_sha') = ?", sha), ran = verify?.scripts;
+  if (verify === undefined || ran === undefined) return [];
+  const test = task_id === null ? undefined : newest("step = 'test' AND task_id = ?", task_id);
+  return [...newScripts(e, ran, verify.command), ...newScripts(e, (test?.scripts ?? []).filter((s) => !ran.some((x) => x.file === s.file)))];
 }
 
 /**

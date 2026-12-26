@@ -110,6 +110,48 @@ describe("a push with a check that was changed asks", { timeout: 90_000 }, () =>
     expect(w.verify().script_changed).toBe(true);
   });
 
+  test("a script that only the test runs is asked about at the push too, or its mark would never end", () => {
+    const quick = ".estack/quick.sh", r = checkRepo({ test: `bash ${quick}`, verify: SCRIPT, worktree_setup: `${COPY}; cp "$(git rev-parse --path-format=absolute --git-common-dir)/../${quick}" .estack/` }, { script: "true\n" });
+    put(r.dir, { [quick]: "true\n" });
+    const feature = () => { const w = r.work({ type: "feature", title: 'a "task": verify passed on 1234567' }).ready(); w.commit(); return w; };
+    const first = feature();
+    first.test();
+    first.verify();
+    put(r.dir, { [quick]: "exit 0\n" });
+    const w = feature();
+    expect(w.test().script_changed).toBe(true);
+    expect(w.verify().script_changed).toBeUndefined();
+    asksAboutTheCheck(w.push(), w, w.head(), quick);
+    w.ran();
+    expect(feature().test().script_changed).toBeUndefined();
+    // A test that ran with another content of what verify runs itself: the verify ran with the one the owner knows.
+    const x = feature();
+    put(x.cwd, { [OWN]: "exit 0\n" });
+    x.test();
+    put(x.cwd, { [OWN]: "true\n" });
+    x.verify();
+    expect(x.push().decision).toBe("allow");
+  });
+
+  test("another command for verify in the policy is a change of the check too, once", () => {
+    const { e, work, w, sha } = emptied();
+    put(w.cwd, { [OWN]: "grep -q good a.ts\n" });
+    const was = e.policy.commands.verify, name = "commands.verify in .estack/policy.yaml";
+    e.policy.commands.verify = "true";
+    const r = w.verify();
+    expect(r).toMatchObject({ ok: true, script_changed: true });
+    expect(r.note).toContain(`(${name})`);
+    expect(w.rows().at(-1)!.payload).toMatchObject({ command: "true", scripts: [], script_changed: true });
+    asksAboutTheCheck(w.push(), w, sha, name);
+    w.ran();
+    expect(w.push("gh pr create --fill", "pr").decision).toBe("allow");
+    expect(work().verify().script_changed).toBeUndefined();
+    e.policy.commands.verify = was;
+    const back = work();
+    back.commit({ "a.ts": "good\n" });
+    expect(back.verify().script_changed).toBeUndefined();
+  });
+
   test("a commit whose newest pass is an older engine's keeps its pass", () => {
     const { e, w } = emptied();
     e.db.prepare("UPDATE evidence SET payload_json = json_remove(payload_json, '$.scripts', '$.script_changed') WHERE id = (SELECT MAX(id) FROM evidence)").run();
