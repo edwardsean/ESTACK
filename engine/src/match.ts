@@ -787,8 +787,8 @@ const SETTINGS_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/;
 /** The endings of a script. A program elsewhere on the disk without one is an installed tool. */
 const SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
 
-/** The script a part starts, as the part names it, or null. `words` begin with its program. */
-function startedBy(words: string[]): string | null {
+/** The script a part starts, as the part names it, or null. `words` begin with its program, and `cwd` is where the command runs. */
+function startedBy(words: string[], cwd: string): string | null {
   const [program = "", ...args] = words, name = basename(program);
   const input = args.findIndex((w) => /^0?<(?!<)/.test(w)), read = input < 0 ? null : args[input].replace(/^0?</, "") || (args[input + 1] ?? null);
   if (name === "source" || program === ".") return args[0] ?? null;
@@ -797,7 +797,7 @@ function startedBy(words: string[]): string | null {
       const w = args[k];
       if (/^\d*[<>]/.test(w)) { if (/^\d*[<>]+$/.test(w)) k++; }
       else if (/^-[a-zA-Z]*c/.test(w)) return null;   // a string: its parts are read by themselves
-      else if (SHELL_VALUES.has(w) || /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w)) k++;   // `-euo pipefail`
+      else if (shellValue(w)) k++;
       else if (!/^[-+]/.test(w)) return w;
     }
     return read;
@@ -809,22 +809,27 @@ function startedBy(words: string[]): string | null {
     // `bun run check` names a script of the package, `node test` a folder.
     return script !== null && !code ? (/[./]/.test(script) ? script : null) : read;
   }
-  return program.includes("/") && (!isAbsolute(program) || SCRIPT_END.test(program)) ? program : null;
+  return program.includes("/") && (!isAbsolute(program) || program.startsWith(`${cwd}/`) || SCRIPT_END.test(program)) ? program : null;
 }
 
+/** Two substitutions whose answer is known: the folder a part runs in, and the top of the checkout, where the command begins. */
+const HERE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, TOP = /\$\(\s*git rev-parse --show-toplevel\s*\)|`\s*git rev-parse --show-toplevel\s*`/g;
+
 /**
- * The scripts a command starts by itself, in their order and each once, as a path from `cwd` (an absolute one as it stands):
- * what a shell or an interpreter is given or reads, what `source` reads, and a program named by its path. Not what a script
- * starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build writes, settings
- * that are read in, or anything on another machine. A name with a variable or a substitution in it stands as it is, and nobody can read it.
+ * The scripts a command starts by itself, in their order and each once, as a path from `cwd`, the top of a checkout (one outside
+ * of it as it stands): what a shell or an interpreter is given or reads, what `source` reads, and a program named by its path.
+ * Not what a script starts in turn, nor what is behind `npm test`, a module or a test runner, an installed tool, what a build
+ * writes, settings that are read in, or anything on another machine. A name with another variable or substitution in it stands
+ * as it is, and nobody can read it.
  */
 export function startedScripts(cwd: string, command: string): string[] {
   const out = new Set<string>();
-  for (const s of readCommand(parseCommand(cwd, command)).segments) {
-    const file = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)));
+  for (const s of readCommand(parseCommand(cwd, command.replace(HERE, () => "${PWD}").replace(TOP, () => cwd))).segments) {
+    const file = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)), cwd);
     if (file === null) continue;
-    const path = isAbsolute(file) ? file : relative(cwd, resolve(s.dir, file));
-    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(file) || !BUILT.test(path))) out.add(path);
+    // One in the checkout goes by its name from there, however the command spells it: each task has a folder of its own.
+    const from = relative(cwd, resolve(s.dir, file)), path = isAbsolute(file) && from.startsWith("../") ? file : from;
+    if (!INSTALLED.test(path) && !SETTINGS_FILE.test(path) && (isAbsolute(path) || !BUILT.test(path))) out.add(path);
   }
   return [...out];
 }
@@ -852,8 +857,8 @@ export function gitCall(words: string[]): GitCall | null {
 const MAX_DEPTH = 4;
 /** ssh options that take the next word as their value. */
 const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
-/** Shell options that take the next word as their value. */
-const SHELL_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+/** Whether a shell's option takes the next word as its value, also when it stands among others: `-euo pipefail`. */
+const shellValue = (w: string): boolean => /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w) || w === "--rcfile" || w === "--init-file";
 
 /**
  * The string a part runs as a command, if the parser can read it: what `eval` runs, a shell's `-c` string or here-string
@@ -880,9 +885,9 @@ function runString(s: Segment): { string: string; remote?: boolean } | "followed
     const w = words[k];
     if (w.startsWith("<<<")) return { string: w.length > 3 ? w.slice(3) : words[k + 1] ?? "" };
     if (/^\d*<</.test(w)) return "followed";
-    if (SHELL_VALUES.has(w)) k++;
-    else if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
+    if (/^[-+]/.test(w)) c ||= /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w);
     else return c ? { string: w } : "unfollowed";
+    if (shellValue(w)) k++;
   }
   return "unfollowed";
 }

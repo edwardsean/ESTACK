@@ -158,6 +158,9 @@ describe("the gate reads each command's own words (spec 17.7)", () => {
     expect(v(`bash -c "git push origin main"`)).toMatchObject({ kind: "verified", action: "git_push" });
     expect(denied(`eval "git commit --no-verify"`)).toBe(true);
     expect(v(`sh -c 'grep "git push" docs'`)).toEqual({ kind: "none" });
+    // An option among others can take the next word: `pipefail` is neither the string nor a script.
+    expect(v("bash -co pipefail 'npx wrangler deploy'")).toMatchObject({ kind: "ask", action: "deploy" });
+    expect(v(`bash -euo pipefail -c 'grep "git push" docs'`)).toEqual({ kind: "none" });
     expect(denied(`ssh host 'git commit --no-verify'`)).toBe(true);
     expect(denied(`bash -lc "rm -rf .estack"`)).toBe(true);
     // Piped into a shell or an interpreter: today's text match.

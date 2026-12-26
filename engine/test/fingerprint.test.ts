@@ -20,6 +20,8 @@ describe("the scripts a command starts by itself", () => {
     ["sh -c 'bash .estack/verify.sh'", [OWN]], ["/opt/homebrew/bin/bash .estack/verify.sh", [OWN]], ["timeout 900 bash .estack/verify.sh | tail -40", [OWN]],
     [". .estack/verify.sh", [OWN]], ["source .estack/verify.sh", [OWN]], ["bash < .estack/verify.sh", [OWN]], ["bash .estack/verify.sh < answers.txt > log 2>&1", [OWN]],
     ["bash ~/checks/verify.sh", [join(homedir(), "checks/verify.sh")]], ["~/checks/verify.sh", [join(homedir(), "checks/verify.sh")]], ['bash "$DIR/verify.sh"', ["$DIR/verify.sh"]],
+    ["bash -euo pipefail -c 'bash .estack/verify.sh && ./b.sh'", [OWN, "b.sh"]], ['bash "$PWD/.estack/verify.sh"', [OWN]], ["bash /repo/.estack/verify.sh", [OWN]], ["cd web && bash $(pwd)/check.sh", ["web/check.sh"]],
+    ['bash "$(git rev-parse --show-toplevel)/.estack/verify.sh"', [OWN]], ['cd "$(git rev-parse --show-toplevel)" && bash .estack/verify.sh', [OWN]], ["cd web && bash `git rev-parse --show-toplevel`/check.sh", ["check.sh"]],
     ["python3 scripts/check.py tests/", ["scripts/check.py"]], ["python3 -u scripts/check.py", ["scripts/check.py"]], [".venv/bin/python manage.py test", ["manage.py"]], ["node scripts/test.mjs a.test.ts", ["scripts/test.mjs"]],
     ["npx tsx scripts/check.ts", ["scripts/check.ts"]], ["uv run scripts/check.py", ["scripts/check.py"]], ["poetry run python scripts/check.py", ["scripts/check.py"]], ["./gradlew test", ["gradlew"]], ["bin/rails test", ["bin/rails"]],
     // No script of its own: a package script, a module, a test runner, a string.
