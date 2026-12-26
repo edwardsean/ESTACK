@@ -1,0 +1,66 @@
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Engine } from "./engine";
+import { startedScripts } from "./match";
+
+/**
+ * A script that a run's command started: its content right before the start as a sha256, null when nobody could read it, and
+ * `after`, the content after the end, only when that was another.
+ */
+export interface Script { file: string; sha256: string | null; after?: string | null }
+
+/** A compiled program. It is built anew with the work, so its content says nothing about the check. */
+const COMPILED = "compiled";
+
+/** The content of each script the command starts, as the run in `cwd` finds it: through links, whatever its date or mode. */
+export function readScripts(cwd: string, command: string): Map<string, string | null> {
+  return new Map(startedScripts(cwd, command).map((file) => {
+    try {
+      const path = resolve(cwd, file);
+      if (!statSync(path).isFile()) return [file, null];
+      const text = readFileSync(path);
+      return [file, text.subarray(0, 8000).includes(0) ? COMPILED : createHash("sha256").update(text).digest("hex")];
+    } catch { return [file, null]; }
+  }));
+}
+
+/** What a run was made with, from the scripts right before its start and after its end. */
+export const scriptsOf = (before: Map<string, string | null>, after: Map<string, string | null>): Script[] =>
+  [...before].filter(([file, sha256]) => sha256 !== COMPILED && after.get(file) !== COMPILED)
+    .map(([file, sha256]) => { const now = after.get(file) ?? null; return { file, sha256, ...(now === sha256 ? {} : { after: now }) }; });
+
+/** A script's content in a run as one word. A yes of the owner is for exactly this. */
+const printOf = (s: Script): string => (s.after === undefined ? `${s.sha256}` : `${s.sha256} then ${s.after}`);
+
+/**
+ * Whether a run was made with a script that the owner doesn't know. They know the content it had when its content was first
+ * written down in this repository, and each one they said yes to, in a push whose question named it. What came in between
+ * never counts, or the first run after a change would use the change up. A row of an older engine has no content.
+ */
+function isNew(e: Engine, s: Script): boolean {
+  const first = (e.db.prepare(
+    `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
+     WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`,
+  ).get(s.file) as { sha: string } | undefined)?.sha;
+  const seen = new Set((e.db.prepare(
+    "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = 'approved' AND json_extract(s.value, '$.file') = ?",
+  ).all(s.file) as { script: string }[]).map((r) => printOf(JSON.parse(r.script) as Script)));
+  if (seen.has(printOf(s))) return false;
+  // Another content after the end than before the start: nobody knows which one ran.
+  if (s.after !== undefined && s.sha256 !== null) return true;
+  // One that couldn't be read at the start is judged by what was there at the end.
+  const now = s.after ?? s.sha256;
+  return first !== undefined && now !== first && !(now !== null && seen.has(now));
+}
+
+/** The scripts of a run that the owner doesn't know yet. */
+export const newScripts = (e: Engine, scripts: Script[]): Script[] => scripts.filter((s) => isNew(e, s));
+
+/** What a row says about its scripts: true when one is new to the owner, false when all are the ones they know, null when nobody could look: the command names none, or one can't be read. */
+export const scriptChanged = (scripts: Script[], changed: Script[]): boolean | null =>
+  changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
+
+/** The scripts by name, with what is special about one. */
+export const named = (scripts: Script[]): string => scripts.map((s) =>
+  s.after !== undefined && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");

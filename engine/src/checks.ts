@@ -2,6 +2,7 @@ import { ensureDuplicateCheck, openDuplicates } from "./duplicates";
 import type { Engine } from "./engine";
 import { MAX_BUFFER, type ExecResult } from "./exec";
 import { removeOnClose } from "./claims";
+import { named, newScripts, readScripts, scriptChanged, scriptsOf, type Script } from "./fingerprint";
 import { changedBetween, isAt, lookAt, type Changed, type Look } from "./look";
 import { recordOutcomes } from "./outcomes";
 import { bothEnds, countLines, hiddenFailures } from "./output";
@@ -17,16 +18,18 @@ export const MAX_CHECK_TIMEOUT_MS = 7_200_000;
 /**
  * `review_needed`: changed files no other agent has approved yet. `checks_changed`: what this branch changes about its own
  * checks, on a passing verify. `flaky`: this run passed on a commit the same check failed on before. `covered`: the lines in
- * which the output says how much ran, or that it gives no number. `changed_while_it_ran`: files and commits, null when
- * nobody could look. `note`: what the agent should do about the result.
+ * which the output says how much ran, or that it gives no number. `script_changed`: it ran with a check script the owner
+ * hasn't seen. `changed_while_it_ran`: files and commits, null when nobody could look. `note`: what the agent should do about
+ * the result.
  */
 export interface CheckResult {
   ok: boolean; exit_code: number | null; timed_out: boolean; duration_ms: number; output_tail: string; covered: string[] | string; flaky?: true;
-  changed_while_it_ran?: Changed | null; checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
+  script_changed?: true; changed_while_it_ran?: Changed | null; checks_changed?: CheckChange[]; review_needed?: CheckChange[]; note?: string;
 }
 
 const FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
 const TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
+const scriptNote = (scripts: Script[]) => `the check itself was changed (${named(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
 const NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
 const hiddenNote = (line: string) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
 
@@ -180,20 +183,25 @@ function withChanges(e: Engine, v: TaskView, r: CheckResult, actor: Actor): Chec
  */
 function runOnce(e: Engine, input: { task_id: number; step: string; actor: Actor; timeout_ms?: number }, v: TaskView,
   command: string, began: Look | null): { result: CheckResult; ended: Look | null; cut: boolean } {
+  const before = readScripts(v.task.cwd, command);
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
-  const ended = lookAt(e, v.task), changed = changedBetween(began, ended);
+  const scripts = scriptsOf(before, readScripts(v.task.cwd, command)), ended = lookAt(e, v.task), changed = changedBetween(began, ended);
   const cut = cutNote(r, input.timeout_ms), ok = r.code === 0 && cut === null, covered = countLines(r.stdout, r.stderr);
   // A pass is proof for the commit it began and ended with. A failure stays with the one it began with, so it can't get lost.
   const head_sha = ok && changed?.to !== undefined ? null : began?.head ?? null;
   const ran = { ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered };
   const row = {
-    command, ...ran, head_sha, uncommitted: began?.files?.size ?? null, changed_while_it_ran: changed,
+    command, ...ran, head_sha, scripts, uncommitted: began?.files?.size ?? null, changed_while_it_ran: changed,
     ...(r.timedOut ? { limit_ms: input.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}),
   };
-  const flaky = record(e, input, row, (at) => (ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true as const } : {})).flaky;
+  let changedScripts: Script[] = [];
+  const { flaky, script_changed } = record(e, input, row, (at) => {
+    changedScripts = newScripts(e, scripts);
+    return { ...(ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true as const } : {}), script_changed: scriptChanged(scripts, changedScripts) };
+  });
   const hidden = ok ? hiddenFailures(covered) : null;
-  const result = saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(flaky ? { flaky } : {}), ...(changed === undefined ? {} : { changed_while_it_ran: changed }) },
-    flaky ? FLAKY_NOTE : null, cut, hidden === null ? null : hiddenNote(hidden), changedNote(changed, input.step));
+  const result = saying({ ...ran, covered: covered.length ? covered : NO_NUMBER, ...(flaky ? { flaky } : {}), ...(script_changed ? { script_changed } : {}), ...(changed === undefined ? {} : { changed_while_it_ran: changed }) },
+    script_changed ? scriptNote(changedScripts) : null, flaky ? FLAKY_NOTE : null, cut, hidden === null ? null : hiddenNote(hidden), changedNote(changed, input.step));
   return { result, ended, cut: cut !== null };
 }
 

@@ -76,10 +76,13 @@ function resumeInstructions(handover: Handover | null, views: { repo?: string; v
 }
 
 /** The tools that change a task: without the hook's stamp they fail rather than run unguarded. */
-/** A task without what its checks printed and what changed meanwhile: the agent has read it once, and every later turn pays for a replay. `status` with a task_id has it all. */
+/**
+ * A task without what its checks printed, what they ran with and what changed meanwhile: the agent has read it once, and every
+ * later turn pays for a replay. `status` with a task_id has it all.
+ */
 const withoutOutput = (v: TaskView) => ({ ...v, evidence: v.evidence.map((x) => {
-  const { output_tail: _tail, covered: _covered, changed_while_it_ran: _changed, ...payload } = x.payload;
-  return { ...x, payload };
+  const { output_tail: _tail, covered: _covered, scripts: _scripts, uncommitted: _uncommitted, changed_while_it_ran: _changed, script_changed, ...payload } = x.payload;
+  return { ...x, payload: { ...payload, ...(script_changed === true ? { script_changed } : {}) } };
 }) });
 
 const TASK_CHANGING = new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);

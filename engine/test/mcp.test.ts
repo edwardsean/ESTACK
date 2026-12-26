@@ -68,7 +68,7 @@ describe("results the agent reads", () => {
     writeFileSync(join(dir, ".estack", "quiet"), "");
     const later = JSON.parse(await text("run_check", { step: "verify" }));
     expect(later.task.evidence).toHaveLength(4);
-    expect(JSON.stringify(later)).not.toContain("changed_while_it_ran");
+    for (const once of ["changed_while_it_ran", "script_changed", '"scripts"', "uncommitted"]) expect(JSON.stringify(later)).not.toContain(once);
     expect(await text("status", {})).toContain('"left-behind"');
   });
 });

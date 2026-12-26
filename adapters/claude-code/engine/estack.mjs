@@ -12073,7 +12073,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve9) {
+function isRecursive(inst, stack, resolve10) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -12083,7 +12083,7 @@ function isRecursive(inst, stack, resolve9) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve9);
+      const answer = isRecursive(child, stack, resolve10);
       if (answer > result)
         result = answer;
     }
@@ -12094,7 +12094,7 @@ function isRecursive(inst, stack, resolve9) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve9) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve10) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -12158,7 +12158,7 @@ function isRecursive(inst, stack, resolve9) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve9 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve10 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -27992,7 +27992,7 @@ var init_settings = __esm({
 // engine/src/match.ts
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve as resolve2 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolve2 } from "node:path";
 function pathGlob(glob, ignoreCase = false) {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
@@ -28303,7 +28303,7 @@ function interpreterRuns(spec, args, piped) {
       if (/^\d*[<>]+$/.test(w)) k++;
       continue;
     }
-    if (w === "-" || LONG_RUNS.test(w)) return true;
+    if (w === "-" || LONG_RUNS.test(w)) return { code: true, script: null };
     if (w.startsWith("--")) {
       if (LONG_VALUES.has(w)) k++;
       continue;
@@ -28311,10 +28311,10 @@ function interpreterRuns(spec, args, piped) {
     if (w.startsWith("-")) {
       for (let j = 1; j < w.length; j++) {
         const f = w[j];
-        if (spec.runs.includes(f)) return true;
+        if (spec.runs.includes(f)) return { code: true, script: null };
         if (spec.values.includes(f)) {
           if (j === w.length - 1) k++;
-          if (spec.ends?.includes(f)) return false;
+          if (spec.ends?.includes(f)) return { code: false, script: null };
           break;
         }
         if (spec.joined?.includes(f)) break;
@@ -28323,9 +28323,9 @@ function interpreterRuns(spec, args, piped) {
       continue;
     }
     if (spec.skip?.includes(w)) continue;
-    return ["eval", "/dev/stdin", "/dev/fd/0"].includes(w);
+    return { code: ["eval", "/dev/stdin", "/dev/fd/0"].includes(w), script: w };
   }
-  return input2 || args.length === 0;
+  return { code: input2 || args.length === 0, script: null };
 }
 function runnerOf(words, at, program, piped) {
   const shell = words.find((w2) => SHELL.test(w2) || w2 === "eval");
@@ -28333,11 +28333,11 @@ function runnerOf(words, at, program, piped) {
   if (words[at] === "source" || words[at] === ".") return words[at];
   const run = runAt(words, at);
   const w = words[run] ?? "";
-  const spec = INTERPRETERS.find((i) => i.name.test(basename(w)));
+  const spec = interpreterOf(w);
   if (basename(w) === "ssh") {
     return piped || sshCall(words, run).input ? w : void 0;
   }
-  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped) ? w : void 0;
+  return /^[$`]/.test(w) || spec !== void 0 && interpreterRuns(spec, words.slice(run + 1), piped).code ? w : void 0;
 }
 function sshCall(words, run) {
   let k = run + 1;
@@ -28443,10 +28443,10 @@ function parseCommand(cwd, command, bodies = false) {
       shell = true;
     }
     let dir = here;
-    const named2 = program === "env" ? envDir(words.slice(at + 1)) : void 0;
-    if (named2 !== void 0) {
+    const named3 = program === "env" ? envDir(words.slice(at + 1)) : void 0;
+    if (named3 !== void 0) {
       note("env -C");
-      dir = folder(here, named2, "env -C");
+      dir = folder(here, named3, "env -C");
     }
     let git3 = dir;
     const g = words.findIndex((w) => /(^|\/)git$/.test(w));
@@ -28489,8 +28489,8 @@ function setupTargets(segments) {
     if (cd || i < 0) continue;
     if (words[i + 1] === "init") out.push({ kind: "init", folder: dir });
     else if (words[i + 1] === "workspace" && words[i + 2] === "init") {
-      const named2 = positionals(words.slice(i + 3))[0];
-      out.push({ kind: "workspace_init", folder: named2 === void 0 ? dir : resolve2(dir, named2) });
+      const named3 = positionals(words.slice(i + 3))[0];
+      out.push({ kind: "workspace_init", folder: named3 === void 0 ? dir : resolve2(dir, named3) });
     }
   }
   return out;
@@ -28516,12 +28516,45 @@ function gitInits(segments) {
       if (INIT_VALUE_OPTS.has(words[k])) k++;
       else args.push(words[k]);
     }
-    const named2 = positionals(args)[0];
-    const plain = unfollowed === null && ![named2 ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
-    const folders = [named2 === void 0 ? dir : resolve2(dir, named2), ...gitDirs.map((d) => resolve2(dir, d))];
+    const named3 = positionals(args)[0];
+    const plain = unfollowed === null && ![named3 ?? "", ...gitDirs].some((d) => /[$`]/.test(d) || d.startsWith("~"));
+    const folders = [named3 === void 0 ? dir : resolve2(dir, named3), ...gitDirs.map((d) => resolve2(dir, d))];
     out.push({ folders: folders.flatMap((f) => basename(f) === ".git" ? [f, dirname(f)] : [f]), followed: plain });
   }
   return out;
+}
+function startedBy(words) {
+  const [program = "", ...args] = words, name = basename(program);
+  const input2 = args.findIndex((w) => /^0?<(?!<)/.test(w)), read = input2 < 0 ? null : args[input2].replace(/^0?</, "") || (args[input2 + 1] ?? null);
+  if (name === "source" || program === ".") return args[0] ?? null;
+  if (SHELL.test(program)) {
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k];
+      if (/^\d*[<>]/.test(w)) {
+        if (/^\d*[<>]+$/.test(w)) k++;
+      } else if (/^-[a-zA-Z]*c/.test(w)) return null;
+      else if (SHELL_VALUES.has(w) || /^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(w)) k++;
+      else if (!/^[-+]/.test(w)) return w;
+    }
+    return read;
+  }
+  const spec = interpreterOf(program) ?? (/^(?:tsx|ts-node)$/.test(name) ? interpreterOf("node") : void 0);
+  if (spec !== void 0) {
+    if (args.includes("--test")) return null;
+    const { code, script: script2 } = interpreterRuns(spec, args, false);
+    return script2 !== null && !code ? /[./]/.test(script2) ? script2 : null : read;
+  }
+  return program.includes("/") && (!isAbsolute(program) || SCRIPT_END.test(program)) ? program : null;
+}
+function startedScripts(cwd, command) {
+  const out = /* @__PURE__ */ new Set();
+  for (const s of readCommand(parseCommand(cwd, command)).segments) {
+    const file2 = s.cd || s.remote ? null : startedBy(launched(s.words) ?? s.words.slice(programOf(s.words)));
+    if (file2 === null) continue;
+    const path = isAbsolute(file2) ? file2 : relative(cwd, resolve2(s.dir, file2));
+    if (!INSTALLED.test(path) && (isAbsolute(file2) || !BUILT.test(path))) out.add(path);
+  }
+  return [...out];
 }
 function programOf(words) {
   return runAt(words, programAt(words));
@@ -28909,24 +28942,24 @@ function builtinWordDeny(s, before) {
 function configWrites(args) {
   if (args.some((w) => CONFIG_WRITES.has(w))) return true;
   if (args.some((w) => CONFIG_READS.has(w))) return false;
-  const named2 = [];
+  const named3 = [];
   for (let i = 0; i < args.length; i++) {
     if (CONFIG_VALUES.has(args[i])) i++;
-    else if (!args[i].startsWith("-")) named2.push(args[i]);
+    else if (!args[i].startsWith("-")) named3.push(args[i]);
   }
-  if (named2[0] === "get" || named2[0] === "list") return false;
-  return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named2[0]) || named2.length >= 2;
+  if (named3[0] === "get" || named3[0] === "list") return false;
+  return ["set", "unset", "rename-section", "remove-section", "edit"].includes(named3[0]) || named3.length >= 2;
 }
 function movesRemoteRef(git3) {
-  const named2 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
+  const named3 = positionals(git3.args), remote = (w) => /^\+?refs\/remotes\//.test(w ?? "");
   const renames = (spec) => {
     const [from, to = ""] = spec.replace(/^\+/, "").split(":"), as = /^refs\/remotes\/[^/]+\/(.+)$/.exec(to)?.[1];
     return as !== void 0 && as !== from.replace(/^refs\/heads\//, "") && !/^(?:pr|pull)s?[-/]/.test(as);
   };
-  if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named2.some(remote);
-  if (git3.sub === "symbolic-ref") return remote(named2[0]) && (named2.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
-  if (git3.sub === "fetch" || git3.sub === "pull") return named2.slice(1).some((w) => named2[0] === "." ? remote(w.split(":")[1]) : renames(w));
-  return git3.sub === "remote" && named2[0] === "set-head" && (named2.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
+  if (git3.sub === "update-ref") return git3.args.includes("--stdin") || named3.some(remote);
+  if (git3.sub === "symbolic-ref") return remote(named3[0]) && (named3.length > 1 || git3.args.some((w) => w === "-d" || w === "--delete"));
+  if (git3.sub === "fetch" || git3.sub === "pull") return named3.slice(1).some((w) => named3[0] === "." ? remote(w.split(":")[1]) : renames(w));
+  return git3.sub === "remote" && named3[0] === "set-head" && (named3.length > 2 || git3.args.some((w) => w === "-d" || w === "--delete"));
 }
 function gitDeny(git3) {
   for (let i = 0; i < git3.globals.length; i++) {
@@ -29055,9 +29088,9 @@ function settingsDeny(s, run, there) {
       if (/^\d*<+$/.test(words[k])) k++;
     } else if (k > run) args.push(words[k]);
   }
-  const named2 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
+  const named3 = (w) => namesSettings(dir, w.slice(w.lastIndexOf("=") + 1));
   if (program === "git") return null;
-  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named2)) return no;
+  if ((WRITERS.has(program) || args.some((w) => IN_PLACE.test(w) || IN_PLACE_SHORT.get(program)?.test(w))) && args.some(named3)) return no;
   const output2 = args.map((w, i) => {
     const m = OUTPUT_SHORT.get(program)?.exec(w) ?? OUTPUT_LONG.exec(w);
     return m === null ? "" : m[1] || (args[i + 1] ?? "");
@@ -29072,7 +29105,7 @@ function settingsDeny(s, run, there) {
   const t = args.findIndex((w) => /^(?:-t|--target-directory)$/.test(w)), given = t >= 0 ? args[t + 1] : args.map((w) => /^(?:-t|--target-directory=)(.+)$/.exec(w)?.[1]).find((x) => x !== void 0);
   const plain = args.filter((w, i) => !w.startsWith("-") && (t < 0 || i !== t + 1)), to = given ?? plain.at(-1), from = given === void 0 ? plain.slice(0, -1) : plain;
   if (to === void 0) return null;
-  if (named2(to) || program === "mv" && from.some((w) => named2(w) || holds(w))) return no;
+  if (named3(to) || program === "mv" && from.some((w) => named3(w) || holds(w))) return no;
   const files = filesOf(resolve2(dir, to));
   const brings = (w) => /\/\.?$/.test(w) || unbraced(w).some((x) => {
     const name = folded(basename(x)), glob = globOf(name);
@@ -29091,7 +29124,7 @@ function isProtected(relPath, policy) {
 function isExempt(relPath, policy) {
   return policy.exempt_paths.some((p) => pathMatches(relPath, p));
 }
-var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
+var escapeRe, GIT_OPT_VALUE, GIT_GLOBAL_OPTS, GIT_GLOBAL_RE, COMMIT_NO_VERIFY, SETTINGS_WHY, SETTINGS_PATH, SETTINGS_TEXT, INTO_SETTINGS, WRITES_TEXT, HARDCODED_DENY, HARDCODED_TESTS, NO_FOLDER, GIT_VALUE_OPTS, SHELL, INTERPRETERS, LONG_RUNS, LONG_VALUES, WRAPPERS, ASSIGNMENT, KEYWORDS, interpreterOf, segmentsFolder, ESTACK_BIN, SETUP_MENTION, INIT_VALUE_OPTS, INSTALLED, BUILT, SCRIPT_END, MAX_DEPTH, SSH_VALUES, SHELL_VALUES, DATA_PROGRAMS, CHECKERS, SED_ACTS, GIT_DATA, GH_POSTS, GH_TEXT, SUB_READERS, GIT_SUB_READS, LAUNCHERS, LAUNCH_SUBS, LAUNCHER_VALUES, WITH_VALUE, BUN_OWN, formTexts, READ_ONLY_ACTIONS, SQL_OPTS, SCRIPT_VERBS, SCRIPT_RUNNERS, textForms, hard, PROTECTED_NAME, MOST_WORDS, LONGEST, USES, OWNER_SUBS, ESTACK_RUNNERS, VAR_BUILTINS, COMMIT_VALUES, COMMIT_JOINED, COMMIT_LONG_VALUES, NO_VERIFY, CONFIG_READS, CONFIG_WRITES, CONFIG_VALUES, CLEAN_WHY, REMOTE_WHY, READERS, GIT_READERS, WRITE_REDIRECT, DB_FILES, WRITERS, COPIERS, IN_PLACE, SED, PERL, WRITE, IN_PLACE_SHORT, OUTPUT_SHORT, OUTPUT_LONG, VARIABLE, globOf;
 var init_match = __esm({
   "engine/src/match.ts"() {
     "use strict";
@@ -29161,10 +29194,14 @@ var init_match = __esm({
     ]);
     ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
     KEYWORDS = /* @__PURE__ */ new Set(["{", "}", "!", "time", "if", "then", "elif", "else", "fi", "do", "done", "while", "until"]);
+    interpreterOf = (word) => INTERPRETERS.find((i) => i.name.test(basename(word ?? "")));
     segmentsFolder = (segments, cwd) => (segments.find((s) => !s.cd) ?? segments.at(-1))?.git ?? cwd;
     ESTACK_BIN = /(^|\/)estack(\.mjs)?$/i;
     SETUP_MENTION = /estack(\.mjs)?\s+(workspace\s+)?init\b/gi;
     INIT_VALUE_OPTS = /* @__PURE__ */ new Set(["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format"]);
+    INSTALLED = /(?:^|\/)(?:node_modules|site-packages|vendor|\.?venv)\//;
+    BUILT = /^(?:.*\/)?(?:dist|build|out|target)\//;
+    SCRIPT_END = /\.(?:sh|bash|zsh|py|rb|pl|php|[cm]?[jt]s)$/;
     MAX_DEPTH = 4;
     SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
     SHELL_VALUES = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
@@ -29900,7 +29937,7 @@ var init_worktree = __esm({
 
 // engine/src/plan.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, relative, resolve as resolve3, sep } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, relative as relative2, resolve as resolve3, sep } from "node:path";
 function subjectOf(e, t) {
   const col = (sql) => e.db.prepare(sql).all(t.id).map((r) => r.v);
   return {
@@ -29918,8 +29955,8 @@ function realish(p) {
 }
 function areaPath(checkout, path) {
   const root = realish(checkout);
-  const rel = relative(root, realish(resolve3(root, path))).split(sep).join("/");
-  if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
+  const rel = relative2(root, realish(resolve3(root, path))).split(sep).join("/");
+  if (rel === ".." || rel.startsWith("../") || isAbsolute2(rel)) {
     throw new EngineError("POLICY_INVALID", `${path} is outside the checkout ${checkout}; give a path inside it`);
   }
   return rel;
@@ -30272,7 +30309,7 @@ var init_plan = __esm({
 
 // engine/src/claims.ts
 import { existsSync as existsSync5 } from "node:fs";
-import { basename as basename3, isAbsolute as isAbsolute2, join as join5 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute3, join as join5 } from "node:path";
 function isClaimExempt(e, path) {
   return isExempt(path, e.policy) || e.policy.claims.exempt.some((p) => pathMatches(path, p));
 }
@@ -30471,7 +30508,7 @@ function releaseTaskClaims(e, task_id, reason) {
 }
 function claimPath(e, path, task) {
   let base = task?.cwd ?? e.repo.root;
-  if (isAbsolute2(path)) {
+  if (isAbsolute3(path)) {
     const cwds = e.db.prepare("SELECT cwd FROM tasks WHERE cwd != ''").all().map((r) => r.cwd).filter((c) => path === c || path.startsWith(c + "/")).sort((x, y) => y.length - x.length);
     if (cwds.length > 0) base = cwds[0];
   }
@@ -31006,7 +31043,7 @@ ${files.slice(0, 15).map((f) => `- ${f.file}`).join("\n")}${files.length > 15 ? 
 
 // engine/src/tasks.ts
 import { randomBytes } from "node:crypto";
-import { relative as relative2 } from "node:path";
+import { relative as relative3 } from "node:path";
 function tx(e, fn) {
   e.db.exec("BEGIN IMMEDIATE");
   try {
@@ -31119,8 +31156,8 @@ function insertAreas(e, id, area) {
 }
 function defaultBranch(e, cwd) {
   const head = runBounded(e, cwd, "git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], HOOK_GIT_TIMEOUT_MS);
-  const named2 = head.code === 0 ? /^refs\/remotes\/origin\/([^-].*)$/.exec(head.stdout.trim())?.[1] : void 0;
-  if (named2) return named2;
+  const named3 = head.code === 0 ? /^refs\/remotes\/origin\/([^-].*)$/.exec(head.stdout.trim())?.[1] : void 0;
+  if (named3) return named3;
   for (const name of ["main", "master"]) {
     if (runBounded(e, cwd, "git", ["rev-parse", "--verify", "--quiet", `refs/heads/${name}^{commit}`], HOOK_GIT_TIMEOUT_MS).code === 0) return name;
   }
@@ -31505,7 +31542,7 @@ var init_tasks = __esm({
     init_weakened();
     iso2 = (e) => e.now().toISOString();
     ASIDE_BUSY_MS = 100;
-    checkoutName = (e, checkout) => relative2(e.repo.root, checkout) || ".";
+    checkoutName = (e, checkout) => relative3(e.repo.root, checkout) || ".";
     NOTE_ONCE_MS = 10 * 60 * 1e3;
     EVIDENCE_TIMEOUT_MS = 3e4;
     HOOK_GIT_TIMEOUT_MS = 5e3;
@@ -31521,7 +31558,7 @@ var init_tasks = __esm({
 // engine/src/workspace.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync7, readdirSync, realpathSync as realpathSync3, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute3, join as join6, resolve as resolve4 } from "node:path";
+import { basename as basename6, dirname as dirname3, isAbsolute as isAbsolute4, join as join6, resolve as resolve4 } from "node:path";
 function strictCommonRoot(dir) {
   const r = spawnSync2("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: dir,
@@ -31596,7 +31633,7 @@ function memberOf(ws, root) {
 function resolveRepo(ws, repo) {
   let member = ws.members.find((m) => m.name === repo) ?? null;
   if (!member) {
-    const t = targetOf(isAbsolute3(repo) ? repo : join6(ws.root, repo));
+    const t = targetOf(isAbsolute4(repo) ? repo : join6(ws.root, repo));
     if (t.kind === "repo") member = memberOf(ws, t.root);
   }
   if (!member) {
@@ -32236,8 +32273,8 @@ function pickGroup(ws, groups, sel) {
   return group;
 }
 function consumeWorkspaceHandover(ws, deps, actor, sel = {}) {
-  const named2 = sel.repo !== void 0 || sel.handover_id !== void 0;
-  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, void 0, { includeAuto: named2 })), sel);
+  const named3 = sel.repo !== void 0 || sel.handover_id !== void 0;
+  const group = pickGroup(ws, groupBySession(workspaceHandovers(ws, deps, void 0, { includeAuto: named3 })), sel);
   const ids = new Map(group.map((r) => [r.repo, r.handover.id]));
   const results = eachMember(ws.members.filter((m) => ids.has(m.name)), deps, "the handover was resumed", (e, m) => ({ repo: m.name, ...consumeHandover(e, actor, { handover_id: ids.get(m.name) }) }));
   return {
@@ -32329,6 +32366,52 @@ var init_handover = __esm({
     STALE_PLAN_MS = 24 * 3600 * 1e3;
     groupRows = (g) => g.map((r) => `${r.repo} #${r.handover.id}`).join(", ");
     handoverGoal = (h) => (h.body.kind === "session" ? h.body.goal : h.body.task.title).slice(0, 60) || "(none)";
+  }
+});
+
+// engine/src/fingerprint.ts
+import { createHash } from "node:crypto";
+import { readFileSync as readFileSync5, statSync as statSync4 } from "node:fs";
+import { resolve as resolve6 } from "node:path";
+function readScripts(cwd, command) {
+  return new Map(startedScripts(cwd, command).map((file2) => {
+    try {
+      const path = resolve6(cwd, file2);
+      if (!statSync4(path).isFile()) return [file2, null];
+      const text2 = readFileSync5(path);
+      return [file2, text2.subarray(0, 8e3).includes(0) ? COMPILED : createHash("sha256").update(text2).digest("hex")];
+    } catch {
+      return [file2, null];
+    }
+  }));
+}
+function isNew(e, s) {
+  const first = e.db.prepare(
+    `SELECT json_extract(s.value, '$.sha256') sha FROM evidence v, json_each(v.payload_json, '$.scripts') s
+     WHERE v.kind = 'command' AND json_extract(s.value, '$.file') = ? AND json_extract(s.value, '$.sha256') IS NOT NULL ORDER BY v.id LIMIT 1`
+  ).get(s.file)?.sha;
+  const seen = new Set(e.db.prepare(
+    "SELECT s.value script FROM events x, json_each(x.payload_json, '$.scripts') s WHERE x.kind = 'approved' AND json_extract(s.value, '$.file') = ?"
+  ).all(s.file).map((r) => printOf(JSON.parse(r.script))));
+  if (seen.has(printOf(s))) return false;
+  if (s.after !== void 0 && s.sha256 !== null) return true;
+  const now = s.after ?? s.sha256;
+  return first !== void 0 && now !== first && !(now !== null && seen.has(now));
+}
+var COMPILED, scriptsOf, printOf, newScripts, scriptChanged, named2;
+var init_fingerprint = __esm({
+  "engine/src/fingerprint.ts"() {
+    "use strict";
+    init_match();
+    COMPILED = "compiled";
+    scriptsOf = (before, after) => [...before].filter(([file2, sha256]) => sha256 !== COMPILED && after.get(file2) !== COMPILED).map(([file2, sha256]) => {
+      const now = after.get(file2) ?? null;
+      return { file: file2, sha256, ...now === sha256 ? {} : { after: now } };
+    });
+    printOf = (s) => s.after === void 0 ? `${s.sha256}` : `${s.sha256} then ${s.after}`;
+    newScripts = (e, scripts) => scripts.filter((s) => isNew(e, s));
+    scriptChanged = (scripts, changed) => changed.length > 0 ? true : scripts.length === 0 || scripts.some((s) => s.sha256 === null) ? null : false;
+    named2 = (scripts) => scripts.map((s) => s.after !== void 0 && s.sha256 !== null ? `${s.file} changed while it ran` : (s.after ?? s.sha256) === null ? `${s.file} can't be read any more` : s.file).join(", ");
   }
 });
 
@@ -32534,8 +32617,9 @@ ${listChanges(changed)}`] : [],
   return { ...r, ...changed.length ? { checks_changed: changed } : {}, ...unreviewed.length ? { review_needed: unreviewed } : {}, ...notes.length ? { note: notes.join("\n") } : {} };
 }
 function runOnce(e, input2, v, command, began) {
+  const before = readScripts(v.task.cwd, command);
   const r = e.exec.shell(command, { cwd: v.task.cwd, timeoutMs: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS });
-  const ended = lookAt(e, v.task), changed = changedBetween(began, ended);
+  const scripts = scriptsOf(before, readScripts(v.task.cwd, command)), ended = lookAt(e, v.task), changed = changedBetween(began, ended);
   const cut2 = cutNote(r, input2.timeout_ms), ok = r.code === 0 && cut2 === null, covered = countLines(r.stdout, r.stderr);
   const head_sha = ok && changed?.to !== void 0 ? null : began?.head ?? null;
   const ran = { ok, exit_code: r.code, timed_out: r.timedOut, duration_ms: r.durationMs, output_tail: bothEnds(r.stdout, r.stderr), covered };
@@ -32543,14 +32627,20 @@ function runOnce(e, input2, v, command, began) {
     command,
     ...ran,
     head_sha,
+    scripts,
     uncommitted: began?.files?.size ?? null,
     changed_while_it_ran: changed,
     ...r.timedOut ? { limit_ms: input2.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS } : {}
   };
-  const flaky = record2(e, input2, row, (at) => ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true } : {}).flaky;
+  let changedScripts = [];
+  const { flaky, script_changed } = record2(e, input2, row, (at) => {
+    changedScripts = newScripts(e, scripts);
+    return { ...ok && at !== null && failedBefore(e, command, at, r.durationMs) ? { flaky: true } : {}, script_changed: scriptChanged(scripts, changedScripts) };
+  });
   const hidden = ok ? hiddenFailures(covered) : null;
   const result = saying(
-    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...flaky ? { flaky } : {}, ...changed === void 0 ? {} : { changed_while_it_ran: changed } },
+    { ...ran, covered: covered.length ? covered : NO_NUMBER, ...flaky ? { flaky } : {}, ...script_changed ? { script_changed } : {}, ...changed === void 0 ? {} : { changed_while_it_ran: changed } },
+    script_changed ? scriptNote(changedScripts) : null,
     flaky ? FLAKY_NOTE : null,
     cut2,
     hidden === null ? null : hiddenNote(hidden),
@@ -32574,13 +32664,14 @@ function record2(e, input2, row, marks) {
   recordOutcomes(e, { remote: false });
   return said;
 }
-var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, NO_NUMBER, hiddenNote, spell, saying, verifyDone;
+var DEFAULT_CHECK_TIMEOUT_MS, MAX_CHECK_TIMEOUT_MS, FLAKY_NOTE, TWICE_NOTE, scriptNote, NO_NUMBER, hiddenNote, spell, saying, verifyDone;
 var init_checks3 = __esm({
   "engine/src/checks.ts"() {
     "use strict";
     init_duplicates();
     init_exec();
     init_claims();
+    init_fingerprint();
     init_look();
     init_outcomes();
     init_output();
@@ -32592,6 +32683,7 @@ var init_checks3 = __esm({
     MAX_CHECK_TIMEOUT_MS = 72e5;
     FLAKY_NOTE = "flaky: the same check also failed on this commit. Say so in the PR, with what failed; both runs are recorded.";
     TWICE_NOTE = "verify failed twice on this commit. Diagnose it once. If your change caused it, fix it and commit. If not, report the failing check to the owner and stop: do not wait for a quieter machine, and do not weaken the check to get a pass.";
+    scriptNote = (scripts) => `the check itself was changed (${named2(scripts)}) and the owner hasn't seen that yet: say what changed in it and why, before anything is pushed.`;
     NO_NUMBER = "the output gives no number of tests, so it doesn't tell";
     hiddenNote = (line) => `the command ended with 0, but its own output says "${line}". A pipe such as \`| tail\` hides how the run in front of it ended: look before you rely on this pass.`;
     spell = (ms) => ms >= 6e4 && ms % 6e4 === 0 ? `${ms / 6e4} minute${ms === 6e4 ? "" : "s"}` : `${ms / 1e3} seconds`;
@@ -40579,7 +40671,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
+            await new Promise((resolve10) => setTimeout(resolve10, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error62) {
@@ -40596,7 +40688,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve9, reject) => {
+        return new Promise((resolve10, reject) => {
           const earlyReject = (error62) => {
             reject(error62);
           };
@@ -40674,7 +40766,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject(parseResult.error);
               } else {
-                resolve9(parseResult.data);
+                resolve10(parseResult.data);
               }
             } catch (error62) {
               reject(error62);
@@ -40936,12 +41028,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve9, reject) => {
+        return new Promise((resolve10, reject) => {
           if (signal.aborted) {
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve9, interval);
+          const timeoutId = setTimeout(resolve10, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -43968,7 +44060,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve9.call(this, root, ref);
+      let _sch = resolve10.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -43995,7 +44087,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve9(root, ref) {
+    function resolve10(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -44859,7 +44951,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve9(baseURI, relativeURI, options) {
+    function resolve10(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -44895,50 +44987,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative6, options, skipNormalization) {
+    function resolveComponent(base, relative7, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize(base, options), options);
-        relative6 = parse5(serialize(relative6, options), options);
+        relative7 = parse5(serialize(relative7, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative6.scheme) {
-        target.scheme = relative6.scheme;
-        target.userinfo = relative6.userinfo;
-        target.host = relative6.host;
-        target.port = relative6.port;
-        target.path = removeDotSegments(relative6.path || "");
-        target.query = relative6.query;
+      if (!options.tolerant && relative7.scheme) {
+        target.scheme = relative7.scheme;
+        target.userinfo = relative7.userinfo;
+        target.host = relative7.host;
+        target.port = relative7.port;
+        target.path = removeDotSegments(relative7.path || "");
+        target.query = relative7.query;
       } else {
-        if (relative6.userinfo !== void 0 || relative6.host !== void 0 || relative6.port !== void 0) {
-          target.userinfo = relative6.userinfo;
-          target.host = relative6.host;
-          target.port = relative6.port;
-          target.path = removeDotSegments(relative6.path || "");
-          target.query = relative6.query;
+        if (relative7.userinfo !== void 0 || relative7.host !== void 0 || relative7.port !== void 0) {
+          target.userinfo = relative7.userinfo;
+          target.host = relative7.host;
+          target.port = relative7.port;
+          target.path = removeDotSegments(relative7.path || "");
+          target.query = relative7.query;
         } else {
-          if (!relative6.path) {
+          if (!relative7.path) {
             target.path = base.path;
-            if (relative6.query !== void 0) {
-              target.query = relative6.query;
+            if (relative7.query !== void 0) {
+              target.query = relative7.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative6.path[0] === "/") {
-              target.path = removeDotSegments(relative6.path);
+            if (relative7.path[0] === "/") {
+              target.path = removeDotSegments(relative7.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative6.path;
+                target.path = "/" + relative7.path;
               } else if (!base.path) {
-                target.path = relative6.path;
+                target.path = relative7.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative6.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative7.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative6.query;
+            target.query = relative7.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -44946,7 +45038,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative6.fragment;
+      target.fragment = relative7.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -45250,7 +45342,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve9,
+      resolve: resolve10,
       resolveComponent,
       equal,
       serialize,
@@ -49409,7 +49501,7 @@ var init_mcp = __esm({
         let task = createTaskResult.task;
         const pollInterval = task.pollInterval ?? 5e3;
         while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-          await new Promise((resolve9) => setTimeout(resolve9, pollInterval));
+          await new Promise((resolve10) => setTimeout(resolve10, pollInterval));
           const updatedTask = await extra.taskStore.getTask(taskId);
           if (!updatedTask) {
             throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -50018,12 +50110,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve9) => {
+        return new Promise((resolve10) => {
           const json2 = serializeMessage(message);
           if (this._stdout.write(json2)) {
-            resolve9();
+            resolve10();
           } else {
-            this._stdout.once("drain", resolve9);
+            this._stdout.once("drain", resolve10);
           }
         });
       }
@@ -50033,15 +50125,15 @@ var init_stdio2 = __esm({
 
 // engine/src/codemap.ts
 import { existsSync as existsSync14, realpathSync as realpathSync7 } from "node:fs";
-import { isAbsolute as isAbsolute5, relative as relative5, resolve as resolve7, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute6, relative as relative6, resolve as resolve8, sep as sep4 } from "node:path";
 function capped(hits, key, more) {
   if (hits.length > MAX_LIST) more[key] = hits.length - MAX_LIST;
   return hits.slice(0, MAX_LIST);
 }
 function mapPath(g, path) {
   const root = real(g.checkout);
-  const rel = relative5(root, real(resolve7(root, path))).split(sep4).join("/");
-  if (rel === ".." || rel.startsWith("../") || isAbsolute5(rel)) {
+  const rel = relative6(root, real(resolve8(root, path))).split(sep4).join("/");
+  if (rel === ".." || rel.startsWith("../") || isAbsolute6(rel)) {
     throw new EngineError("BAD_EVIDENCE", `${path} is outside the checkout ${g.checkout} that this map is for; give a path inside it`);
   }
   return rel;
@@ -50260,9 +50352,9 @@ __export(mcp_exports, {
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync as existsSync15 } from "node:fs";
-import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute6, join as join14 } from "node:path";
+import { basename as basename8, dirname as dirname6, isAbsolute as isAbsolute7, join as join14 } from "node:path";
 function namedRoot(own2, repo) {
-  const t = targetOf(isAbsolute6(repo) ? repo : join14(dirname6(own2), repo));
+  const t = targetOf(isAbsolute7(repo) ? repo : join14(dirname6(own2), repo));
   return t.kind === "repo" ? t.root : null;
 }
 function memberCwd(member, cwd) {
@@ -50447,7 +50539,7 @@ function runTool(cwd, name, input2) {
   return { isError: r.isError === true, text: r.content[0].text };
 }
 function inChild(bundle, cwd, token, name, args) {
-  return new Promise((resolve9) => {
+  return new Promise((resolve10) => {
     const child = spawn(process.execPath, ["--no-warnings", bundle, "tool", name], { cwd, env: { ...process.env, [TOOL_TOKEN]: token } });
     let out = "", err = "";
     child.stdout.setEncoding("utf8").on("data", (d) => {
@@ -50458,14 +50550,14 @@ function inChild(bundle, cwd, token, name, args) {
     });
     child.stdin.on("error", () => {
     });
-    child.on("error", (x) => resolve9(text(`internal error: ${x.message}`, true)));
+    child.on("error", (x) => resolve10(text(`internal error: ${x.message}`, true)));
     child.on("close", (code) => {
       try {
         const r = JSON.parse(out);
         if (typeof r.text !== "string") throw new Error("no text");
-        resolve9(text(r.text, r.isError === true));
+        resolve10(text(r.text, r.isError === true));
       } catch {
-        resolve9(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
+        resolve10(text(`internal error: estack tool ${name} exited ${code}${err.trim() ? `: ${err.trim()}` : ""}`, true));
       }
     });
     child.stdin.end(JSON.stringify(args));
@@ -50523,8 +50615,8 @@ var init_mcp2 = __esm({
     HANDOVER_SAVED = "Handover saved. Tell the owner: run /clear; the new session will load this automatically.";
     withRepo = ({ repo, handover }) => ({ repo, ...handover });
     withoutOutput = (v) => ({ ...v, evidence: v.evidence.map((x) => {
-      const { output_tail: _tail, covered: _covered, changed_while_it_ran: _changed, ...payload } = x.payload;
-      return { ...x, payload };
+      const { output_tail: _tail, covered: _covered, scripts: _scripts, uncommitted: _uncommitted, changed_while_it_ran: _changed, script_changed, ...payload } = x.payload;
+      return { ...x, payload: { ...payload, ...script_changed === true ? { script_changed } : {} } };
     }) });
     TASK_CHANGING = /* @__PURE__ */ new Set(["start_task", "complete_step", "run_check", "plan_tasks", "accept_overlap", "withdraw_task", "allow_edit", "claim_symbol", "dismiss_duplicate", "handover", "resume"]);
     HOOKS_OFF_MESSAGE = "this call carries no actor, so the PreToolUse hook did not run; the plugin's hooks are not loaded, the session runs outside the plugin, or a Claude Code change stopped them stamping calls. The gates are not live: report it to the owner and do no gated work";
@@ -50650,13 +50742,13 @@ var init_mcp2 = __esm({
 // engine/src/cli.ts
 init_engine();
 import { readSync as readSync2, realpathSync as realpathSync8, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join15, resolve as resolve8 } from "node:path";
+import { join as join15, resolve as resolve9 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // engine/src/hooks.ts
 init_claims();
 import { existsSync as existsSync12, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute4, join as join11, relative as relative4, resolve as resolve5, sep as sep3 } from "node:path";
+import { basename as basename7, dirname as dirname5, isAbsolute as isAbsolute5, join as join11, relative as relative5, resolve as resolve5, sep as sep3 } from "node:path";
 
 // engine/src/context.ts
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -50842,7 +50934,7 @@ function compactLines(ws, ev, deps) {
 // engine/src/mapfirst.ts
 init_graph();
 import { existsSync as existsSync11, statSync as statSync3 } from "node:fs";
-import { relative as relative3, sep as sep2 } from "node:path";
+import { relative as relative4, sep as sep2 } from "node:path";
 init_tasks();
 init_types();
 var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Grep"]);
@@ -50881,7 +50973,7 @@ function preRead(e, ev) {
     if (!task) return null;
     const mapped = mappedFiles(checkout);
     if (!mapped) return null;
-    const rel = relative3(checkout, abs).split(sep2).join("/") || ".";
+    const rel = relative4(checkout, abs).split(sep2).join("/") || ".";
     if (isRead && !mapped.has(rel)) return null;
     const by = actorId(actorOf(ev));
     const searched = e.db.prepare(
@@ -50994,13 +51086,13 @@ function preEdit(e, ev, noTask) {
     if (common.code !== 0) throw failed(common);
     const commonReal = realpathSync6(common.stdout.trim());
     const inGit = `${abs}${sep3}`.toLowerCase().startsWith(`${commonReal}${sep3}`.toLowerCase());
-    const path = relative4(e.repo.root, abs).split(sep3).join("/");
+    const path = relative5(e.repo.root, abs).split(sep3).join("/");
     return inGit ? denyEdit(e, ev, e.repo.root, path, "protected", `${path} is protected (git directory)`) : null;
   }
   const worktree = top.stdout.trim();
-  const given = relative4(worktree, abs).split(sep3).join("/");
-  if (given.startsWith("..") || isAbsolute4(given)) return null;
-  const spelt = relative4(onDisk(worktree), onDisk(abs)).split(sep3).join("/"), rel = spelt.startsWith("..") || isAbsolute4(spelt) ? given : spelt;
+  const given = relative5(worktree, abs).split(sep3).join("/");
+  if (given.startsWith("..") || isAbsolute5(given)) return null;
+  const spelt = relative5(onDisk(worktree), onDisk(abs)).split(sep3).join("/"), rel = spelt.startsWith("..") || isAbsolute5(spelt) ? given : spelt;
   if (/^\.git(\/|$)/.test(folded(rel))) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected (git directory)`);
   if (isProtected(rel, e.policy)) return denyEdit(e, ev, worktree, rel, "protected", `${rel} is protected by .estack/policy.yaml`);
   if (isExempt(rel, e.policy)) return null;
@@ -51053,8 +51145,8 @@ function pushedBranch(e, cwd, command) {
     return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest: ref?.replace(/^refs\/heads\//, ""), single };
   }
   if (ref === void 0 && args.includes("--tags")) return { branch: current(gitDir), pr: false, kind: "tag", dir: gitDir, single };
-  const named2 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
-  const [from, to] = named2 === void 0 ? [] : named2.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
+  const named3 = ref !== void 0 && CURRENT_BRANCH.test(ref) ? current(here) : ref;
+  const [from, to] = named3 === void 0 ? [] : named3.replace(/^\+/, "").split(":").map((x) => x.replace(/^refs\/heads\//, ""));
   const dest = to !== void 0 && to !== "" && to !== "HEAD" ? to : void 0;
   if (from === "" && dest !== void 0) return { branch: current(gitDir), pr: false, kind: "delete", dir: gitDir, dest, single };
   const branch = from !== void 0 && from !== "" && from !== "HEAD" ? from : current(gitDir);
@@ -51683,8 +51775,8 @@ function ownerReleaseTask(e, input2, env) {
 
 // engine/src/githooks.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join13, resolve as resolve6 } from "node:path";
+import { chmodSync, existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join13, resolve as resolve7 } from "node:path";
 init_claims();
 init_match();
 init_tasks();
@@ -51745,12 +51837,12 @@ function installGitHooks(repoRoot, enginePath) {
   const hp = cfg.status === 0 ? cfg.stdout.trim() : "";
   if (hp) return { installed: [], chained: [], skipped: `core.hooksPath is set (${hp})` };
   const r = runGit(repoRoot, ["rev-parse", "--git-path", "hooks"]);
-  const dir = resolve6(repoRoot, r);
+  const dir = resolve7(repoRoot, r);
   mkdirSync3(dir, { recursive: true });
   const installed = [], chained = [];
   for (const name of HOOKS) {
     const p = join13(dir, name);
-    if (existsSync13(p) && !readFileSync5(p, "utf8").includes(MANAGED_MARK)) {
+    if (existsSync13(p) && !readFileSync6(p, "utf8").includes(MANAGED_MARK)) {
       let dest = `${p}.estack-prev`;
       for (let n = 2; existsSync13(dest); n++) dest = `${p}.estack-prev.${n}`;
       renameSync2(p, dest);
@@ -51782,7 +51874,7 @@ function preCommit(e, cwd) {
   ).get(toplevel);
   if (!open2) return `no open estack task for ${toplevel}`;
   const mergeHead = runBounded(e, toplevel, "git", ["rev-parse", "--git-path", "MERGE_HEAD"], HOOK_GIT_TIMEOUT_MS);
-  if (mergeHead.code === 0 && existsSync13(resolve6(toplevel, mergeHead.stdout.trim()))) return null;
+  if (mergeHead.code === 0 && existsSync13(resolve7(toplevel, mergeHead.stdout.trim()))) return null;
   const git3 = { session_id: "git" };
   const refused = [];
   for (const p of paths) {
@@ -52052,7 +52144,7 @@ function dispatch(cmd, rest, io) {
       const fresh = created.includes(".estack/policy.yaml");
       io.out(created.length ? created.map((f) => `created ${f}`).join("\n") + "\n" : "already initialised\n");
       if (!fresh && (opt["code-map"] !== void 0 || opt.exclude !== void 0)) io.out(NOT_APPLIED);
-      const enginePath = opt.engine !== void 0 ? resolve8(io.cwd, opt.engine) : runningBundle();
+      const enginePath = opt.engine !== void 0 ? resolve9(io.cwd, opt.engine) : runningBundle();
       if (enginePath === null) io.out("git hooks not installed: engine path unknown\n");
       else {
         const h = installGitHooks(findRepo(io.cwd).root, enginePath);
@@ -52154,7 +52246,7 @@ function dispatch(cmd, rest, io) {
       const { pos, bool } = parse4(rest.slice(1), [], ["json"]);
       if (pos.length > 1) throw new Usage("workspace init takes at most one folder");
       try {
-        const r = initWorkspace(resolve8(io.cwd, pos[0] ?? "."));
+        const r = initWorkspace(resolve9(io.cwd, pos[0] ?? "."));
         if (bool.has("json")) {
           io.out(JSON.stringify({ ok: true, workspace: r.workspace, created: r.created, members: r.members.map((m) => ({ name: m.name, path: m.root, set_up: m.set_up })) }) + "\n");
           return 0;
